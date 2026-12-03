@@ -1,6 +1,6 @@
 {
   "format": "haganav-map",
-  "version": 1,
+  "version": 2,
   "attribution": "Map data © OpenStreetMap contributors, ODbL",
   "city": {
     "id": "sample-town",
@@ -50,12 +50,14 @@
       "osm_id": 2001,
       "kind": "house",
       "height": 6.0,
+      "height_source": "kind",
       "footprint": [[10.0, 5.0], [20.0, 5.0], [20.0, 15.0], [10.0, 15.0]]
     },
     {
       "osm_id": 2002,
       "kind": "apartments",
       "height": 24.5,
+      "height_source": "tag",
       "footprint": [[-30.0, 10.0], [-10.0, 10.0], [-20.0, 30.0]]
     }
   ],

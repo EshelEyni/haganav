@@ -2,10 +2,13 @@
 
 #include <doctest/doctest.h>
 
+#include <array>
 #include <filesystem>
 #include <string>
 #include <string_view>
+#include <utility>
 
+using haganav::core::HeightSource;
 using haganav::core::LandUseKind;
 using haganav::core::loadCityMap;
 using haganav::core::MapLoadResult;
@@ -23,7 +26,7 @@ constexpr std::string_view kHerzlHe =
 // A small valid map. Tests replace one piece of it to break one rule.
 constexpr std::string_view kSmallMap = R"({
   "format": "haganav-map",
-  "version": 1,
+  "version": 2,
   "attribution": "Map data",
   "city": {"id": "t", "name": "T", "name_he": "", "center": [32.0, 35.0],
            "bounds": [-10, -10, 10, 10], "osm_timestamp": ""},
@@ -32,7 +35,8 @@ constexpr std::string_view kSmallMap = R"({
      "drivable": true, "name_he": "", "name_en": "", "points": [[0, 0], [5, 0]]}
   ],
   "buildings": [
-    {"osm_id": 2, "kind": "house", "height": 6, "footprint": [[1, 1], [2, 1], [2, 2]]}
+    {"osm_id": 2, "kind": "house", "height": 6, "height_source": "default",
+     "footprint": [[1, 1], [2, 1], [2, 2]]}
   ],
   "landuse": [
     {"osm_id": 3, "kind": "park", "polygon": [[3, 3], [4, 3], [4, 4]]}
@@ -43,13 +47,17 @@ constexpr std::string_view kSmallMap = R"({
   }
 })";
 
-// Returns kSmallMap with the first `from` replaced by `to`.
-std::string smallMapWith(std::string_view from, std::string_view to) {
-    std::string text(kSmallMap);
+// Returns `text` with the first `from` replaced by `to`.
+std::string replaced(std::string text, std::string_view from, std::string_view to) {
     const auto pos = text.find(from);
     REQUIRE(pos != std::string::npos);
     text.replace(pos, from.size(), to);
     return text;
+}
+
+// Returns kSmallMap with the first `from` replaced by `to`.
+std::string smallMapWith(std::string_view from, std::string_view to) {
+    return replaced(std::string(kSmallMap), from, to);
 }
 
 // Checks that parsing fails and that the error contains `expected`.
@@ -85,7 +93,9 @@ TEST_CASE("the sample map file loads with every field") {
     CHECK_FALSE(map.roads[2].drivable);
 
     REQUIRE(map.buildings.size() == 2);
+    CHECK(map.buildings[0].heightSource == HeightSource::Kind);
     CHECK(map.buildings[1].height == doctest::Approx(24.5F));
+    CHECK(map.buildings[1].heightSource == HeightSource::Tag);
     CHECK(map.buildings[1].footprint.size() == 3);
 
     REQUIRE(map.landuse.size() == 1);
@@ -131,10 +141,43 @@ TEST_CASE("a wrong format string is rejected") {
 }
 
 TEST_CASE("a wrong version is rejected") {
-    checkError(parseCityMap(smallMapWith("\"version\": 1", "\"version\": 2")),
-               "unsupported version 2");
-    checkError(parseCityMap(smallMapWith("\"version\": 1", "\"version\": \"1\"")),
+    checkError(parseCityMap(smallMapWith("\"version\": 2", "\"version\": 3")),
+               "unsupported version 3 (this game reads 1 to 2)");
+    checkError(parseCityMap(smallMapWith("\"version\": 2", "\"version\": 0")),
+               "unsupported version 0");
+    checkError(parseCityMap(smallMapWith("\"version\": 2", "\"version\": \"2\"")),
                "\"version\" must be an integer");
+}
+
+TEST_CASE("a version 1 file still loads, with no height source") {
+    // An old file has no height_source. If one turns up anyway, version 1
+    // does not know it, so it is ignored like any unknown field.
+    const std::string withSource = smallMapWith("\"version\": 2", "\"version\": 1");
+    const std::string v1 = replaced(withSource, "\"height_source\": \"default\",", "");
+    for (const std::string& text : {v1, withSource}) {
+        const auto result = parseCityMap(text);
+        INFO("error was: " << result.error);
+        REQUIRE(result.map);
+        REQUIRE(result.map->buildings.size() == 1);
+        CHECK(result.map->buildings[0].height == doctest::Approx(6.0F));
+        CHECK(result.map->buildings[0].heightSource == HeightSource::Unknown);
+    }
+}
+
+TEST_CASE("every height source name loads") {
+    const std::array<std::pair<std::string_view, HeightSource>, 4> names{{
+        {"tag", HeightSource::Tag},
+        {"levels", HeightSource::Levels},
+        {"kind", HeightSource::Kind},
+        {"default", HeightSource::Default},
+    }};
+    for (const auto& [name, source] : names) {
+        const auto result =
+            parseCityMap(smallMapWith("\"default\"", '"' + std::string(name) + '"'));
+        INFO("name: " << name << ", error was: " << result.error);
+        REQUIRE(result.map);
+        CHECK(result.map->buildings[0].heightSource == source);
+    }
 }
 
 TEST_CASE("a missing field is named in the error") {
@@ -155,6 +198,12 @@ TEST_CASE("road rules are checked") {
 TEST_CASE("building rules are checked") {
     checkError(parseCityMap(smallMapWith("\"height\": 6", "\"height\": -1")),
                "buildings[0]: height must be > 0");
+    checkError(parseCityMap(smallMapWith("\"height_source\": \"default\",", "")),
+               "buildings[0]: missing field \"height_source\"");
+    checkError(parseCityMap(smallMapWith("\"default\"", "\"guess\"")),
+               "buildings[0]: unknown height_source \"guess\"");
+    checkError(parseCityMap(smallMapWith("\"default\"", "6")),
+               "buildings[0]: \"height_source\" must be a string");
     checkError(parseCityMap(smallMapWith("[[1, 1], [2, 1], [2, 2]]", "[[1, 1], [2, 1]]")),
                "buildings[0]: \"footprint\" needs at least 3 points");
 }
@@ -213,7 +262,7 @@ TEST_CASE("fields with the wrong type are rejected") {
 
 TEST_CASE("unknown fields are ignored") {
     const auto result =
-        parseCityMap(smallMapWith("\"version\": 1", "\"version\": 1, \"future\": [1, 2]"));
+        parseCityMap(smallMapWith("\"version\": 2", "\"version\": 2, \"future\": [1, 2]"));
     INFO("error was: " << result.error);
     CHECK(result.map);
 }

@@ -48,7 +48,6 @@ constexpr std::array<Rgba, 4> kTilePalette{{
     {0x7a, 0x42, 0x32, 255},
 }};
 constexpr Rgba kParapet{0xb8, 0xb2, 0xa6, 255}; // the low wall around a flat roof
-constexpr Rgba kRidge{0x5e, 0x30, 0x22, 255};   // the cap tiles along a ridge
 // Grime at the foot of every wall: this color laid over the wall at this
 // strength, fading out by mid-height.
 constexpr Rgba kGrime{45, 38, 30, 255};
@@ -75,6 +74,11 @@ static_assert(kFacadeCellSize / 4 <= kFacadeSideMargin);
 // that meet there, so the two never flicker through each other.
 constexpr float kRidgeCapWidth = 0.3F; // meters
 constexpr float kRidgeCapLift = 0.03F; // meters
+// The cap's color is the house's own tile color times this. A roof face
+// turned fully away from the sun shows its tiles at about 0.65 of the tile
+// color (texture shading times 1 - kMaxSunDarkening). So 0.5 keeps the cap
+// clearly darker than both faces that meet at the ridge, on every house.
+constexpr float kRidgeShade = 0.5F;
 
 // The sun is in the south-west. This points along the ground toward it.
 // Shadows fall the other way (see kShadowPerMeter).
@@ -294,9 +298,12 @@ struct FacadeStyle {
 
 // One outer wall per edge of a counter-clockwise ring, from the ground up to
 // `top`. Each wall is two quads, split at mid-height, where the grime ends.
+// A wall that rises above its floors (the outer side of a parapet) gets a
+// third quad from the floors' top up to `top`.
 void addOuterWalls(MeshData& mesh, std::span<const Vec2> ring, float top,
                    const FacadeStyle& style) {
     const float mid = top / 2.0F;
+    const bool parapet = top > style.floorsTop;
     for (std::size_t i = 0; i < ring.size(); ++i) {
         const Vec2 a = ring[i];
         const Vec2 c = ring[(i + 1) % ring.size()];
@@ -320,8 +327,16 @@ void addOuterWalls(MeshData& mesh, std::span<const Vec2> ring, float top,
         }
         // Image rows go down, so v shrinks going up the wall. Each floor
         // spans exactly one cell row. Above floorsTop (a parapet), the wall
-        // shows the plain bottom strip of the next row.
+        // shows the plain bottom strip of the next row. That strip is
+        // measured at the texture's own scale, not the floor height. A low
+        // building squeezes its one floor, and at that scale the parapet
+        // would reach up into the next row's sill and glass.
+        const float vFloorsTop =
+            style.vGround - (static_cast<float>(layout.floors) * kCellV); // a cell-row line
         const auto vAt = [&](float height) {
+            if (height > style.floorsTop) {
+                return vFloorsTop - ((height - style.floorsTop) / kFacadeFloorHeight * kCellV);
+            }
             return style.vGround - (height / layout.floorHeight * kCellV);
         };
         // The wall faces the right side of the edge a -> c: (dy, -dx).
@@ -333,8 +348,15 @@ void addOuterWalls(MeshData& mesh, std::span<const Vec2> ring, float top,
         // a, c, then up: counter-clockwise seen from outside.
         addQuad(mesh, corner(a, uA, 0.0F, foot), corner(c, uC, 0.0F, foot), corner(c, uC, mid, lit),
                 corner(a, uA, mid, lit));
-        addQuad(mesh, corner(a, uA, mid, lit), corner(c, uC, mid, lit), corner(c, uC, top, lit),
-                corner(a, uA, top, lit));
+        // The UVs change scale at floorsTop, so the wall is split there. A
+        // single quad would spread one scale over both parts.
+        const float upper = parapet ? style.floorsTop : top;
+        addQuad(mesh, corner(a, uA, mid, lit), corner(c, uC, mid, lit), corner(c, uC, upper, lit),
+                corner(a, uA, upper, lit));
+        if (parapet) {
+            addQuad(mesh, corner(a, uA, upper, lit), corner(c, uC, upper, lit),
+                    corner(c, uC, top, lit), corner(a, uA, top, lit));
+        }
     }
 }
 
@@ -351,7 +373,7 @@ Vec2 innerNormal(Vec2 a, Vec2 b) {
 // along the middle direction of its two edges, so the band between the two
 // rings is equally wide everywhere. Very sharp corners would shoot far
 // away, so a corner never moves more than twice the inset.
-std::vector<Vec2> insetRing(std::span<const Vec2> ring, float inset) {
+std::vector<Vec2> moveRingInward(std::span<const Vec2> ring, float inset) {
     const std::size_t n = ring.size();
     std::vector<Vec2> inner;
     inner.reserve(n);
@@ -373,12 +395,71 @@ std::vector<Vec2> insetRing(std::span<const Vec2> ring, float inset) {
     return inner;
 }
 
+// The distance from p to the segment a-b.
+float distanceToSegment(Vec2 p, Vec2 a, Vec2 b) {
+    const Vec2 ab{b.x - a.x, b.y - a.y};
+    const float lengthSquared = (ab.x * ab.x) + (ab.y * ab.y);
+    float t = 0.0F; // how far along a-b the nearest point is, from 0 to 1
+    if (lengthSquared > 0.0F) {
+        t = std::clamp((((p.x - a.x) * ab.x) + ((p.y - a.y) * ab.y)) / lengthSquared, 0.0F, 1.0F);
+    }
+    return std::hypot(p.x - (a.x + (t * ab.x)), p.y - (a.y + (t * ab.y)));
+}
+
+// The shortest distance between the segments a-b and c-d.
+float distanceBetweenSegments(Vec2 a, Vec2 b, Vec2 c, Vec2 d) {
+    // Which side of a line a point is on: the sign of a cross product.
+    const auto side = [](Vec2 from, Vec2 to, Vec2 p) {
+        return ((to.x - from.x) * (p.y - from.y)) - ((to.y - from.y) * (p.x - from.x));
+    };
+    // c and d on opposite sides of a-b, and a and b on opposite sides of
+    // c-d: the segments cross.
+    if (side(a, b, c) * side(a, b, d) < 0.0F && side(c, d, a) * side(c, d, b) < 0.0F) {
+        return 0.0F;
+    }
+    // Otherwise the nearest points include an end of one of the segments.
+    return std::min({distanceToSegment(a, c, d), distanceToSegment(b, c, d),
+                     distanceToSegment(c, a, b), distanceToSegment(d, a, b)});
+}
+
+// True when the inset ring `inner` folds over itself. Edge i of `inner` is
+// edge i of `outer` moved inward, so on a good inset ring:
+// - each inner edge points the same way as its outer edge. Where the
+//   footprint is thinner than two insets, the two sides cross over and an
+//   inner edge turns around;
+// - each inner edge keeps a whole inset away from every outer edge except
+//   its own and the two next to it. Where a thin neck joins two parts of a
+//   footprint, the inner edge of one side comes too close to the other side.
+bool insetFolds(std::span<const Vec2> outer, std::span<const Vec2> inner, float inset) {
+    const std::size_t n = outer.size();
+    // A little slack for float rounding.
+    const float minDistance = 0.99F * inset;
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::size_t next = (i + 1) % n;
+        const Vec2 outerEdge{outer[next].x - outer[i].x, outer[next].y - outer[i].y};
+        const Vec2 innerEdge{inner[next].x - inner[i].x, inner[next].y - inner[i].y};
+        const bool hasLength = outerEdge.x != 0.0F || outerEdge.y != 0.0F;
+        if (hasLength && (outerEdge.x * innerEdge.x) + (outerEdge.y * innerEdge.y) <= 0.0F) {
+            return true;
+        }
+        for (std::size_t j = 0; j < n; ++j) {
+            const bool neighbor = j == i || j == next || (j + 1) % n == i;
+            if (!neighbor && distanceBetweenSegments(inner[i], inner[next], outer[j],
+                                                     outer[(j + 1) % n]) < minDistance) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 // The parapet of a flat roof: a low wall from the slab up to `top`. Its outer
 // side is part of the outer walls. This adds its flat top and its inner
 // side. Both show the plain strip along the bottom of the facade cells (see
-// kFacadeFootMargin), so no window shows on them.
-void addParapet(MeshData& mesh, std::span<const Vec2> ring, float slab, float top) {
-    const std::vector<Vec2> inner = insetRing(ring, kParapetWidth);
+// kFacadeFootMargin), so no window shows on them. `inner` is the ring moved
+// inward by the parapet's width.
+void addParapet(MeshData& mesh, std::span<const Vec2> ring, std::span<const Vec2> inner, float slab,
+                float top) {
     const Rgba tint = tintToward(kFacadeWallBase, kParapet);
     // UVs at the texture's own scale. v = 1 is a cell's bottom edge.
     const auto u = [](float meters) { return meters / kFacadeBayWidth * kCellU; };
@@ -445,8 +526,8 @@ void addHipRoof(MeshData& mesh, std::span<const Vec2> ring, const BuildingShape&
     }
 }
 
-// A dark strip of cap tiles along the ridge of a hip roof.
-void addRidgeCap(MeshData& mesh, const BuildingShape& shape) {
+// A dark strip of cap tiles along the ridge of a hip roof, in `color`.
+void addRidgeCap(MeshData& mesh, const BuildingShape& shape, Rgba color) {
     const Vec2 a = shape.ridgeStart;
     const Vec2 b = shape.ridgeEnd;
     const float length = std::hypot(b.x - a.x, b.y - a.y);
@@ -462,11 +543,19 @@ void addRidgeCap(MeshData& mesh, const BuildingShape& shape) {
     const Vec2 aLeft{a.x + side.x, a.y + side.y};
     const float height = shape.topHeight + kRidgeCapLift;
     // Along the right side, then back along the left: counter-clockwise, so it faces up.
-    mesh.addGroundTriangle(aRight, bRight, bLeft, height, kRidge);
-    mesh.addGroundTriangle(aRight, bLeft, aLeft, height, kRidge);
+    mesh.addGroundTriangle(aRight, bRight, bLeft, height, color);
+    mesh.addGroundTriangle(aRight, bLeft, aLeft, height, color);
 }
 
 } // namespace
+
+std::optional<std::vector<Vec2>> insetRing(std::span<const Vec2> ring, float inset) {
+    std::vector<Vec2> inner = moveRingInward(ring, inset);
+    if (insetFolds(ring, inner, inset)) {
+        return std::nullopt;
+    }
+    return inner;
+}
 
 void MeshData::addTriangle(Vec3 a, Vec3 b, Vec3 c, Rgba color) {
     positions.insert(positions.end(), {a, b, c});
@@ -567,11 +656,16 @@ std::vector<MaterialMesh> buildBuildingMeshes(std::span<const MapBuilding> build
         const BuildingShape shape = shapeBuilding(b);
         const bool hip = shape.roof == RoofShape::Hip;
         const float top = shape.wallHeight;
-        const float slab = slabHeight(top);
+        // A flat roof gets a parapet when the footprint is wide enough for
+        // one. A very thin footprint would fold the parapet over itself, so
+        // its slab sits right on top of the walls instead.
+        const std::optional<std::vector<Vec2>> parapet =
+            hip ? std::nullopt : insetRing(ring, kParapetWidth);
+        const float slab = parapet ? slabHeight(top) : top;
 
         FacadeStyle style{};
         style.tint = tintToward(kFacadeWallBase, pickColor(kWallPalette, b.osmId, kWallColorSalt));
-        style.floorsTop = hip ? top : slab;
+        style.floorsTop = slab; // a hip roof has no slab: this is the top of its walls
         style.vGround =
             static_cast<float>(pickIndex(kFacadeFloorsPerTexture, b.osmId, kFloorRowSalt)) * kCellV;
         style.osmId = b.osmId;
@@ -580,13 +674,17 @@ std::vector<MaterialMesh> buildBuildingMeshes(std::span<const MapBuilding> build
         if (hip) {
             const Rgba tile = pickColor(kTilePalette, b.osmId, kTileColorSalt);
             addHipRoof(tiles, ring, shape, tintToward(kRoofTileBase, tile));
-            addRidgeCap(ridges, shape);
+            // The cap follows the house's own tile color, so it stays darker
+            // than the tiles next to it whichever color the house has.
+            addRidgeCap(ridges, shape, scale(tile, kRidgeShade));
         } else {
             // Some slabs are a little darker: older or dirtier concrete.
             const auto gray =
                 static_cast<std::uint8_t>(232.0F + (23.0F * buildingNoise(b.osmId, kConcreteSalt)));
             addFlatPolygon(slabs, ring, slab, {gray, gray, gray, 255});
-            addParapet(walls, ring, slab, top);
+            if (parapet) {
+                addParapet(walls, ring, *parapet, slab, top);
+            }
         }
     }
     return batcher.takeMeshes();

@@ -1,5 +1,7 @@
 #include "core/map/building_shape.hpp"
 
+#include "core/drawn_height.hpp"
+#include "core/map/city_map.hpp"
 #include "core/map/triangulate.hpp"
 
 #include <algorithm>
@@ -15,10 +17,17 @@ namespace haganav::core {
 
 namespace {
 
-// The height the map pipeline writes when OSM has no height, no levels, and
-// the kind has no typical height. Format v1 has no "guessed" flag, so this
-// value is the only sign. A real 2-floor house also gets 6 m from its levels
-// tag. Both are small houses, so guessing again for them does no harm.
+// The pipeline's placeholder height (tools/mapgen/buildings.py). It writes
+// 6 m when OSM has no height, no levels, and the kind has no typical height
+// (height_source "default"). Its kind table also gives 6 m to houses
+// ("house", "detached", "semidetached_house") and to "retail" (height_source
+// "kind"). Neither says anything about this building's size, so the game
+// picks its own height from the footprint instead.
+//
+// A version 1 file has no height_source. There, every 6 m height is read as
+// a placeholder, even a real one: a 2-floor building ("building:levels=2")
+// or a "height=6" tag. Those are not always houses. The real Rosh HaAyin
+// data has a few kindergartens and an apartment block among them.
 constexpr float kPipelineDefaultHeight = 6.0F;
 
 // Footprint sizes, in square meters.
@@ -100,6 +109,15 @@ float buildingNoise(std::int64_t osmId, std::uint32_t salt) {
 }
 
 bool hasGuessedHeight(const MapBuilding& building) {
+    // A mapper measured the height or counted the floors. Keep it, even
+    // when it is exactly 6 m.
+    if (building.heightSource == HeightSource::Tag ||
+        building.heightSource == HeightSource::Levels) {
+        return false;
+    }
+    // Kind, Default, or Unknown (a version 1 file). Only the plain 6 m is a
+    // placeholder. A kind height that is not 6 m, such as 15 m for
+    // apartments, says more than a guess from the footprint, so it stays.
     // The file stores heights with one decimal, so a small tolerance is enough.
     return std::abs(building.height - kPipelineDefaultHeight) < 0.05F;
 }
@@ -116,22 +134,6 @@ float estimateHeight(float footprintArea, std::int64_t osmId) {
     const float growth =
         std::clamp((footprintArea - kHouseArea) / (kBigArea - kHouseArea), 0.0F, 1.0F);
     return 8.0F + (4.0F * growth) + (3.0F * t); // 8 to 15 m
-}
-
-float drawnHeight(float height) {
-    if (height <= kFullHeightLimit) {
-        return height;
-    }
-    // Squeeze only the part above the limit, with
-    //     squeezed = room * (1 - e^(-extra / room)).
-    // Near the limit this grows just like `extra` (its slope is 1), so there
-    // is no sudden kink. Further up it bends over. It comes closer and closer
-    // to `room` but never passes it. A bigger `extra` always gives a bigger
-    // (or, once float runs out of digits, equal) result, so the order of
-    // heights is kept.
-    constexpr float kRoom = kMaxDrawnHeight - kFullHeightLimit;
-    const float extra = height - kFullHeightLimit;
-    return kFullHeightLimit + (kRoom * (1.0F - std::exp(-extra / kRoom)));
 }
 
 std::optional<OrientedBox> orientedBox(std::span<const Vec2> ring) {

@@ -6,6 +6,7 @@
 // draws these shapes, and later code (such as the sun shadows) can read the
 // very same heights.
 
+#include "core/drawn_height.hpp"
 #include "core/map/city_map.hpp"
 #include "core/math.hpp"
 
@@ -24,13 +25,6 @@ enum class RoofShape : std::uint8_t {
 // The parapet is the low wall around the edge of a flat roof.
 inline constexpr float kParapetHeight = 0.6F; // meters above the roof slab
 inline constexpr float kParapetWidth = 0.35F; // meters, the thickness of the wall
-
-// Drawn heights. The close camera sits only 70 m up, so a real 66 m tower
-// would almost touch it. Buildings up to kFullHeightLimit are drawn at their
-// real height. Taller ones are squeezed, and no drawn building goes above
-// kMaxDrawnHeight. See drawnHeight() and docs/art-direction.md.
-inline constexpr float kFullHeightLimit = 12.0F; // meters; at or below this, no change
-inline constexpr float kMaxDrawnHeight = 30.0F;  // meters; the cap for every drawn height
 
 // A box around a footprint. It is the smallest box whose sides run along
 // one of the footprint's edges. For a convex footprint, that is also the
@@ -64,21 +58,16 @@ struct Triangle3 {
 // colors do not all move together.
 [[nodiscard]] float buildingNoise(std::int64_t osmId, std::uint32_t salt);
 
-// True when the map pipeline had no height for this building and wrote its
-// plain default (tools/mapgen/buildings.py, DEFAULT_HEIGHT).
+// True when the building's height in the map file is only the pipeline's
+// 6 m placeholder, so the game should pick its own (see estimateHeight).
+// A height from an OSM tag ("height" or "building:levels") is never a
+// guess, even when it is 6 m. A version 1 file does not say where a height
+// came from. There, every 6 m height counts as a guess, even a real one.
 [[nodiscard]] bool hasGuessedHeight(const MapBuilding& building);
 
 // A believable wall height, in meters, from the footprint area in square
 // meters. Small houses get about 5.5 to 8 m, and bigger footprints get taller.
 [[nodiscard]] float estimateHeight(float footprintArea, std::int64_t osmId);
-
-// The height to draw for a building that is really `height` meters tall.
-// Up to kFullHeightLimit, it returns `height` unchanged. Above that, the
-// extra height is squeezed along a smooth curve that bends toward
-// kMaxDrawnHeight. A taller building never gets a lower drawn height, so
-// towers still stand above their neighbors. The result is never above
-// kMaxDrawnHeight.
-[[nodiscard]] float drawnHeight(float height);
 
 // The oriented box of a ring, or nothing when the ring has no area.
 [[nodiscard]] std::optional<OrientedBox> orientedBox(std::span<const Vec2> ring);

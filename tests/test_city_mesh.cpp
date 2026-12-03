@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -62,9 +63,10 @@ MapBuilding squareBuilding(float height) {
     return b;
 }
 
-// A flat roof square: 4 walls of 2 quads each (split where the grime ends),
-// the roof slab, and a parapet (a band on top and an inner wall on each side).
-constexpr std::size_t kFlatSquareTriangles = (4 * 4) + 2 + (4 * 2) + (4 * 2);
+// A flat roof square: 4 walls of 3 quads each (split where the grime ends,
+// and at the slab, where the parapet starts), the roof slab, and a parapet
+// (a band on top and an inner wall on each side).
+constexpr std::size_t kFlatSquareTriangles = (4 * 6) + 2 + (4 * 2) + (4 * 2);
 
 int brightness(Rgba c) {
     return c.r + c.g + c.b;
@@ -178,6 +180,48 @@ TEST_CASE("a hip roof house: walls up to the eaves, tiled faces up to the ridge"
     }
     CHECK(maxY == doctest::Approx(shape.topHeight));
     CHECK_FALSE(walls.colors.front() == tiles.colors.front()); // tiles are not wall colored
+}
+
+TEST_CASE("hip roof faces are lit toward the sun, and up to 28% darker away from it") {
+    MapBuilding house = hipHouse();
+    // Turn the house so its south face looks straight at the sun, in the
+    // south-west. Then its north face looks straight away from it.
+    const Vec2 towardSun{-0.50F, -0.36F}; // shadows fall the other way (docs/art-direction.md)
+    const float sunLength = std::hypot(towardSun.x, towardSun.y);
+    const Vec2 sun{towardSun.x / sunLength, towardSun.y / sunLength};
+    // Turning by `angle` takes the south direction (0, -1) to (sin, -cos).
+    const float angle = std::atan2(sun.x, -sun.y);
+    const float cosA = std::cos(angle);
+    const float sinA = std::sin(angle);
+    for (Vec2& p : house.footprint) {
+        p = {(p.x * cosA) - (p.y * sinA), (p.x * sinA) + (p.y * cosA)};
+    }
+    REQUIRE(shapeBuilding(house).roof == RoofShape::Hip);
+    const std::vector<MapBuilding> one{house};
+    const MeshData tiles = partOf(buildBuildingMeshes(one), Material::RoofTiles);
+    REQUIRE(tiles.triangleCount() == 6);
+
+    // How much each face looks toward the sun: 1 straight at it, -1 away.
+    std::vector<float> cosines;
+    float sunFace = 0.0F; // the brightness of the face that looks at the sun
+    for (std::size_t i = 0; i < tiles.triangleCount(); ++i) {
+        const Vec3 n = normalOf(tiles, i);
+        const float run = std::hypot(n.x, n.z);
+        cosines.push_back(((n.x * sun.x) - (n.z * sun.y)) / run); // render z = -north
+        if (cosines.back() > 0.999F) {
+            sunFace = static_cast<float>(brightness(tiles.colors.at(i * 3)));
+        }
+    }
+    REQUIRE(sunFace > 0.0F);
+    float darkest = 1.0F;
+    for (std::size_t i = 0; i < tiles.triangleCount(); ++i) {
+        INFO("face " << i << " looks toward the sun by " << cosines[i]);
+        const float shade = static_cast<float>(brightness(tiles.colors.at(i * 3))) / sunFace;
+        // The shade falls smoothly from 1 (toward the sun) to 0.72 (away).
+        CHECK(shade == doctest::Approx(1.0F - (0.28F * (1.0F - cosines[i]) / 2.0F)).epsilon(0.02));
+        darkest = std::min(darkest, shade);
+    }
+    CHECK(darkest == doctest::Approx(0.72F).epsilon(0.02)); // the north face
 }
 
 TEST_CASE("walls that face the sun are brighter than walls that face away") {
@@ -614,7 +658,9 @@ TEST_CASE("facade UVs give whole windows: whole cells per bay and per floor") {
 }
 
 TEST_CASE("the parapet shows only the plain strip under the windows") {
-    for (const float height : {3.5F, 7.0F, 12.0F, 40.0F}) {
+    // 2.0 and 2.5 m: a low building squeezes its one floor. The parapet
+    // must still use the texture's own scale, or a sill would show on it.
+    for (const float height : {2.0F, 2.5F, 3.5F, 7.0F, 12.0F, 40.0F}) {
         INFO("height " << height);
         const std::vector<MapBuilding> one{squareBuilding(height)};
         const float slab = shapeBuilding(one[0]).wallHeight - kParapetHeight;
@@ -710,7 +756,7 @@ TEST_CASE("each house gets its own roof tile color") {
     CHECK(seen.size() <= 4);
 }
 
-TEST_CASE("a hip roof has a dark ridge cap along its ridge") {
+TEST_CASE("a hip roof has a ridge cap along its ridge") {
     const std::vector<MapBuilding> one{hipHouse()};
     const BuildingShape shape = shapeBuilding(one[0]);
     const MeshData cap = partOf(buildBuildingMeshes(one), Material::Plain);
@@ -727,7 +773,133 @@ TEST_CASE("a hip roof has a dark ridge cap along its ridge") {
         // Distance from the ridge line, on the ground: half the cap's width.
         const float across = std::abs(((p.x - a.x) * (b.y - a.y)) - ((-p.z - a.y) * (b.x - a.x)));
         CHECK(across / length == doctest::Approx(0.15F));
-        CHECK(cap.colors[i] == Rgba{0x5e, 0x30, 0x22, 255});
+        CHECK(cap.colors[i] == cap.colors.front());
+    }
+}
+
+namespace {
+
+// How bright a color looks to the eye (Rec. 709 luma), 0 to 255.
+float luma(float r, float g, float b) {
+    return (0.2126F * r) + (0.7152F * g) + (0.0722F * b);
+}
+
+// The mean color of a texture, shown by the GPU under `tint`. The GPU
+// multiplies each texel by tint / 255, so the mean is multiplied too.
+float shownLuma(const ImageRgba& texture, Rgba tint) {
+    double r = 0.0;
+    double g = 0.0;
+    double b = 0.0;
+    for (const Rgba& texel : texture.pixels()) {
+        r += texel.r;
+        g += texel.g;
+        b += texel.b;
+    }
+    const auto count = static_cast<double>(texture.pixels().size());
+    const auto mean = [count](double sum, std::uint8_t channel) {
+        return static_cast<float>(sum / count * channel / 255.0);
+    };
+    return luma(mean(r, tint.r), mean(g, tint.g), mean(b, tint.b));
+}
+
+} // namespace
+
+TEST_CASE("the ridge cap is darker than every roof face of its own house") {
+    // The cap has no texture, so it shows its own color. The faces show the
+    // tile texture times their tint. The renderer paints with seed 1.
+    const ImageRgba tilesTexture = makeSurfaceTexture(SurfaceTexture::RoofTiles, 1);
+    std::int64_t nextId = 1;
+    std::vector<Rgba> caps;
+    for (int house = 0; house < 24; ++house) {
+        const std::vector<MapBuilding> one{hipHouse(nextId)};
+        nextId = one[0].osmId + 1;
+        const std::vector<MaterialMesh> parts = buildBuildingMeshes(one);
+        const MeshData tiles = partOf(parts, Material::RoofTiles);
+        const Rgba cap = partOf(parts, Material::Plain).colors.at(0);
+        // The cap keeps the red-brown of the tiles.
+        CHECK(cap.r > cap.g);
+        CHECK(cap.g > cap.b);
+        // Darker than the darkest face, by a clear margin. A face turned
+        // fully away from the sun is 28% darker than one that faces it. So
+        // 0.72 times the brightest face is at least as dark as any face this
+        // house could have, whichever way it is turned.
+        float darkest = 255.0F;
+        for (const Rgba& faceTint : tiles.colors) {
+            darkest = std::min(darkest, shownLuma(tilesTexture, faceTint));
+        }
+        const Rgba litTint = *std::ranges::max_element(
+            tiles.colors, [](Rgba a, Rgba b) { return brightness(a) < brightness(b); });
+        const float worstFace = shownLuma(tilesTexture, litTint) * 0.72F;
+        const float capLuma = luma(cap.r, cap.g, cap.b);
+        INFO("cap " << capLuma << ", darkest face " << darkest << ", worst face " << worstFace);
+        CHECK(capLuma < 0.85F * darkest);
+        CHECK(capLuma < 0.85F * worstFace);
+        if (std::ranges::find(caps, cap) == caps.end()) {
+            caps.push_back(cap);
+        }
+    }
+    CHECK(caps.size() >= 3); // each tile color gets its own cap color
+}
+
+TEST_CASE("the inset ring of an L shape turns the inward corner right") {
+    // The corner at (7, 7) points into the building (a reflex corner).
+    const std::vector<Vec2> l{{0, 0}, {14, 0}, {14, 7}, {7, 7}, {7, 14}, {0, 14}};
+    const std::optional<std::vector<Vec2>> inner = insetRing(l, 0.35F);
+    REQUIRE(inner.has_value());
+    const std::vector<Vec2> expected{{0.35F, 0.35F}, {13.65F, 0.35F}, {13.65F, 6.65F},
+                                     {6.65F, 6.65F}, {6.65F, 13.65F}, {0.35F, 13.65F}};
+    REQUIRE(inner->size() == expected.size());
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        INFO("corner " << i);
+        CHECK((*inner)[i].x == doctest::Approx(expected[i].x));
+        CHECK((*inner)[i].y == doctest::Approx(expected[i].y));
+    }
+
+    // The parapet's top band faces up and covers the band between the two
+    // rings exactly once: no gap and no overlap at the inward corner.
+    MapBuilding building = squareBuilding(9.0F);
+    building.footprint = l;
+    const std::vector<MapBuilding> one{building};
+    const MeshData walls = partOf(buildBuildingMeshes(one), Material::Walls);
+    float bandArea = 0.0F;
+    for (std::size_t i = 0; i < walls.triangleCount(); ++i) {
+        const Vec3 n = normalOf(walls, i);
+        if (std::abs(n.y) > 1e-4F) {
+            CHECK(n.y > 0.0F);
+            bandArea += n.y / 2.0F; // a flat triangle's normal is twice its area
+        }
+    }
+    const float outerArea = 147.0F;                         // 14 x 14, less the 7 x 7 notch
+    const float innerArea = (13.3F * 6.3F) + (6.3F * 7.0F); // the same L, moved in
+    CHECK(bandArea == doctest::Approx(outerArea - innerArea));
+}
+
+TEST_CASE("a footprint too thin for a parapet gets none, so nothing folds") {
+    // Thinner than two parapet widths: the two long sides would cross over.
+    const std::vector<Vec2> thin{{0, 0}, {10, 0}, {10, 0.5F}, {0, 0.5F}};
+    CHECK_FALSE(insetRing(thin, kParapetWidth).has_value());
+    // Two rooms joined by a 0.5 m neck: the neck's two sides would cross.
+    const std::vector<Vec2> neck{{0, 0},   {10, 0},  {10, 4.75F}, {14, 4.75F}, {14, 0},  {24, 0},
+                                 {24, 10}, {14, 10}, {14, 5.25F}, {10, 5.25F}, {10, 10}, {0, 10}};
+    CHECK_FALSE(insetRing(neck, kParapetWidth).has_value());
+    // A short 0.2 m step in a wall is fine: nothing folds there.
+    const std::vector<Vec2> step{{0, 0}, {10, 0}, {10, 0.2F}, {20, 0.2F}, {20, 10}, {0, 10}};
+    CHECK(insetRing(step, kParapetWidth).has_value());
+
+    // The thin building gets walls and a slab on top of them, and no parapet.
+    MapBuilding building = squareBuilding(5.0F);
+    building.footprint = thin;
+    const std::vector<MapBuilding> one{building};
+    const std::vector<MaterialMesh> parts = buildBuildingMeshes(one);
+    const MeshData walls = partOf(parts, Material::Walls);
+    CHECK(walls.triangleCount() == 4 * 4); // 4 walls of 2 quads, nothing else
+    for (std::size_t i = 0; i < walls.triangleCount(); ++i) {
+        CHECK(std::abs(normalOf(walls, i).y) < 1e-4F); // no parapet top
+    }
+    const MeshData slab = partOf(parts, Material::FlatRoof);
+    REQUIRE(slab.triangleCount() == 2);
+    for (const Vec3& p : slab.positions) {
+        CHECK(p.y == doctest::Approx(5.0F)); // right on top of the walls
     }
 }
 

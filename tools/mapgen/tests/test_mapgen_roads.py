@@ -95,11 +95,11 @@ def test_hebrew_names_round_trip_as_utf8(tmp_path):
     assert "_nodes" not in road
 
 
-def test_map_file_has_v1_header_and_bounds():
+def test_map_file_has_v2_header_and_bounds():
     city = get_city("rosh-haayin")
     osm = OsmData.from_overpass(json.loads(SAMPLE.read_text(encoding="utf-8")))
     m = build_map(city, osm)
-    assert m["format"] == "haganav-map" and m["version"] == 1
+    assert m["format"] == "haganav-map" and m["version"] == 2
     assert "OpenStreetMap" in m["attribution"]
     min_x, min_y, max_x, max_y = m["city"]["bounds"]
     for x, y in m["roads"][0]["points"]:

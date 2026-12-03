@@ -22,7 +22,7 @@ namespace haganav::core {
 
 namespace {
 
-constexpr int kSize = kSurfaceTextureSize; // roof tiles
+constexpr int kSize = kSurfaceTextureSize; // roof tiles and facades
 constexpr auto kSizeF = static_cast<float>(kSurfaceTextureSize);
 constexpr int kGroundSize = kGroundTextureSize; // ground, paths, flat roofs
 constexpr auto kGroundSizeF = static_cast<float>(kGroundTextureSize);

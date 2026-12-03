@@ -18,8 +18,10 @@
 
 namespace haganav::core {
 
-// The map file format version this loader understands.
-inline constexpr int kMapFormatVersion = 1;
+// The map file format versions this loader understands. The pipeline writes
+// the newest one. Older files still load (see docs/map-format.md).
+inline constexpr int kOldestMapFormatVersion = 1;
+inline constexpr int kMapFormatVersion = 2;
 
 // Information about the whole city.
 struct CityInfo {
@@ -45,14 +47,24 @@ struct Road {
     std::vector<Vec2> points; // at least 2
 };
 
+// Where the map pipeline got a building's height from.
+enum class HeightSource : std::uint8_t {
+    Unknown, // a version 1 file: it does not say
+    Tag,     // the OSM "height" (or "building:height") tag
+    Levels,  // the OSM "building:levels" tag: 3 m per floor
+    Kind,    // the pipeline's typical height for the building's kind
+    Default, // nothing known: the pipeline's plain default
+};
+
 // One building: a footprint polygon pushed up to a height.
 // It is called MapBuilding, not Building, because core/world.hpp already has a
 // Building in this namespace. Two different types with one name break the
 // One Definition Rule, and the program can crash with no compiler error.
 struct MapBuilding {
     std::int64_t osmId = 0;
-    std::string kind;            // OSM "building" value, for example "house"
-    float height = 0.0F;         // meters, > 0
+    std::string kind;    // OSM "building" value, for example "house"
+    float height = 0.0F; // meters, > 0
+    HeightSource heightSource = HeightSource::Unknown;
     std::vector<Vec2> footprint; // counter-clockwise, at least 3 points
 };
 
@@ -104,7 +116,8 @@ struct MapLoadResult {
     std::string error;
 };
 
-// Parses map JSON text (UTF-8) and checks it against the v1 rules.
+// Parses map JSON text (UTF-8) and checks it against the rules of its
+// format version.
 [[nodiscard]] MapLoadResult parseCityMap(std::string_view json);
 
 // Reads a map file from disk, then parses it like parseCityMap.
