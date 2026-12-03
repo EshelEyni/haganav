@@ -1,6 +1,8 @@
 #include "game/hud.hpp"
 
 #include "core/text/bidi.hpp"
+#include "game/grade_pass.hpp"
+#include "game/hud_scale.hpp"
 
 #include <rlgl.h>
 
@@ -18,19 +20,15 @@ namespace haganav::game {
 
 namespace {
 
-// HUD sizes are in pixels on an 800 pixel tall window. They grow and shrink
-// with the window height, as the art doc asks.
-constexpr float kDesignHeight = 800.0F;
-
-// Colors from the "HUD colors" table in docs/art-direction.md.
+// Colors from the "HUD colors" table in docs/art-direction.md. Sizes below
+// are pixels on an 800 pixel tall window; hudScale() fits them to the window.
 constexpr Color kPanelFill{18, 20, 30, 184};     // rgba(18, 20, 30, 0.72)
 constexpr Color kPanelBorder{255, 255, 255, 31}; // rgba(255, 255, 255, 0.12)
 constexpr Color kPlateFill{0x24, 0x46, 0x7a, 255};
 constexpr Color kPlateBorder{0xf4, 0xf1, 0xea, 255};
 constexpr Color kStreetText{255, 255, 255, 255};
 constexpr Color kAreaText{0xd8, 0xdb, 0xe6, 255};
-constexpr Color kMinimapBack{150, 140, 120, 255};
-constexpr Color kMinimapTint{255, 255, 255, 235}; // draws the map at 0.92 opacity
+constexpr Color kMinimapBack{150, 140, 120, 235}; // rgba(150, 140, 120, 0.92); roads are opaque
 constexpr Color kMainRoad{0x3b, 0x3f, 0x47, 255};
 constexpr Color kMinorRoad{0x6b, 0x6f, 0x78, 255};
 constexpr Color kViewBox{255, 255, 255, 64}; // rgba(255, 255, 255, 0.25)
@@ -143,7 +141,9 @@ void drawStreetCircle(const Texture2D& texture, const core::MinimapImage& image,
     rlSetTexture(texture.id);
     // rlgl puts textures on quads. Each triangle is a quad whose last corner repeats.
     rlBegin(RL_QUADS);
-    rlColor4ub(kMinimapTint.r, kMinimapTint.g, kMinimapTint.b, kMinimapTint.a);
+    // White leaves the colors as they are. The see-through background is
+    // already in the street map's pixels.
+    rlColor4ub(255, 255, 255, 255);
     const float step = 2.0F * std::numbers::pi_v<float> / static_cast<float>(kCircleSegments);
     for (int i = 0; i < kCircleSegments; ++i) {
         const float a0 = step * static_cast<float>(i);
@@ -212,6 +212,64 @@ void drawRoad(const core::Road& road, const core::MinimapImage& image, float wid
     }
 }
 
+// Owns a raylib Image (pixels in CPU memory) until the end of the scope.
+// RAII: the destructor frees the pixels on every way out. Image is a plain
+// C struct with a pointer, so a copy would free the same memory twice.
+// Copies and moves are deleted.
+class ScopedImage {
+public:
+    explicit ScopedImage(Image image) : image_(image) {}
+    ~ScopedImage() { UnloadImage(image_); } // safe when the load failed: data is null
+
+    ScopedImage(const ScopedImage&) = delete;
+    ScopedImage& operator=(const ScopedImage&) = delete;
+    ScopedImage(ScopedImage&&) = delete;
+    ScopedImage& operator=(ScopedImage&&) = delete;
+
+    [[nodiscard]] const Image& get() const { return image_; }
+
+private:
+    Image image_;
+};
+
+// Draws every car road of the city into one texture, north up, laid out as
+// `image` says. The caller owns the returned texture and must unload it.
+// On failure the texture has id 0.
+//
+// It draws into a render texture: a texture you can draw into. That also
+// carries a depth buffer as big as itself, which a flat map does not need.
+// So the finished pixels are copied into a plain texture. The render
+// texture and the copy in CPU memory are scoped objects, so they are freed
+// when this function ends, however it ends.
+Texture2D bakeStreetMap(const core::CityMap& map, const core::MinimapImage& image) {
+    RenderTarget target;
+    if (!target.resize(image.width, image.height)) {
+        TraceLog(LOG_WARNING, "minimap: cannot make a %dx%d texture", image.width, image.height);
+        return Texture2D{};
+    }
+    // The art doc gives line widths in screen pixels on an 800 pixel tall
+    // window. The street map has more pixels per meter, so lines get wider.
+    const float widthScale = image.pixelsPerMeter / (kMinimapRadius / core::kMinimapRadiusMeters);
+    BeginTextureMode(target.get());
+    // The background is 92% opaque, as the doc asks. ClearBackground writes
+    // that alpha straight into the pixels. The roads drawn on top are opaque.
+    ClearBackground(kMinimapBack);
+    // Thin roads first, so the main roads run on top of them at junctions.
+    for (const core::MinimapRoadClass roadClass :
+         {core::MinimapRoadClass::Minor, core::MinimapRoadClass::Main}) {
+        const bool main = roadClass == core::MinimapRoadClass::Main;
+        const float width = (main ? kMainRoadWidth : kMinorRoadWidth) * widthScale;
+        for (const core::Road& road : map.roads) {
+            if (core::minimapRoadClass(road) == roadClass) {
+                drawRoad(road, image, width, main ? kMainRoad : kMinorRoad);
+            }
+        }
+    }
+    EndTextureMode();
+    const ScopedImage pixels(LoadImageFromTexture(target.get().texture));
+    return LoadTextureFromImage(pixels.get());
+}
+
 } // namespace
 
 Hud::Hud(const core::CityMap& map, const TextFont* font)
@@ -226,41 +284,13 @@ Hud::Hud(const core::CityMap& map, const TextFont* font)
                                         : core::toVisualOrderRtl(std::string_view(map.city.nameHe));
 
     // Bake the street map once. Each frame then only cuts a circle out of it.
-    // A render texture is a texture you can draw into. It also carries a
-    // depth buffer as big as itself, which a flat map does not need. So the
-    // finished pixels are copied into a plain texture, and the rest is freed.
-    const RenderTexture2D target = LoadRenderTexture(image_.width, image_.height);
-    if (!IsRenderTextureValid(target)) {
-        TraceLog(LOG_WARNING, "minimap: cannot make a %dx%d texture", image_.width, image_.height);
-        UnloadRenderTexture(target);
-        return;
+    streetMap_ = bakeStreetMap(map, image_);
+    if (IsTextureValid(streetMap_)) {
+        // The map is scaled when drawn, so blend between pixels. Clamp: past
+        // the edge, repeat the plain background border instead of wrapping.
+        SetTextureFilter(streetMap_, TEXTURE_FILTER_BILINEAR);
+        SetTextureWrap(streetMap_, TEXTURE_WRAP_CLAMP);
     }
-    // The art doc gives line widths in screen pixels on an 800 pixel tall
-    // window. The street map has more pixels per meter, so lines get wider.
-    const float widthScale = image_.pixelsPerMeter / (kMinimapRadius / core::kMinimapRadiusMeters);
-    BeginTextureMode(target);
-    ClearBackground(kMinimapBack);
-    // Thin roads first, so the main roads run on top of them at junctions.
-    for (const core::MinimapRoadClass roadClass :
-         {core::MinimapRoadClass::Minor, core::MinimapRoadClass::Main}) {
-        const bool main = roadClass == core::MinimapRoadClass::Main;
-        const float width = (main ? kMainRoadWidth : kMinorRoadWidth) * widthScale;
-        for (const core::Road& road : map.roads) {
-            if (core::minimapRoadClass(road) == roadClass) {
-                drawRoad(road, image_, width, main ? kMainRoad : kMinorRoad);
-            }
-        }
-    }
-    EndTextureMode();
-    const Image pixels = LoadImageFromTexture(target.texture);
-    streetMap_ = LoadTextureFromImage(pixels);
-    UnloadImage(pixels);
-    UnloadRenderTexture(target);
-
-    // The map is scaled when drawn, so blend between pixels. Clamp: past the
-    // edge, repeat the plain background border instead of wrapping around.
-    SetTextureFilter(streetMap_, TEXTURE_FILTER_BILINEAR);
-    SetTextureWrap(streetMap_, TEXTURE_WRAP_CLAMP);
 }
 
 Hud::~Hud() {
@@ -269,7 +299,7 @@ Hud::~Hud() {
 }
 
 void Hud::draw(const Camera3D& camera, core::Vec2 focus) const {
-    const float scale = static_cast<float>(GetScreenHeight()) / kDesignHeight;
+    const float scale = hudScale();
     drawPlate(focus, scale);
     drawMinimap(camera, focus, scale);
 }

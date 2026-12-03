@@ -30,6 +30,7 @@ const std::string kHerzl = encodeUtf8(U"הרצל");
 const std::string kZayit = encodeUtf8(U"זית");
 
 // The nearest named road, found the slow way: test every segment.
+// Ties go to the lower road index, the same rule StreetIndex uses.
 std::optional<NearestStreet> bruteForce(const CityMap& map, Vec2 p, float maxDistance) {
     std::optional<NearestStreet> best;
     for (std::size_t i = 0; i < map.roads.size(); ++i) {
@@ -39,7 +40,9 @@ std::optional<NearestStreet> bruteForce(const CityMap& map, Vec2 p, float maxDis
         const std::vector<Vec2>& pts = map.roads[i].points;
         for (std::size_t j = 0; j + 1 < pts.size(); ++j) {
             const float d = distanceToSegment(p, pts[j], pts[j + 1]);
-            if (d <= maxDistance && (!best || d < best->distance)) {
+            const bool better =
+                !best || d < best->distance || (d == best->distance && i < best->road);
+            if (d <= maxDistance && better) {
                 best = NearestStreet{i, d};
             }
         }
@@ -186,7 +189,10 @@ TEST_CASE("the grid gives the same answers as checking every segment") {
         const std::optional<NearestStreet> slow = bruteForce(map, p, maxDistance);
         REQUIRE(fast.has_value() == slow.has_value());
         if (fast) {
-            CHECK(fast->distance == doctest::Approx(slow->distance));
+            // Both use distanceToSegment on the same numbers, so the
+            // distances match exactly, and so does the tie rule.
+            CHECK(fast->road == slow->road);
+            CHECK(fast->distance == slow->distance);
         }
     }
 }

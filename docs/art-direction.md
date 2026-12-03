@@ -115,6 +115,7 @@ These make the city feel like Rosh HaAyin, not a generic town:
 ## HUD
 
 The HUD is drawn after the color grade, so it stays crisp. It is Haganav's own design.
+The street-name labels over the map are drawn after the grade too, so they stay crisp as well.
 
 ### Layout
 
@@ -147,7 +148,7 @@ Sizes are in pixels on a 1280 × 800 window. Scale them with the window height.
 | Empty bar segment | gradient `#2b2e3a` → `#22242e` |
 | Minimap | background `rgba(150, 140, 120, 0.92)`. Main roads `#3b3f47` 4 px, minor roads `#6b6f78` 2.2 px. Screen view box `rgba(255, 255, 255, 0.25)`. Ring: `#141018` 5 px under `#c9a645` 2 px. |
 | Minimap markers | player: arrow `#c8641c` with a `#141018` outline. Police: dot `#3b7bff`. North: `N` in `#ffffff` with a `#141018` outline. |
-| OSM credit | `rgba(255, 255, 255, 0.75)` (12 px) |
+| OSM credit | `rgba(255, 255, 255, 0.75)` (12 px), with a thin dark edge `rgba(20, 16, 24, 0.59)`: the text drawn 1 px off in four directions, under the text, so it stays readable on light ground |
 
 The HUD blues and reds are a little lighter than the world's police colors, so they read well on the dark panels.
 

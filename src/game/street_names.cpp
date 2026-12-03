@@ -1,6 +1,7 @@
 #include "game/street_names.hpp"
 
 #include "core/math.hpp"
+#include "game/hud_scale.hpp"
 
 #include <raymath.h>
 
@@ -149,7 +150,7 @@ void drawAttribution(const std::string& fromMap, const TextFont* font) {
     constexpr std::array<Vector2, 4> kEdgeOffsets{{{-1, 0}, {1, 0}, {0, -1}, {0, 1}}};
     const auto screenW = static_cast<float>(GetScreenWidth());
     const auto screenH = static_cast<float>(GetScreenHeight());
-    const float scale = screenH / 800.0F;
+    const float scale = hudScale();
     const float size = 12.0F * scale;
     const float bottom = 7.0F * scale; // from the window bottom to the text box
     if (font != nullptr && font->valid()) {
