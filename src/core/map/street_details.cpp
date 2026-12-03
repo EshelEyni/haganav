@@ -261,40 +261,73 @@ struct StreetNetwork {
         }
     }
 
+    StreetNetwork(const StreetNetwork&) = delete;
+    StreetNetwork& operator=(const StreetNetwork&) = delete;
+    StreetNetwork(StreetNetwork&&) = delete;
+    StreetNetwork& operator=(StreetNetwork&&) = delete;
+    ~StreetNetwork() = default;
+
     StreetArms arms;       // the street arms of each node
     PointLookup nodes;     // node index by position
     PointLookup junctions; // junction index by position
 };
 
-// The points of a road from point `from` to point `to`, both included. A
-// road that loops may pass a point twice, so this takes the closest pair.
-// It is empty when the road does not have both points.
-std::vector<Vec2> edgePoints(std::span<const Vec2> road, Vec2 from, Vec2 to) {
+// The points of a road from node `from` to node `to`, both included: the
+// stretch that one graph edge covers. No other graph node lies between them.
+// A closed way (a loop or a ring) repeats its first point at its end, the
+// seam. Its stretch may run either way from `from`, and across the seam.
+// Where two stretches link the same nodes, the shorter one wins. The result
+// is empty when the road does not link the two nodes.
+std::vector<Vec2> edgePoints(std::span<const Vec2> road, Vec2 from, Vec2 to,
+                             const PointLookup& nodes) {
     const PointKey a = keyOf(from);
     const PointKey b = keyOf(to);
-    const auto gap = [](std::size_t i, std::size_t k) { return i > k ? i - k : k - i; };
-    std::optional<std::pair<std::size_t, std::size_t>> best;
-    for (std::size_t i = 0; i < road.size(); ++i) {
-        if (keyOf(road[i]) != a) {
+    const bool closed = road.size() > 2 && keyOf(road.front()) == keyOf(road.back());
+    // The distinct points. On a closed way the last point is the first one again.
+    const std::size_t count = closed ? road.size() - 1 : road.size();
+    // The index after (or before) `i`, going round on a closed way.
+    const auto step = [&](std::size_t i, bool forward) -> std::optional<std::size_t> {
+        if (forward) {
+            if (i + 1 < count) {
+                return i + 1;
+            }
+            return closed ? std::optional<std::size_t>{0} : std::nullopt;
+        }
+        if (i > 0) {
+            return i - 1;
+        }
+        return closed ? std::optional<std::size_t>{count - 1} : std::nullopt;
+    };
+    std::vector<Vec2> best;
+    float bestLength = 0.0F;
+    for (std::size_t start = 0; start < count; ++start) {
+        if (keyOf(road[start]) != a) {
             continue;
         }
-        for (std::size_t k = 0; k < road.size(); ++k) {
-            if (k != i && keyOf(road[k]) == b &&
-                (!best || gap(i, k) < gap(best->first, best->second))) {
-                best = std::pair{i, k};
+        for (const bool forward : {true, false}) {
+            std::vector<Vec2> points{road[start]};
+            float length = 0.0F;
+            std::optional<std::size_t> i = step(start, forward);
+            // Each point is visited at most once, so a ring cannot loop forever.
+            for (std::size_t visited = 0; i && *i != start && visited < count; ++visited) {
+                length += lengthOf(sub(road[*i], points.back()));
+                points.push_back(road[*i]);
+                const PointKey key = keyOf(road[*i]);
+                if (key == b) {
+                    if (best.empty() || length < bestLength) {
+                        best = std::move(points);
+                        bestLength = length;
+                    }
+                    break;
+                }
+                if (nodes.contains(key)) {
+                    break; // another node comes first: this is some other edge
+                }
+                i = step(*i, forward);
             }
         }
     }
-    if (!best) {
-        return {};
-    }
-    const auto [i, k] = *best;
-    const std::span<const Vec2> part = road.subspan(std::min(i, k), gap(i, k) + 1);
-    std::vector<Vec2> points(part.begin(), part.end());
-    if (k < i) {
-        std::ranges::reverse(points); // the road runs the other way
-    }
-    return points;
+    return best;
 }
 
 // Why a walk along a street stopped.
@@ -323,7 +356,7 @@ StreetWalk walkStreet(const CityMap& map, const StreetNetwork& network, std::siz
     for (int step = 0; step < kMaxWalkSteps; ++step) {
         const Vec2 here = map.graph.nodes[arm.neighbor];
         const std::vector<Vec2> edge =
-            edgePoints(map.roads[arm.road].points, map.graph.nodes[from], here);
+            edgePoints(map.roads[arm.road].points, map.graph.nodes[from], here, network.nodes);
         if (edge.empty()) {
             walk.end = WalkEnd::DeadEnd; // the road does not link the nodes: bad data
             break;
@@ -446,12 +479,17 @@ constexpr std::uint32_t kJunctionSalt = 0x5EED0002U;
 
 // A rectangle on the ground, counter-clockwise. It covers a0 to a1 along the
 // unit direction `along`, and c0 to c1 across it (positive is to the left).
-std::vector<Vec2> rectangle(Vec2 origin, Vec2 along, float a0, float a1, float c0, float c1) {
+Quad rectangle(Vec2 origin, Vec2 along, float a0, float a1, float c0, float c1) {
     const Vec2 across = leftOf(along);
     const auto at = [&](float a, float c) {
         return add(origin, add(scaled(along, a), scaled(across, c)));
     };
     return {at(a0, c0), at(a1, c0), at(a1, c1), at(a0, c1)};
+}
+
+// A quad as the outline of a piece of paint.
+std::vector<Vec2> outlineOf(const Quad& quad) {
+    return {quad.begin(), quad.end()};
 }
 
 // How far from a junction's center its zebra crossings start: just past the
@@ -543,16 +581,16 @@ std::vector<Marking> layoutArm(const ArmPath& path, const Road& road, bool stop,
     const float spread =
         (static_cast<float>(stripes) * (kZebraStripeWidth + kZebraGap)) - kZebraGap;
     Marking& crossing = markings.emplace_back();
-    const std::vector<Vec2> crossingArea =
+    crossing.area =
         rectangle(center, along, -kCrossingLength / 2.0F, kCrossingLength / 2.0F, -half, half);
-    std::ranges::copy(crossingArea, crossing.area.begin());
     for (int i = 0; i < stripes; ++i) {
         const float c0 =
             (-spread / 2.0F) + (static_cast<float>(i) * (kZebraStripeWidth + kZebraGap));
-        crossing.pieces.push_back({PaintKind::ZebraStripe,
-                                   rectangle(center, along, -kCrossingLength / 2.0F,
-                                             kCrossingLength / 2.0F, c0, c0 + kZebraStripeWidth),
-                                   wornAlpha(rng)});
+        crossing.pieces.push_back(
+            {PaintKind::ZebraStripe,
+             outlineOf(rectangle(center, along, -kCrossingLength / 2.0F, kCrossingLength / 2.0F, c0,
+                                 c0 + kZebraStripeWidth)),
+             wornAlpha(rng)});
     }
     if (!stop) {
         return markings;
@@ -569,14 +607,12 @@ std::vector<Marking> layoutArm(const ArmPath& path, const Road& road, bool stop,
         return markings;
     }
     const float stopMiddle = (stopStart + stopEnd) / 2.0F;
-    const PaintPiece stopLine{PaintKind::StopLine,
-                              rectangle(pointAt(path.line, stopMiddle),
-                                        directionAt(path.line, stopMiddle), -kStopLineWidth / 2.0F,
-                                        kStopLineWidth / 2.0F, laneRight, laneLeft),
-                              wornAlpha(rng)};
     Marking& stopMarking = markings.emplace_back();
-    std::ranges::copy(stopLine.outline, stopMarking.area.begin());
-    stopMarking.pieces.push_back(stopLine);
+    stopMarking.area =
+        rectangle(pointAt(path.line, stopMiddle), directionAt(path.line, stopMiddle),
+                  -kStopLineWidth / 2.0F, kStopLineWidth / 2.0F, laneRight, laneLeft);
+    stopMarking.pieces.push_back(
+        {PaintKind::StopLine, outlineOf(stopMarking.area), wornAlpha(rng)});
 
     // עצור in the same lane, facing the driver: the tops of the letters point
     // to the junction. The reader's right is the lane's outer side, the left
@@ -608,8 +644,7 @@ std::vector<Marking> layoutArm(const ArmPath& path, const Road& road, bool stop,
         add(pointAt(path.line, textMiddle), scaled(right, road.oneway ? 0.0F : half / 2.0F));
     Marking& word = markings.emplace_back();
     // The left of `forward` is the reader's left, so the box runs from -high.x to -low.x.
-    const std::vector<Vec2> wordArea = rectangle(origin, forward, low.y, high.y, -high.x, -low.x);
-    std::ranges::copy(wordArea, word.area.begin());
+    word.area = rectangle(origin, forward, low.y, high.y, -high.x, -low.x);
     const std::uint8_t alpha = wornAlpha(rng);
     for (std::vector<Vec2>& letter : letters) {
         // (right, forward) is a turn of the (x, y) frame, with no mirror, so

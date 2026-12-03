@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstddef>
 #include <iterator>
+#include <numbers>
 #include <string>
 #include <utility>
 #include <vector>
@@ -585,4 +586,105 @@ TEST_CASE("a marking that would land on another junction's marking is left out")
             CHECK_FALSE(boxesOverlap(marks[i], marks[k]));
         }
     }
+}
+
+TEST_CASE("a closed one-way loop: markings and red curbs follow it across its seam") {
+    // A one-way loop around a 60 m square. The way starts and ends at its
+    // seam, (0, 0). That is a graph node with 2 arms. The junction is 5 m
+    // further on, where a side road leaves south.
+    CityMap map;
+    map.roads.push_back(makeRoad(
+        "residential",
+        {{0.0F, 0.0F}, {5.0F, 0.0F}, {60.0F, 0.0F}, {60.0F, 60.0F}, {0.0F, 60.0F}, {0.0F, 0.0F}},
+        6.5F, true));
+    map.roads.push_back(makeRoad("residential", {{5.0F, 0.0F}, {5.0F, -60.0F}}, 6.5F));
+    // Nodes: 0 seam, 1 junction, 2 a corner node, 3 the side road's end.
+    map.graph.nodes = {{0.0F, 0.0F}, {5.0F, 0.0F}, {60.0F, 0.0F}, {5.0F, -60.0F}};
+    addEdge(map, 0, 1, 0);
+    addEdge(map, 1, 2, 0);
+    addEdge(map, 2, 0, 0); // up, west along the top, and down to the seam
+    addTwoWay(map, 1, 3, 1);
+    REQUIRE(findJunctions(map.graph, map.roads).size() == 1);
+
+    // Every arm gets its crossing, 6.45 to 9.45 m from the junction. The
+    // west arm reaches the seam after 5 m and goes on north up the loop. A
+    // walk that took the short way from the seam to node 2 would turn back
+    // east, through the junction itself.
+    const std::vector<PaintPiece> stripes = piecesOf(paintOf(map), PaintKind::ZebraStripe);
+    const auto count = [&](Vec2 min, Vec2 max) {
+        return std::ranges::count_if(stripes,
+                                     [&](const PaintPiece& p) { return inside(p, min, max); });
+    };
+    CHECK(count({-3.25F, 1.45F}, {3.25F, 4.45F}) == 6);   // west arm, past the seam
+    CHECK(count({11.45F, -3.25F}, {14.45F, 3.25F}) == 6); // east arm
+    CHECK(count({1.75F, -9.45F}, {8.25F, -6.45F}) == 6);  // south arm
+    CHECK(stripes.size() == 18);
+
+    // The curb is red within 20 m of the junction. Measured back across the
+    // seam, that reaches 15 m up the west side of the loop.
+    const StreetMeshes meshes = buildStreetMeshes(map);
+    const MeshData& curbs = meshes.underRoads.at(1).mesh;
+    int pastSeam = 0;
+    for (std::size_t i = 0; i < curbs.triangleCount(); ++i) {
+        const Vec2 c = groundCentroid(curbs, i);
+        if (curbs.colors.at(i * 3) == kRed && std::abs(c.x) < 4.5F && c.y > 4.0F) {
+            CHECK(c.y < 15.0F);
+            ++pastSeam;
+        }
+    }
+    CHECK(pastSeam > 0);
+}
+
+TEST_CASE("a roundabout ring: every arm gets its crossing, and red carries past the seam") {
+    // A one-way ring of 12 points, 25 m around (0, 0), counter-clockwise.
+    // Its seam is at point 0. Three entries meet it at points 1, 3 and 5. The
+    // ring from point 5 back to the seam has no node, and it is the longer
+    // way round. Taking the short way would run back through the entries.
+    constexpr float kRadius = 25.0F;
+    constexpr float kEntry = 85.0F; // where each entry road starts
+    const auto onCircle = [](float radius, int index) {
+        const float angle = static_cast<float>(index) * std::numbers::pi_v<float> / 6.0F;
+        return Vec2{radius * std::cos(angle), radius * std::sin(angle)};
+    };
+    CityMap map;
+    std::vector<Vec2> ring;
+    for (int i = 0; i <= 12; ++i) {
+        ring.push_back(onCircle(kRadius, i % 12));
+    }
+    map.roads.push_back(makeRoad("residential", ring, 6.5F, true));
+    // Nodes: 0 seam, 1-3 the junctions at points 1, 3 and 5, 4-6 the entry ends.
+    map.graph.nodes = {ring[0], ring[1], ring[3], ring[5]};
+    for (const int point : {1, 3, 5}) {
+        map.graph.nodes.push_back(onCircle(kEntry, point));
+        map.roads.push_back(
+            makeRoad("residential", {onCircle(kEntry, point), onCircle(kRadius, point)}, 6.5F));
+    }
+    addEdge(map, 0, 1, 0);
+    addEdge(map, 1, 2, 0);
+    addEdge(map, 2, 3, 0);
+    addEdge(map, 3, 0, 0);
+    for (std::size_t entry = 0; entry < 3; ++entry) {
+        addTwoWay(map, 4 + entry, 1 + entry, 1 + entry);
+    }
+    REQUIRE(findJunctions(map.graph, map.roads).size() == 3);
+
+    // 3 junctions with 3 arms each: 9 crossings of 6 stripes, none left out.
+    // Before the fix, the arm from point 5 toward the seam ran back toward
+    // point 3. Its crossing landed on the other one, and was left out.
+    CHECK(piecesOf(paintOf(map), PaintKind::ZebraStripe).size() == 9 * 6);
+
+    // The junction at point 1 is 13 m past the seam. So the ring is red for
+    // the last 7 m before the seam too, below the x axis.
+    const StreetMeshes meshes = buildStreetMeshes(map);
+    const MeshData& curbs = meshes.underRoads.at(1).mesh;
+    int beforeSeam = 0;
+    for (std::size_t i = 0; i < curbs.triangleCount(); ++i) {
+        const Vec2 c = groundCentroid(curbs, i);
+        const Vec2 seam = ring[0];
+        if (curbs.colors.at(i * 3) == kRed && c.y < -0.5F &&
+            std::hypot(c.x - seam.x, c.y - seam.y) < 8.0F) {
+            ++beforeSeam;
+        }
+    }
+    CHECK(beforeSeam > 0);
 }
