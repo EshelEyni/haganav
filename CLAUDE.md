@@ -244,7 +244,7 @@ If the reviewer requests changes, the implementer fixes them and asks for a new 
 - **M2.5. City look and feel** — make the city match the approved target in [`docs/art-direction.md`](docs/art-direction.md):
   a close straight-down camera, muted and gritty textures, roofs, sun shadows, trees and props, a color grade, and the street-name HUD with a minimap.
 - **M3. Player on foot with collision** — walk around, collide with buildings.
-- **M4. Cars** — drive, enter and exit, steal cars.
+- **M4. Cars** — drive, enter and exit, steal cars, and earn cash (shown in shekels in the HUD).
 - **M5. Traffic and pedestrians** — AI cars on the road graph, people on sidewalks.
 - **M6. Weapons and health**.
 - **M7. Wanted level and police chase**.
