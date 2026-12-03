@@ -177,6 +177,40 @@ TEST_CASE("graph rules are checked") {
                "graph.edges[0]: length must be >= 0");
 }
 
+TEST_CASE("numbers too large for a float are rejected") {
+    checkError(parseCityMap(smallMapWith("\"width\": 8", "\"width\": 1e300")),
+               "roads[0]: \"width\" is too large");
+    checkError(parseCityMap(smallMapWith("\"height\": 6", "\"height\": 1e300")),
+               "buildings[0]: \"height\" is too large");
+    checkError(parseCityMap(smallMapWith("\"length\": 5", "\"length\": 1e300")),
+               "graph.edges[0]: \"length\" is too large");
+    checkError(parseCityMap(smallMapWith("[[0, 0], [5, 0]]", "[[1e300, 0], [5, 0]]")),
+               "roads[0].points[0]: x is too large");
+    checkError(parseCityMap(smallMapWith("[-10, -10, 10, 10]", "[-1e300, -10, 10, 10]")),
+               "city.bounds: min_x is too large");
+}
+
+TEST_CASE("an osm_id above the int64 range is rejected, not wrapped") {
+    // 2^63 is one more than INT64_MAX.
+    checkError(parseCityMap(smallMapWith("\"osm_id\": 1", "\"osm_id\": 9223372036854775808")),
+               "roads[0]: \"osm_id\" is too large");
+    const auto result =
+        parseCityMap(smallMapWith("\"osm_id\": 1", "\"osm_id\": 9223372036854775807"));
+    REQUIRE(result.map);
+    CHECK(result.map->roads[0].osmId == 9223372036854775807LL);
+}
+
+TEST_CASE("fields with the wrong type are rejected") {
+    checkError(parseCityMap(smallMapWith("\"oneway\": false", "\"oneway\": 1")),
+               "roads[0]: \"oneway\" must be true or false");
+    checkError(parseCityMap(smallMapWith("\"points\": [[0, 0], [5, 0]]", "\"points\": \"x\"")),
+               "roads[0]: \"points\" must be an array of points");
+    checkError(parseCityMap(smallMapWith("\"kind\": \"house\"", "\"kind\": 7")),
+               "buildings[0]: \"kind\" must be a string");
+    checkError(parseCityMap(smallMapWith("\"width\": 8", "\"width\": \"wide\"")),
+               "roads[0]: \"width\" must be a number");
+}
+
 TEST_CASE("unknown fields are ignored") {
     const auto result =
         parseCityMap(smallMapWith("\"version\": 1", "\"version\": 1, \"future\": [1, 2]"));

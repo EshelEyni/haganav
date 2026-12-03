@@ -5,10 +5,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <fstream>
-#include <iterator>
+#include <ios>
+#include <limits>
 #include <nlohmann/json.hpp>
 #include <optional>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -87,6 +87,12 @@ std::int64_t readInt(const Json& obj, const char* key, const std::string& where)
     if (!value.is_number_integer()) {
         fail(where, std::string("\"") + key + "\" must be an integer");
     }
+    // nlohmann keeps big positive numbers as unsigned. One above INT64_MAX
+    // would wrap to a negative number in get<std::int64_t>(), so reject it first.
+    if (value.is_number_unsigned() &&
+        std::cmp_greater(value.get<std::uint64_t>(), std::numeric_limits<std::int64_t>::max())) {
+        fail(where, std::string("\"") + key + "\" is too large");
+    }
     return value.get<std::int64_t>();
 }
 
@@ -101,8 +107,22 @@ double toFiniteNumber(const Json& value, const std::string& where, std::string_v
     return number;
 }
 
+// Turns a double into a float, but only if it fits.
+// A cast does not check the range for you: converting a double that is
+// outside float's range (such as 1e300) is undefined behavior in C++.
+float toFloat(double value, const std::string& where, std::string_view name) {
+    if (std::abs(value) > static_cast<double>(std::numeric_limits<float>::max())) {
+        fail(where, std::string(name) + " is too large");
+    }
+    return static_cast<float>(value);
+}
+
 double readNumber(const Json& obj, const char* key, const std::string& where) {
     return toFiniteNumber(field(obj, key, where), where, std::string("\"") + key + "\"");
+}
+
+float readFloat(const Json& obj, const char* key, const std::string& where) {
+    return toFloat(readNumber(obj, key, where), where, std::string("\"") + key + "\"");
 }
 
 // Reads a JSON array of exactly `count` numbers, such as [x, y].
@@ -120,11 +140,7 @@ std::vector<double> readNumbers(const Json& value, std::size_t count, const std:
 
 Vec2 readPoint(const Json& value, const std::string& where) {
     const std::vector<double> xy = readNumbers(value, 2, where);
-    const Vec2 point{static_cast<float>(xy[0]), static_cast<float>(xy[1])};
-    if (!isFinite(point)) {
-        fail(where, "point is too large");
-    }
-    return point;
+    return {toFloat(xy[0], where, "x"), toFloat(xy[1], where, "y")};
 }
 
 std::vector<Vec2> readPoints(const Json& obj, const char* key, const std::string& where,
@@ -171,8 +187,10 @@ CityInfo readCity(const Json& root) {
     city.centerLat = center[0];
     city.centerLon = center[1];
     const std::vector<double> bounds = readNumbers(field(obj, "bounds", where), 4, "city.bounds");
-    city.boundsMin = {static_cast<float>(bounds[0]), static_cast<float>(bounds[1])};
-    city.boundsMax = {static_cast<float>(bounds[2]), static_cast<float>(bounds[3])};
+    city.boundsMin = {toFloat(bounds[0], "city.bounds", "min_x"),
+                      toFloat(bounds[1], "city.bounds", "min_y")};
+    city.boundsMax = {toFloat(bounds[2], "city.bounds", "max_x"),
+                      toFloat(bounds[3], "city.bounds", "max_y")};
     if (city.boundsMin.x > city.boundsMax.x || city.boundsMin.y > city.boundsMax.y) {
         fail("city.bounds", "min must not be greater than max");
     }
@@ -188,7 +206,7 @@ Road readRoad(const Json& obj, const std::string& where, std::size_t index) {
     Road road;
     road.osmId = readInt(obj, "osm_id", where);
     road.kind = readString(obj, "kind", where);
-    road.width = static_cast<float>(readNumber(obj, "width", where));
+    road.width = readFloat(obj, "width", where);
     if (!(road.width > 0.0F)) {
         fail(where, "width must be > 0");
     }
@@ -204,7 +222,7 @@ MapBuilding readBuilding(const Json& obj, const std::string& where, std::size_t 
     MapBuilding building;
     building.osmId = readInt(obj, "osm_id", where);
     building.kind = readString(obj, "kind", where);
-    building.height = static_cast<float>(readNumber(obj, "height", where));
+    building.height = readFloat(obj, "height", where);
     if (!(building.height > 0.0F)) {
         fail(where, "height must be > 0");
     }
@@ -265,7 +283,7 @@ RoadGraph readGraph(const Json& root, std::size_t roadCount) {
         RoadEdge edge;
         edge.from = readIndex(edges[i], "from", where, graph.nodes.size());
         edge.to = readIndex(edges[i], "to", where, graph.nodes.size());
-        edge.length = static_cast<float>(readNumber(edges[i], "length", where));
+        edge.length = readFloat(edges[i], "length", where);
         if (!(edge.length >= 0.0F)) {
             fail(where, "length must be >= 0");
         }
@@ -324,17 +342,23 @@ MapLoadResult loadCityMap(const std::filesystem::path& path) {
 
     // Binary mode: read the bytes exactly as they are on disk.
     // Text mode on Windows could change line endings, and we want raw UTF-8.
-    const std::ifstream file(path, std::ios::binary);
+    std::ifstream file(path, std::ios::binary);
     if (!file) {
         return {std::nullopt, "cannot open map file: " + pathText};
     }
-    std::ostringstream bytes;
-    bytes << file.rdbuf();
+    // Read the file in chunks. At the end of the file, read() sets eof and
+    // fail, which is normal. Only bad() means a real read error.
+    std::string bytes;
+    std::array<char, 4096> chunk{};
+    while (file.read(chunk.data(), static_cast<std::streamsize>(chunk.size())) ||
+           file.gcount() > 0) {
+        bytes.append(chunk.data(), static_cast<std::size_t>(file.gcount()));
+    }
     if (file.bad()) {
         return {std::nullopt, "cannot read map file: " + pathText};
     }
 
-    MapLoadResult result = parseCityMap(bytes.view());
+    MapLoadResult result = parseCityMap(bytes);
     if (!result.map) {
         result.error = pathText + ": " + result.error;
     }
