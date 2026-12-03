@@ -68,10 +68,22 @@ def check_push(tokens: list[str]) -> str | None:
 
 
 def _pr_argument(tokens: list[str]) -> str:
-    """Find the PR number or URL in `gh pr merge ...`. Empty means the current branch's PR."""
+    """Return the first positional argument of `gh pr merge ...`, skipping flag values."""
+    flags_with_value = {
+        "-t", "--subject", "-b", "--body", "-F", "--body-file",
+        "-A", "--author-email", "--match-head-commit", "-R", "--repo",
+    }
+    skip_next = False
     for t in tokens[3:]:
-        if t.isdigit() or t.startswith("http"):
-            return t
+        if skip_next:
+            skip_next = False
+            continue
+        if t in flags_with_value:
+            skip_next = True
+            continue
+        if t.startswith("-"):
+            continue
+        return t
     return ""
 
 
@@ -80,6 +92,10 @@ def check_merge(tokens: list[str]) -> str | None:
     if "--admin" in tokens:
         return "--admin bypasses the merge rules. Not allowed."
     pr = _pr_argument(tokens)
+    if not pr.isdigit():
+        # A branch name, #N, or no argument could make us check a different PR
+        # than the one gh merges. Only a plain number is safe.
+        return "Name the PR by number: gh pr merge N --squash --delete-branch."
     # CI is always checked, also with --auto: without branch protection,
     # GitHub has no required checks to wait for.
     return _check_ci(pr) or _check_review(pr)
