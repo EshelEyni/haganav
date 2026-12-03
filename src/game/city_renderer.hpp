@@ -116,6 +116,12 @@ private:
     std::vector<GpuModel> solidModels_;  // buildings
     std::vector<GpuModel> shadowModels_; // shadow shapes, drawn only into the mask
     std::vector<PlantTileModels> plantTiles_;
+    // The rooftop props of one tile (see core::RoofPropTile): one model.
+    struct RoofPropTileModel {
+        core::GroundBox bounds;
+        std::vector<GpuModel> models; // one, or none if the upload failed
+    };
+    std::vector<RoofPropTileModel> roofPropTiles_;
     ShadowMask shadowMask_;
 };
 

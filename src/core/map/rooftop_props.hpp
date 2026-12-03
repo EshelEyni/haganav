@@ -64,7 +64,27 @@ inline constexpr float kRoofPropGap = 0.3F;
 // like the walls.
 void addRoofProp(MeshData& mesh, const RoofProp& prop);
 
-// The props of every building in one mesh, with the Plain material.
-[[nodiscard]] MaterialMesh buildRoofPropMesh(std::span<const MapBuilding> buildings);
+// The props of one square tile of the city, in one mesh. It draws with the
+// Plain material (vertex colors only). A whole city has tens of thousands of
+// props, and the camera sees only a few of them. So the renderer keeps one
+// model per tile and skips every tile whose bounds are out of view, like
+// the plant tiles (see core/map/plants.hpp).
+struct RoofPropTile {
+    // Holds every prop of the tile, seen from above. A prop's picture leans
+    // away from the screen center, never toward it, so a tile that is out of
+    // view on the ground is out of view on the screen too.
+    GroundBox bounds;
+    MeshData mesh;
+};
+
+// Meters on each side of a roof prop tile. The default view (120 x 75 m)
+// then touches at most 4 tiles.
+inline constexpr float kRoofPropTileSize = 256.0F;
+
+// Places the props of every building and sorts them into square tiles by
+// where they stand. Tiles with no props are left out. The tiles always come
+// in the same order.
+[[nodiscard]] std::vector<RoofPropTile> buildRoofPropTiles(std::span<const MapBuilding> buildings,
+                                                           float tileSize = kRoofPropTileSize);
 
 } // namespace haganav::core

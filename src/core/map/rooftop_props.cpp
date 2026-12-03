@@ -11,10 +11,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <numbers>
 #include <optional>
 #include <span>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace haganav::core {
@@ -279,14 +281,9 @@ RoofProp makeAcUnit(Mulberry32& rng) {
 
 // --- Placement -------------------------------------------------------------
 
-struct Bounds {
-    Vec2 min;
-    Vec2 max;
-};
-
-Bounds boundsOf(std::span<const Vec2> ring) {
+GroundBox boundsOf(std::span<const Vec2> ring) {
     constexpr float kInf = std::numeric_limits<float>::infinity();
-    Bounds box{{kInf, kInf}, {-kInf, -kInf}};
+    GroundBox box{{kInf, kInf}, {-kInf, -kInf}};
     for (const Vec2 p : ring) {
         box.min = {std::min(box.min.x, p.x), std::min(box.min.y, p.y)};
         box.max = {std::max(box.max.x, p.x), std::max(box.max.y, p.y)};
@@ -304,7 +301,7 @@ void placeHeaterRows(std::span<const Vec2> ring, float slab, int count, Mulberry
     RoofProp heater = makeHeater(collectors, false);
     heater.front = {0.0F, -1.0F}; // south: the sun is in the south all year in Israel
     heater.baseHeight = slab;
-    const Bounds box = boundsOf(ring);
+    const GroundBox box = boundsOf(ring);
     const float stepX = (2.0F * heater.halfWidth) + kHeaterSpacing;
     const float stepY = (2.0F * heater.halfDepth) + kHeaterRowGap;
     const Vec2 start{box.min.x + rng.range(0.0F, stepX), box.min.y + rng.range(0.0F, stepY)};
@@ -760,14 +757,34 @@ void addRoofProp(MeshData& mesh, const RoofProp& prop) {
     }
 }
 
-MaterialMesh buildRoofPropMesh(std::span<const MapBuilding> buildings) {
-    MaterialMesh props{Material::Plain, {}};
+std::vector<RoofPropTile> buildRoofPropTiles(std::span<const MapBuilding> buildings,
+                                             float tileSize) {
+    // The key is a tile's column and row. A std::map keeps its keys sorted,
+    // so the tiles always come out in the same order.
+    std::map<std::pair<int, int>, RoofPropTile> tiles;
     for (const MapBuilding& building : buildings) {
         for (const RoofProp& prop : placeRoofProps(building)) {
-            addRoofProp(props.mesh, prop);
+            const std::pair<int, int> cell{static_cast<int>(std::floor(prop.center.x / tileSize)),
+                                           static_cast<int>(std::floor(prop.center.y / tileSize))};
+            // try_emplace makes an empty tile the first time a key is used.
+            const auto [found, isNew] = tiles.try_emplace(cell);
+            RoofPropTile& tile = found->second;
+            const std::array<Vec2, 4> corners = propCorners(prop);
+            const GroundBox box = boundsOf(corners);
+            tile.bounds = isNew ? box
+                                : GroundBox{{std::min(tile.bounds.min.x, box.min.x),
+                                             std::min(tile.bounds.min.y, box.min.y)},
+                                            {std::max(tile.bounds.max.x, box.max.x),
+                                             std::max(tile.bounds.max.y, box.max.y)}};
+            addRoofProp(tile.mesh, prop);
         }
     }
-    return props;
+    std::vector<RoofPropTile> result;
+    result.reserve(tiles.size());
+    for (auto& [cell, tile] : tiles) {
+        result.push_back(std::move(tile)); // hands the mesh over instead of copying it
+    }
+    return result;
 }
 
 } // namespace haganav::core

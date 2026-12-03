@@ -168,6 +168,18 @@ MeshData meshOf(const RoofProp& prop) {
     return mesh;
 }
 
+// Every tile's mesh in one mesh, in tile order.
+MeshData allTiles(const std::vector<RoofPropTile>& tiles) {
+    MeshData all;
+    for (const RoofPropTile& tile : tiles) {
+        all.positions.insert(all.positions.end(), tile.mesh.positions.begin(),
+                             tile.mesh.positions.end());
+        all.uvs.insert(all.uvs.end(), tile.mesh.uvs.begin(), tile.mesh.uvs.end());
+        all.colors.insert(all.colors.end(), tile.mesh.colors.begin(), tile.mesh.colors.end());
+    }
+    return all;
+}
+
 // True when the two rectangles have a gap of at least `gap` between them
 // along one of their side directions (the "separating axis" test).
 bool separated(const RoofProp& a, const RoofProp& b, float gap) {
@@ -381,34 +393,55 @@ TEST_CASE("the same building always gets the same props") {
     }
     CHECK(differentFromNeighbor > 50);
 
-    // The whole mesh is the same every time, and each building's props do
-    // not depend on the other buildings.
-    const MaterialMesh all = buildRoofPropMesh(buildings);
-    const MaterialMesh again = buildRoofPropMesh(buildings);
-    CHECK(all.material == Material::Plain);
-    REQUIRE(all.mesh.positions.size() == again.mesh.positions.size());
-    MeshData oneByOne;
-    for (const MapBuilding& b : buildings) {
-        for (const RoofProp& prop : placeRoofProps(b)) {
-            addRoofProp(oneByOne, prop);
+    // The tiles are the same every time.
+    const MeshData all = allTiles(buildRoofPropTiles(buildings));
+    const MeshData again = allTiles(buildRoofPropTiles(buildings));
+    REQUIRE(all.positions.size() == again.positions.size());
+    for (std::size_t i = 0; i < all.positions.size(); ++i) {
+        CHECK(all.positions[i].x == again.positions[i].x);
+        CHECK(all.positions[i].y == again.positions[i].y);
+        CHECK(all.positions[i].z == again.positions[i].z);
+        CHECK(all.colors[i] == again.colors[i]);
+    }
+}
+
+TEST_CASE("roof prop tiles hold every prop, inside their bounds") {
+    std::vector<MapBuilding> buildings = flatRoofs();
+    const std::vector<MapBuilding> houses = hipHouses();
+    buildings.insert(buildings.end(), houses.begin(), houses.end());
+    // Small tiles, so the props spread over many of them.
+    constexpr float kTile = 16.0F;
+    const std::vector<RoofPropTile> tiles = buildRoofPropTiles(buildings, kTile);
+    REQUIRE(tiles.size() > 4);
+    std::size_t triangles = 0;
+    for (const RoofPropTile& tile : tiles) {
+        CHECK(tile.mesh.triangleCount() > 0); // empty tiles are left out
+        triangles += tile.mesh.triangleCount();
+        for (const Vec3 v : tile.mesh.positions) {
+            const Vec2 g = groundOf(v);
+            CHECK(g.x >= tile.bounds.min.x - 1e-3F);
+            CHECK(g.x <= tile.bounds.max.x + 1e-3F);
+            CHECK(g.y >= tile.bounds.min.y - 1e-3F);
+            CHECK(g.y <= tile.bounds.max.y + 1e-3F);
         }
     }
-    REQUIRE(oneByOne.positions.size() == all.mesh.positions.size());
-    for (std::size_t i = 0; i < all.mesh.positions.size(); ++i) {
-        CHECK(all.mesh.positions[i].x == again.mesh.positions[i].x);
-        CHECK(all.mesh.positions[i].y == oneByOne.positions[i].y);
-        CHECK(all.mesh.positions[i].z == oneByOne.positions[i].z);
-        CHECK(all.mesh.colors[i] == again.mesh.colors[i]);
+    // No prop is lost or drawn twice.
+    std::size_t expected = 0;
+    for (const MapBuilding& b : buildings) {
+        for (const RoofProp& prop : placeRoofProps(b)) {
+            expected += meshOf(prop).triangleCount();
+        }
     }
+    CHECK(triangles == expected);
 }
 
 TEST_CASE("props use only the art direction colors, shaded") {
     std::vector<MapBuilding> buildings = flatRoofs();
     const std::vector<MapBuilding> houses = hipHouses();
     buildings.insert(buildings.end(), houses.begin(), houses.end());
-    const MaterialMesh props = buildRoofPropMesh(buildings);
-    REQUIRE(props.mesh.colors.size() == props.mesh.positions.size());
-    REQUIRE(props.mesh.uvs.size() == props.mesh.positions.size());
+    const MeshData props = allTiles(buildRoofPropTiles(buildings));
+    REQUIRE(props.colors.size() == props.positions.size());
+    REQUIRE(props.uvs.size() == props.positions.size());
 
     // The base colors: the five doc colors, and the glass a little of the
     // way toward the doc's window reflection color (its sheen).
@@ -436,7 +469,7 @@ TEST_CASE("props use only the art direction colors, shaded") {
                    near(c.r, base.r) && near(c.g, base.g) && near(c.b, base.b) && c.a == 255;
         });
     };
-    for (const Rgba c : props.mesh.colors) {
+    for (const Rgba c : props.colors) {
         CHECK(fromPalette(c));
     }
 }

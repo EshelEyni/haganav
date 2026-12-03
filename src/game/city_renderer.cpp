@@ -173,16 +173,22 @@ CityRenderer::CityRenderer(const core::CityMap& map) {
     for (const core::MaterialMesh& part : core::buildBuildingMeshes(map.buildings)) {
         addModel(solidModels_, part);
     }
-    // Solar water heaters and AC units on the roofs: one more draw call.
-    const core::MaterialMesh roofProps = core::buildRoofPropMesh(map.buildings);
-    TraceLog(LOG_INFO, "CITY: %d roof prop triangles",
-             static_cast<int>(roofProps.mesh.triangleCount()));
-    addModel(solidModels_, roofProps);
+    // Solar water heaters and AC units on the roofs, one model per tile.
+    std::size_t propTriangles = 0;
+    for (const core::RoofPropTile& tile : core::buildRoofPropTiles(map.buildings)) {
+        RoofPropTileModel& models = roofPropTiles_.emplace_back();
+        models.bounds = tile.bounds;
+        addModel(models.models, tile.mesh, nullptr); // Plain: vertex colors only
+        propTriangles += tile.mesh.triangleCount();
+    }
+    TraceLog(LOG_INFO, "ROOF PROPS: %d triangles in %d tiles", static_cast<int>(propTriangles),
+             static_cast<int>(roofPropTiles_.size()));
     // The shadow shapes only need coverage, so they have no texture.
     addModel(shadowModels_, {core::Material::Plain, core::buildShadowMesh(map.buildings)});
     addPlants(map);
     // One draw call per model. Weak GPUs (such as Intel UHD 630) need this to stay small.
-    // Plant tiles add up to 3 more each, but only for the few tiles in view.
+    // Plant tiles add up to 3 more each, and roof prop tiles 1 more each, but
+    // only for the few tiles in view.
     // The texture count adds the canopy atlas and its silhouette, but only
     // the ones that uploaded. A failed upload leaves texture id 0.
     const auto uploaded = [](const std::optional<GpuTexture>& texture) {
@@ -293,10 +299,15 @@ void CityRenderer::draw(const Camera3D& camera) {
         shadowMask_.blend();
     }
 
-    // 4. The buildings and trunks cover the mask where they stand. So shadows
-    // fall on the ground only, never on walls or roofs.
+    // 4. The buildings, their roof props and the trunks cover the mask where
+    // they stand. So shadows fall on the ground only, never on walls or roofs.
     BeginMode3D(camera);
     drawModels(solidModels_);
+    for (const RoofPropTileModel& tile : roofPropTiles_) {
+        if (core::overlaps(tile.bounds, view)) {
+            drawModels(tile.models);
+        }
+    }
     forTilesInView([](const PlantTileModels& tile) { drawModels(tile.trunks); });
     // 5. The canopies come after the mask, so their own shadow never darkens
     // them. Their edges are see-through, so they write no depth: a clear
