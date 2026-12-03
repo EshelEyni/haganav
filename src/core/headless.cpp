@@ -2,6 +2,7 @@
 
 #include "core/fixed_timestep.hpp"
 
+#include <cmath>
 #include <format>
 #include <string_view>
 
@@ -21,6 +22,11 @@ std::string jsonEscape(std::string_view text) {
         out.push_back(c);
     }
     return out;
+}
+
+// JSON has no NaN or infinity. A broken position is written as null.
+std::string jsonNumber(float value) {
+    return std::isfinite(value) ? std::format("{:.3f}", value) : std::string("null");
 }
 
 } // namespace
@@ -84,10 +90,11 @@ std::string toJson(const HeadlessReport& report) {
         violations += "\"" + jsonEscape(v) + "\"";
     }
     return std::format(R"({{"ok":{},"frames_requested":{},"frames_run":{},)"
-                       R"("camera":[{:.3f},{:.3f}],"crate":[{:.3f},{:.3f}],"violations":[{}]}})",
+                       R"("camera":[{},{}],"crate":[{},{}],"violations":[{}]}})",
                        report.ok, report.framesRequested, report.framesRun,
-                       report.finalCameraFocus.x, report.finalCameraFocus.y,
-                       report.finalCratePosition.x, report.finalCratePosition.y, violations);
+                       jsonNumber(report.finalCameraFocus.x), jsonNumber(report.finalCameraFocus.y),
+                       jsonNumber(report.finalCratePosition.x),
+                       jsonNumber(report.finalCratePosition.y), violations);
 }
 
 } // namespace haganav::core

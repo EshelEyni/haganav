@@ -30,6 +30,10 @@ struct InputState {
 // Half the side of the square test area, in meters.
 inline constexpr float kTestAreaHalfSize = 120.0F;
 
+// Thickness of the walls just outside the test area, in meters.
+// Physics and drawing both use it, so they always match.
+inline constexpr float kTestWallThickness = 2.0F;
+
 // The whole game state. In milestone 1 it is only a test scene: some
 // buildings, a camera focus, and one bouncing physics crate.
 class World {

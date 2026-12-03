@@ -51,6 +51,8 @@ def current_branch() -> str:
 
 def check_push(tokens: list[str]) -> str | None:
     """Return a block reason for a git push to main, else None."""
+    if any(t in ("--all", "--mirror") for t in tokens):
+        return "git push --all/--mirror would also push main. Push one feature branch."
     args = [t for t in tokens[2:] if not t.startswith("-")]
     refspecs = args[1:]  # args[0] is the remote
     if not refspecs:
@@ -60,27 +62,27 @@ def check_push(tokens: list[str]) -> str | None:
         return None
     for spec in refspecs:
         target = spec.split(":")[-1].removeprefix("+").removeprefix("refs/heads/")
-        if target in (PROTECTED_BRANCH, "HEAD") and (
-            target == PROTECTED_BRANCH or current_branch() == PROTECTED_BRANCH
-        ):
+        if target == PROTECTED_BRANCH or (target == "HEAD" and current_branch() == PROTECTED_BRANCH):
             return "Do not push to main. Open a PR from a feature branch."
     return None
 
 
+def _pr_argument(tokens: list[str]) -> str:
+    """Find the PR number or URL in `gh pr merge ...`. Empty means the current branch's PR."""
+    for t in tokens[3:]:
+        if t.isdigit() or t.startswith("http"):
+            return t
+    return ""
+
+
 def check_merge(tokens: list[str]) -> str | None:
     """Return a block reason if the PR is not ready to merge, else None."""
-    args = [t for t in tokens[3:] if not t.startswith("-")]
-    pr = args[0] if args else ""
     if "--admin" in tokens:
         return "--admin bypasses the merge rules. Not allowed."
-    auto = "--auto" in tokens  # GitHub waits for checks itself; the review is still required
-    view_args = ["gh", "pr", "view"] + ([pr] if pr else [])
-
-    if not auto:
-        reason = _check_ci(pr)
-        if reason:
-            return reason
-    return _check_review(view_args)
+    pr = _pr_argument(tokens)
+    # CI is always checked, also with --auto: without branch protection,
+    # GitHub has no required checks to wait for.
+    return _check_ci(pr) or _check_review(pr)
 
 
 def _check_ci(pr: str) -> str | None:
@@ -98,29 +100,38 @@ def _check_ci(pr: str) -> str | None:
     missing = REQUIRED_CHECKS - names
     if missing:
         return f"Required CI checks have not run: {sorted(missing)}."
-    not_passing = [f"{r['name']}={r['bucket']}" for r in rows if r["bucket"] not in ("pass", "skipping")]
+    not_passing = [
+        f"{r['name']}={r['bucket']}" for r in rows if r["bucket"] not in ("pass", "skipping")
+    ]
     if not_passing:
         return f"CI is not green: {not_passing}. Wait or fix it."
     return None
 
 
-def _check_review(view_args: list[str]) -> str | None:
+def _check_review(pr: str) -> str | None:
     view = subprocess.run(
-        [*view_args, "--json", "comments"], capture_output=True, text=True, check=False
+        ["gh", "pr", "view", *([pr] if pr else []), "--json", "comments,commits"],
+        capture_output=True,
+        text=True,
+        check=False,
     )
     try:
-        comments = json.loads(view.stdout or "{}").get("comments", [])
+        data = json.loads(view.stdout or "{}")
     except json.JSONDecodeError:
-        return f"Could not read PR comments: {view.stderr.strip()}"
-    verdicts = [
-        c["body"].strip().splitlines()[0].strip()
-        for c in comments
-        if c.get("body", "").strip().startswith("REVIEW:")
+        return f"Could not read the PR: {view.stderr.strip()}"
+    reviews = [
+        c for c in data.get("comments", []) if c.get("body", "").strip().startswith("REVIEW:")
     ]
-    if not verdicts:
+    if not reviews:
         return "No reviewer verdict yet. Ask the reviewer agent to review the PR."
-    if verdicts[-1] != "REVIEW: APPROVED":
-        return f"The latest review is '{verdicts[-1]}'. Fix the findings and get a new review."
+    latest = reviews[-1]
+    verdict = latest["body"].strip().splitlines()[0].strip()
+    if verdict != "REVIEW: APPROVED":
+        return f"The latest review is '{verdict}'. Fix the findings and get a new review."
+    # The approval must cover the newest code. ISO 8601 UTC strings sort by time.
+    commit_dates = [c.get("committedDate", "") for c in data.get("commits", [])]
+    if commit_dates and max(commit_dates) > latest.get("createdAt", ""):
+        return "There are commits after the approval. Ask the reviewer for a new review."
     return None
 
 

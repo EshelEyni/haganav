@@ -7,6 +7,7 @@
 
 #include <array>
 #include <format>
+#include <string>
 
 namespace haganav::game {
 
@@ -82,13 +83,16 @@ void drawWorld(const core::World& world, float alpha) {
     }
 
     // Low walls around the test area.
+    // Same geometry as the physics walls in core::World.
     constexpr float kWallHeight = 1.5F;
-    constexpr float kSide = 2.0F * core::kTestAreaHalfSize;
-    constexpr float kEdge = core::kTestAreaHalfSize;
-    DrawCube(Vector3{0.0F, kWallHeight / 2.0F, -kEdge}, kSide, kWallHeight, 1.0F, kWall);
-    DrawCube(Vector3{0.0F, kWallHeight / 2.0F, kEdge}, kSide, kWallHeight, 1.0F, kWall);
-    DrawCube(Vector3{-kEdge, kWallHeight / 2.0F, 0.0F}, 1.0F, kWallHeight, kSide, kWall);
-    DrawCube(Vector3{kEdge, kWallHeight / 2.0F, 0.0F}, 1.0F, kWallHeight, kSide, kWall);
+    constexpr float kThick = core::kTestWallThickness;
+    constexpr float kEdge = core::kTestAreaHalfSize + (kThick / 2.0F);
+    constexpr float kLong = 2.0F * (core::kTestAreaHalfSize + kThick);
+    constexpr float kY = kWallHeight / 2.0F;
+    DrawCube(Vector3{0.0F, kY, -kEdge}, kLong, kWallHeight, kThick, kWall);
+    DrawCube(Vector3{0.0F, kY, kEdge}, kLong, kWallHeight, kThick, kWall);
+    DrawCube(Vector3{-kEdge, kY, 0.0F}, kThick, kWallHeight, kLong, kWall);
+    DrawCube(Vector3{kEdge, kY, 0.0F}, kThick, kWallHeight, kLong, kWall);
 
     const core::Vec2 crate =
         core::lerp(world.previousCratePosition(), world.cratePosition(), alpha);

@@ -11,7 +11,6 @@ namespace haganav::core {
 namespace {
 
 constexpr float kStep = static_cast<float>(kSimStepSeconds);
-constexpr float kWallThickness = 2.0F;
 
 // Pan speed grows with zoom distance, so panning feels the same at any zoom.
 constexpr float kPanSpeedPerMeterOfDistance = 0.8F; // (m/s) per meter of distance
@@ -46,9 +45,9 @@ World::World() : buildings_(makeTestScene()) {
     }
 
     // Four walls around the test area keep the crate inside.
-    constexpr float kEdge = kTestAreaHalfSize + (kWallThickness / 2.0F);
-    constexpr float kLong = kTestAreaHalfSize + kWallThickness;
-    constexpr float kHalfThick = kWallThickness / 2.0F;
+    constexpr float kEdge = kTestAreaHalfSize + (kTestWallThickness / 2.0F);
+    constexpr float kLong = kTestAreaHalfSize + kTestWallThickness;
+    constexpr float kHalfThick = kTestWallThickness / 2.0F;
     physics_.addStaticBox({0.0F, kEdge}, {kLong, kHalfThick});
     physics_.addStaticBox({0.0F, -kEdge}, {kLong, kHalfThick});
     physics_.addStaticBox({kEdge, 0.0F}, {kHalfThick, kLong});
