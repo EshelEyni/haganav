@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -16,7 +17,7 @@ struct HeadlessReport {
     bool ok = true;
     std::vector<std::string> violations; // empty when ok
     Vec2 finalCameraFocus;
-    Vec2 finalCratePosition;
+    std::optional<Vec2> finalCratePosition; // empty in city mode
 };
 
 // The scripted input for a given frame. It pans the camera in a slow square

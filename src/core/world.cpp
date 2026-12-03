@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string_view>
 
 namespace haganav::core {
 
@@ -56,51 +57,107 @@ World::World() : buildings_(makeTestScene()) {
     // A crate that bounces around the streets, so physics has work to do.
     // It starts in the street between the first two columns of blocks.
     crate_ = physics_.addDynamicBox({-45.0F, -90.0F}, crateHalfSize(), {9.0F, 13.0F}, 1.0F);
-    previousCratePosition_ = cratePosition();
+    previousCratePosition_ = cratePosition().value_or(Vec2{});
+}
+
+World::World(const CityMap& map)
+    : areaMin_(map.city.boundsMin), areaMax_(map.city.boundsMax),
+      // Start at the city center (the map origin), or as close as the bounds allow.
+      cameraFocus_{std::clamp(0.0F, map.city.boundsMin.x, map.city.boundsMax.x),
+                   std::clamp(0.0F, map.city.boundsMin.y, map.city.boundsMax.y)},
+      previousCameraFocus_(cameraFocus_), cameraDistance_(kCameraCityStartDistance),
+      previousCameraDistance_(kCameraCityStartDistance) {
 }
 
 void World::update(const InputState& input) {
     previousCameraFocus_ = cameraFocus_;
     previousCameraDistance_ = cameraDistance_;
-    previousCratePosition_ = cratePosition();
+    previousCratePosition_ = cratePosition().value_or(Vec2{});
 
     cameraDistance_ = applyZoom(cameraDistance_, input.zoom);
 
     const float panX = std::clamp(input.panX, -1.0F, 1.0F);
     const float panY = std::clamp(input.panY, -1.0F, 1.0F);
     const float speed = cameraDistance_ * kPanSpeedPerMeterOfDistance;
-    cameraFocus_.x =
-        std::clamp(cameraFocus_.x + (panX * speed * kStep), -kTestAreaHalfSize, kTestAreaHalfSize);
-    cameraFocus_.y =
-        std::clamp(cameraFocus_.y + (panY * speed * kStep), -kTestAreaHalfSize, kTestAreaHalfSize);
+    cameraFocus_.x = std::clamp(cameraFocus_.x + (panX * speed * kStep), areaMin_.x, areaMax_.x);
+    cameraFocus_.y = std::clamp(cameraFocus_.y + (panY * speed * kStep), areaMin_.y, areaMax_.y);
 
     physics_.step(kStep);
     ++tick_;
 }
 
-Vec2 World::cratePosition() const {
-    return physics_.position(crate_);
+std::optional<Vec2> World::cratePosition() const {
+    if (!crate_) {
+        return std::nullopt;
+    }
+    return physics_.position(*crate_);
 }
 
 std::vector<std::string> World::checkInvariants() const {
     std::vector<std::string> broken;
-    if (!isFinite(cameraFocus_) || std::abs(cameraFocus_.x) > kTestAreaHalfSize ||
-        std::abs(cameraFocus_.y) > kTestAreaHalfSize) {
-        broken.emplace_back("camera focus is outside the test area or not finite");
+    if (!isFinite(cameraFocus_) || cameraFocus_.x < areaMin_.x || cameraFocus_.x > areaMax_.x ||
+        cameraFocus_.y < areaMin_.y || cameraFocus_.y > areaMax_.y) {
+        broken.emplace_back("camera focus is outside the area or not finite");
     }
     if (!std::isfinite(cameraDistance_) || cameraDistance_ < kCameraMinDistance ||
         cameraDistance_ > kCameraMaxDistance) {
         broken.emplace_back("camera distance is out of range");
     }
-    const Vec2 crate = cratePosition();
-    if (!isFinite(crate) || std::abs(crate.x) > kTestAreaHalfSize ||
-        std::abs(crate.y) > kTestAreaHalfSize) {
-        broken.emplace_back("crate escaped the test area or is not finite");
+    if (const std::optional<Vec2> crate = cratePosition()) {
+        if (!isFinite(*crate) || std::abs(crate->x) > kTestAreaHalfSize ||
+            std::abs(crate->y) > kTestAreaHalfSize) {
+            broken.emplace_back("crate escaped the test area or is not finite");
+        }
     }
-    // Every building plus four walls plus the crate.
-    const auto expectedBodies = static_cast<int>(buildings_.size()) + 4 + 1;
+    // Test scene: every building plus four walls plus the crate. City: none yet.
+    const int expectedBodies = crate_ ? static_cast<int>(buildings_.size()) + 4 + 1 : 0;
     if (physics_.bodyCount() != expectedBodies) {
         broken.emplace_back("physics body count does not match the scene");
+    }
+    return broken;
+}
+
+} // namespace haganav::core
+
+namespace haganav::core {
+
+namespace {
+
+bool insideBounds(Vec2 p, const CityInfo& city) {
+    constexpr float kSlack = 0.5F; // the file rounds points to 0.1 m
+    return isFinite(p) && p.x >= city.boundsMin.x - kSlack && p.x <= city.boundsMax.x + kSlack &&
+           p.y >= city.boundsMin.y - kSlack && p.y <= city.boundsMax.y + kSlack;
+}
+
+} // namespace
+
+std::vector<std::string> checkMapInvariants(const CityMap& map) {
+    std::vector<std::string> broken;
+    if (map.attribution.empty()) {
+        broken.emplace_back("map has no attribution text");
+    }
+    const auto checkPoints = [&](std::span<const Vec2> points, std::string_view what,
+                                 std::size_t index) {
+        for (const Vec2 p : points) {
+            if (!insideBounds(p, map.city)) {
+                broken.push_back(std::string(what) + "[" + std::to_string(index) +
+                                 "] has a point outside the bounds");
+                return;
+            }
+        }
+    };
+    for (std::size_t i = 0; i < map.roads.size(); ++i) {
+        checkPoints(map.roads[i].points, "roads", i);
+    }
+    for (std::size_t i = 0; i < map.buildings.size(); ++i) {
+        const MapBuilding& b = map.buildings[i];
+        if (!(b.height > 0.0F) || b.footprint.size() < 3) {
+            broken.push_back("buildings[" + std::to_string(i) + "] is flat or has < 3 points");
+        }
+        checkPoints(b.footprint, "buildings", i);
+    }
+    for (std::size_t i = 0; i < map.landuse.size(); ++i) {
+        checkPoints(map.landuse[i].polygon, "landuse", i);
     }
     return broken;
 }

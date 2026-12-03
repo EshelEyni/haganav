@@ -1,12 +1,16 @@
 #include "core/headless.hpp"
+#include "core/map/city_map.hpp"
 #include "core/options.hpp"
 #include "core/world.hpp"
 #include "game/window_app.hpp"
 
 #include <cstdio>
 #include <exception>
+#include <filesystem>
 #include <iostream>
+#include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -17,6 +21,20 @@ constexpr int kExitOk = 0;
 constexpr int kExitInvariantBroken = 1;
 constexpr int kExitBadArguments = 2;
 constexpr int kExitCrash = 3;
+
+// Where to look for the default city when no --map is given: first the
+// current folder, then the repo's data folder (known at build time).
+std::optional<std::filesystem::path> findDefaultMap() {
+    const std::filesystem::path name = "rosh-haayin.json";
+    std::error_code ec; // the non-throwing overload of exists() reports errors here
+    for (const std::filesystem::path& dir :
+         {std::filesystem::path("data"), std::filesystem::path(HAGANAV_DATA_DIR)}) {
+        if (std::filesystem::exists(dir / name, ec)) {
+            return dir / name;
+        }
+    }
+    return std::nullopt;
+}
 
 int run(int argc, char** argv) {
     using namespace haganav;
@@ -40,13 +58,49 @@ int run(int argc, char** argv) {
         return kExitOk;
     }
 
-    core::World world;
+    // Pick the map: --map, else the default city if we can find it, else none.
+    std::optional<std::filesystem::path> mapPath;
+    if (!options.mapPath.empty()) {
+        mapPath = std::filesystem::path(options.mapPath);
+    } else if (!options.testScene) {
+        mapPath = findDefaultMap();
+    }
+
+    std::optional<core::CityMap> map;
+    if (mapPath) {
+        core::MapLoadResult loaded = core::loadCityMap(*mapPath);
+        if (!loaded.map) {
+            std::cerr << "error: cannot load map " << mapPath->string() << ": " << loaded.error
+                      << '\n';
+            return kExitBadArguments;
+        }
+        map = std::move(loaded.map);
+        std::cerr << "loaded " << mapPath->string() << ": " << map->roads.size() << " roads, "
+                  << map->buildings.size() << " buildings\n";
+    }
+
+    // std::optional<World> lets us choose the constructor at run time
+    // without a heap allocation.
+    std::optional<core::World> world;
+    if (map) {
+        world.emplace(*map);
+    } else {
+        world.emplace();
+    }
+
     if (options.headless) {
-        const core::HeadlessReport report = core::runHeadless(world, options.frames);
+        core::HeadlessReport report;
+        if (map) {
+            report.violations = core::checkMapInvariants(*map);
+            report.ok = report.violations.empty();
+        }
+        if (report.ok) {
+            report = core::runHeadless(*world, options.frames);
+        }
         std::cout << "HEADLESS_RESULT " << core::toJson(report) << '\n';
         return report.ok ? kExitOk : kExitInvariantBroken;
     }
-    return game::runWindowed(world);
+    return game::runWindowed(*world, map ? &*map : nullptr, options.screenshotPath);
 }
 
 } // namespace

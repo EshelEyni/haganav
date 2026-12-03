@@ -94,12 +94,15 @@ std::string toJson(const HeadlessReport& report) {
         }
         violations += "\"" + jsonEscape(v) + "\"";
     }
+    const std::string crate = report.finalCratePosition
+                                  ? std::format("[{},{}]", jsonNumber(report.finalCratePosition->x),
+                                                jsonNumber(report.finalCratePosition->y))
+                                  : std::string("null");
     return std::format(R"({{"ok":{},"frames_requested":{},"frames_run":{},)"
-                       R"("camera":[{},{}],"crate":[{},{}],"violations":[{}]}})",
+                       R"("camera":[{},{}],"crate":{},"violations":[{}]}})",
                        report.ok, report.framesRequested, report.framesRun,
                        jsonNumber(report.finalCameraFocus.x), jsonNumber(report.finalCameraFocus.y),
-                       jsonNumber(report.finalCratePosition.x),
-                       jsonNumber(report.finalCratePosition.y), violations);
+                       crate, violations);
 }
 
 } // namespace haganav::core

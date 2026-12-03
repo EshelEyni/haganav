@@ -29,6 +29,20 @@ ParseResult parseOptions(std::span<const std::string_view> args) {
         const std::string_view arg = args[i];
         if (arg == "--headless") {
             options.headless = true;
+        } else if (arg == "--test-scene") {
+            options.testScene = true;
+        } else if (arg == "--map") {
+            if (i + 1 >= args.size() || args[i + 1].empty()) {
+                return {std::nullopt, "--map needs a file path"};
+            }
+            ++i;
+            options.mapPath = std::string(args[i]);
+        } else if (arg == "--screenshot") {
+            if (i + 1 >= args.size() || args[i + 1].empty()) {
+                return {std::nullopt, "--screenshot needs a file path"};
+            }
+            ++i;
+            options.screenshotPath = std::string(args[i]);
         } else if (arg == "--help" || arg == "-h") {
             options.showHelp = true;
         } else if (arg == "--frames") {
@@ -48,6 +62,12 @@ ParseResult parseOptions(std::span<const std::string_view> args) {
         }
     }
 
+    if (options.headless && !options.screenshotPath.empty()) {
+        return {std::nullopt, "--screenshot needs a window, so it cannot be used with --headless"};
+    }
+    if (options.testScene && !options.mapPath.empty()) {
+        return {std::nullopt, "--map and --test-scene cannot be used together"};
+    }
     if (framesGiven && !options.headless) {
         return {std::nullopt, "--frames only works with --headless"};
     }
@@ -55,10 +75,15 @@ ParseResult parseOptions(std::span<const std::string_view> args) {
 }
 
 std::string_view usageText() {
-    return "Usage: haganav [--headless [--frames N]] [--help]\n"
+    return "Usage: haganav [--map PATH | --test-scene] [--headless [--frames N]] [--help]\n"
            "\n"
            "  --headless   Run the simulation without a window.\n"
            "  --frames N   Number of 60 Hz simulation frames in headless mode (default 600).\n"
+           "  --map PATH   Load this city map file. Without it, the game loads\n"
+           "               data/rosh-haayin.json if it can find it.\n"
+           "  --test-scene Show the small test scene instead of a city.\n"
+           "  --screenshot PATH\n"
+           "               Open the window, save one frame as a PNG file, and quit.\n"
            "  --help       Show this text.\n"
            "\n"
            "Map data (c) OpenStreetMap contributors, ODbL.\n";

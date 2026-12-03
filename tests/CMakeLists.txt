@@ -2,10 +2,12 @@ add_executable(haganav_tests
     test_main.cpp
     test_camera_rig.cpp
     test_city_map.cpp
+    test_city_mesh.cpp
     test_fixed_timestep.cpp
     test_headless.cpp
     test_options.cpp
     test_physics_world.cpp
+    test_triangulate.cpp
     test_world.cpp
 )
 target_link_libraries(haganav_tests PRIVATE haganav_core doctest::doctest)
