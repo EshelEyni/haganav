@@ -25,6 +25,13 @@ enum class RoofShape : std::uint8_t {
 inline constexpr float kParapetHeight = 0.6F; // meters above the roof slab
 inline constexpr float kParapetWidth = 0.35F; // meters, the thickness of the wall
 
+// Drawn heights. The close camera sits only 70 m up, so a real 66 m tower
+// would almost touch it. Buildings up to kFullHeightLimit are drawn at their
+// real height. Taller ones are squeezed, and no drawn building goes above
+// kMaxDrawnHeight. See drawnHeight() and docs/art-direction.md.
+inline constexpr float kFullHeightLimit = 12.0F; // meters; at or below this, no change
+inline constexpr float kMaxDrawnHeight = 30.0F;  // meters; the cap for every drawn height
+
 // A box around a footprint. It is the smallest box whose sides run along
 // one of the footprint's edges. For a convex footprint, that is also the
 // smallest box at any angle.
@@ -65,10 +72,19 @@ struct Triangle3 {
 // meters. Small houses get about 5.5 to 8 m, and bigger footprints get taller.
 [[nodiscard]] float estimateHeight(float footprintArea, std::int64_t osmId);
 
+// The height to draw for a building that is really `height` meters tall.
+// Up to kFullHeightLimit, it returns `height` unchanged. Above that, the
+// extra height is squeezed along a smooth curve that bends toward
+// kMaxDrawnHeight. A taller building never gets a lower drawn height, so
+// towers still stand above their neighbors. The result is never above
+// kMaxDrawnHeight.
+[[nodiscard]] float drawnHeight(float height);
+
 // The oriented box of a ring, or nothing when the ring has no area.
 [[nodiscard]] std::optional<OrientedBox> orientedBox(std::span<const Vec2> ring);
 
-// Picks the height and the roof of one building.
+// Picks the height and the roof of one building. Its heights are drawn
+// heights (see drawnHeight), so the mesh and the shadows always agree.
 [[nodiscard]] BuildingShape shapeBuilding(const MapBuilding& building);
 
 // The sloped faces of a hip roof over `ring`, as triangles in render space.

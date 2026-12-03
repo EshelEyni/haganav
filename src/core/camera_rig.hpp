@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/map/building_shape.hpp"
 #include "core/math.hpp"
 
 namespace haganav::core {
@@ -19,11 +20,14 @@ inline constexpr float kCameraFovyDegrees = 56.36F;
 
 // Zoom limits. Play stays near the default view. The far end is only for
 // looking around the city.
-inline constexpr float kCameraMinViewHeight = 40.0F; // meters of ground at the closest zoom
-// Looking straight down, the view height grows in step with the distance.
-// So the closest distance is the default distance scaled by 40 / 75.
-inline constexpr float kCameraMinDistance =
-    kCameraDefaultDistance * kCameraMinViewHeight / kCameraDefaultViewHeight;
+//
+// The closest zoom keeps the camera well above every roof. No drawn
+// building is taller than kMaxDrawnHeight (30 m), so the camera may come
+// down to that height plus a clearance: 45 m. Looking straight down, the
+// distance is the camera height. That zoom sees 75 * 45 / 70, about 48 m
+// of ground.
+inline constexpr float kCameraRoofClearance = 15.0F; // meters from the highest roof to the camera
+inline constexpr float kCameraMinDistance = kMaxDrawnHeight + kCameraRoofClearance;
 inline constexpr float kCameraMaxDistance = 1500.0F; // far enough to see a whole city
 
 // Where the camera sits, what it looks at, and which way is up on the
