@@ -7,6 +7,7 @@
 // clock, so the same map always gets the same walls and lamps, and tests can
 // check them.
 
+#include "core/color.hpp"
 #include "core/map/city_map.hpp"
 #include "core/map/city_mesh.hpp"
 #include "core/map/plants.hpp"

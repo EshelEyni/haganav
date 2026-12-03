@@ -9,6 +9,7 @@
 //
 // This is pure logic with no raylib.
 
+#include "core/color.hpp"
 #include "core/map/city_mesh.hpp"
 #include "core/math.hpp"
 
