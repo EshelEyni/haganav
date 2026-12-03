@@ -1,12 +1,15 @@
 #include "core/map/city_map.hpp"
 #include "core/map/city_mesh.hpp"
 #include "core/map/street_details.hpp"
+#include "core/map/triangulate.hpp"
 
 #include <doctest/doctest.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <iterator>
+#include <numbers>
 #include <string>
 #include <utility>
 #include <vector>
@@ -15,11 +18,12 @@ using namespace haganav::core;
 
 namespace {
 
-Road makeRoad(std::string kind, std::vector<Vec2> points, float width) {
+Road makeRoad(std::string kind, std::vector<Vec2> points, float width, bool oneway = false) {
     Road road;
     road.kind = std::move(kind);
     road.drivable = road.kind != "footway";
     road.width = width;
+    road.oneway = oneway;
     road.points = std::move(points);
     return road;
 }
@@ -40,16 +44,31 @@ void addTwoWay(CityMap& map, std::size_t a, std::size_t b, std::size_t road) {
 // A T junction at (0, 0). An 8 m tertiary road runs east-west through it
 // (road 0). A 6.5 m road of `sideKind` leaves it to the north (road 1).
 // Nodes: 0 west end, 1 junction, 2 east end, 3 north end.
-CityMap tJunction(const std::string& sideKind = "residential") {
+CityMap tJunction(float sideLength = 100.0F, const std::string& sideKind = "residential") {
     CityMap map;
     map.roads.push_back(
         makeRoad("tertiary", {{-100.0F, 0.0F}, {0.0F, 0.0F}, {100.0F, 0.0F}}, 8.0F));
-    map.roads.push_back(makeRoad(sideKind, {{0.0F, 0.0F}, {0.0F, 100.0F}}, 6.5F));
-    map.graph.nodes = {{-100.0F, 0.0F}, {0.0F, 0.0F}, {100.0F, 0.0F}, {0.0F, 100.0F}};
+    map.roads.push_back(makeRoad(sideKind, {{0.0F, 0.0F}, {0.0F, sideLength}}, 6.5F));
+    map.graph.nodes = {{-100.0F, 0.0F}, {0.0F, 0.0F}, {100.0F, 0.0F}, {0.0F, sideLength}};
     addTwoWay(map, 0, 1, 0);
     addTwoWay(map, 1, 2, 0);
     addTwoWay(map, 1, 3, 1);
     return map;
+}
+
+// Splits the side road of tJunction into two OSM ways, `at` meters north of
+// the junction. The new node has 2 arms, so it is not a junction.
+void splitSideRoad(CityMap& map, float at) {
+    const Road side = map.roads[1];
+    const std::size_t far = 3; // the side road's north end
+    const std::size_t split = map.graph.nodes.size();
+    const std::size_t second = map.roads.size();
+    map.roads[1].points = {side.points.front(), {0.0F, at}};
+    map.roads.push_back(makeRoad(side.kind, {{0.0F, at}, side.points.back()}, side.width));
+    map.graph.nodes.push_back({0.0F, at});
+    std::erase_if(map.graph.edges, [](const RoadEdge& edge) { return edge.road == 1; });
+    addTwoWay(map, 1, split, 1);
+    addTwoWay(map, split, far, second);
 }
 
 // The centroid of triangle i, on the ground (render z is minus north).
@@ -69,6 +88,58 @@ float upwardNormal(const MeshData& mesh, std::size_t i) {
     const Vec3 c = mesh.positions.at((i * 3) + 2);
     return ((b.z - a.z) * (c.x - a.x)) - ((b.x - a.x) * (c.z - a.z));
 }
+
+std::vector<PaintPiece> piecesOf(const std::vector<PaintPiece>& pieces, PaintKind kind) {
+    std::vector<PaintPiece> found;
+    std::ranges::copy_if(pieces, std::back_inserter(found),
+                         [kind](const PaintPiece& p) { return p.kind == kind; });
+    return found;
+}
+
+// True when every point of the piece is inside the box.
+bool inside(const PaintPiece& piece, Vec2 min, Vec2 max) {
+    constexpr float kSlack = 0.001F;
+    return std::ranges::all_of(piece.outline, [&](Vec2 p) {
+        return p.x >= min.x - kSlack && p.x <= max.x + kSlack && p.y >= min.y - kSlack &&
+               p.y <= max.y + kSlack;
+    });
+}
+
+Vec2 centerOf(const PaintPiece& piece) {
+    Vec2 sum;
+    for (const Vec2 p : piece.outline) {
+        sum = {sum.x + p.x, sum.y + p.y};
+    }
+    const auto n = static_cast<float>(piece.outline.size());
+    return {sum.x / n, sum.y / n};
+}
+
+// The box around a piece of paint.
+GroundBox boxOf(const PaintPiece& piece) {
+    GroundBox box{piece.outline.at(0), piece.outline.at(0)};
+    for (const Vec2 p : piece.outline) {
+        box.min = {std::min(box.min.x, p.x), std::min(box.min.y, p.y)};
+        box.max = {std::max(box.max.x, p.x), std::max(box.max.y, p.y)};
+    }
+    return box;
+}
+
+// True when the boxes of two pieces overlap by more than a hair. Pieces that
+// only touch do not count.
+bool boxesOverlap(const PaintPiece& a, const PaintPiece& b) {
+    constexpr float kHair = 0.001F;
+    const GroundBox p = boxOf(a);
+    const GroundBox q = boxOf(b);
+    return p.max.x > q.min.x + kHair && q.max.x > p.min.x + kHair && p.max.y > q.min.y + kHair &&
+           q.max.y > p.min.y + kHair;
+}
+
+std::vector<PaintPiece> paintOf(const CityMap& map) {
+    return layoutRoadPaint(map, findJunctions(map.graph, map.roads));
+}
+
+const Rgba kRed{0x8e, 0x3a, 0x33, 255};
+const Rgba kBlue{0x3a, 0x58, 0x78, 255};
 
 } // namespace
 
@@ -91,24 +162,30 @@ TEST_CASE("three arms make a junction, and a two-way link is one arm") {
     CHECK(junctions[0].arms[1].neighbor == 2);
     CHECK(junctions[0].arms[2].neighbor == 3);
     CHECK(junctions[0].arms[2].road == 1);
+    for (const JunctionArm& arm : junctions[0].arms) {
+        CHECK(arm.inbound); // two-way: cars drive in on every arm
+    }
 }
 
-TEST_CASE("a one-way road is an arm too, whichever way it drives") {
+TEST_CASE("a one-way arm counts, and is inbound only when it drives toward the junction") {
     CityMap map = tJunction();
     map.graph.edges.resize(4);
+    bool inbound = false;
     SUBCASE("toward the junction") {
         addEdge(map, 3, 1, 1);
+        inbound = true;
     }
     SUBCASE("away from the junction") {
         addEdge(map, 1, 3, 1);
     }
     const std::vector<Junction> junctions = findJunctions(map.graph, map.roads);
     REQUIRE(junctions.size() == 1);
-    CHECK(junctions[0].arms.size() == 3);
+    REQUIRE(junctions[0].arms.size() == 3);
+    CHECK(junctions[0].arms[2].inbound == inbound);
 }
 
 TEST_CASE("a service road (a driveway) does not make a junction") {
-    const CityMap map = tJunction("service");
+    const CityMap map = tJunction(100.0F, "service");
     CHECK(findJunctions(map.graph, map.roads).empty());
 }
 
@@ -126,10 +203,16 @@ TEST_CASE("street styles follow the road kind") {
     const StreetStyle residential = streetStyle(makeRoad("residential", {}, 6.5F));
     CHECK(residential.sidewalk == doctest::Approx(2.4F));
     CHECK(residential.curb == CurbPaint::White);
+    CHECK_FALSE(residential.centerLine);
 
     const StreetStyle tertiary = streetStyle(makeRoad("tertiary", {}, 8.0F));
     CHECK(tertiary.sidewalk == doctest::Approx(3.2F));
     CHECK(tertiary.curb == CurbPaint::BlueWhite);
+    CHECK(tertiary.centerLine);
+    CHECK(tertiary.rank > residential.rank);
+
+    // A one-lane tertiary road has no center line.
+    CHECK_FALSE(streetStyle(makeRoad("tertiary", {}, 3.3F)).centerLine);
 
     // A slip road between big roads gets a narrow sidewalk and a plain curb.
     const StreetStyle link = streetStyle(makeRoad("secondary_link", {}, 6.0F));
@@ -180,6 +263,20 @@ TEST_CASE("curbs are red-white within 20 m of a junction, along the road") {
         CHECK(spans[1].start == doctest::Approx(10.0F));
         CHECK(spans[1].end == doctest::Approx(70.0F));
     }
+    SUBCASE("junctions past the ends of the road") {
+        // 5 m before the start: red for the first 15 m. 5 m past the end:
+        // red for the last 15 m. 25 m past the end: too far to matter.
+        const std::vector<float> stations{-5.0F, 105.0F, 125.0F};
+        const std::vector<CurbSpan> spans = curbSpans(100.0F, stations, CurbPaint::White);
+        REQUIRE(spans.size() == 3);
+        CHECK(spans[0].paint == CurbPaint::RedWhite);
+        CHECK(spans[0].start == 0.0F);
+        CHECK(spans[0].end == doctest::Approx(15.0F));
+        CHECK(spans[1].paint == CurbPaint::White);
+        CHECK(spans[2].paint == CurbPaint::RedWhite);
+        CHECK(spans[2].start == doctest::Approx(85.0F));
+        CHECK(spans[2].end == doctest::Approx(100.0F));
+    }
     SUBCASE("no junction") {
         const std::vector<CurbSpan> spans = curbSpans(30.0F, {}, CurbPaint::White);
         REQUIRE(spans.size() == 1);
@@ -189,14 +286,18 @@ TEST_CASE("curbs are red-white within 20 m of a junction, along the road") {
     }
 }
 
-TEST_CASE("sidewalks, then curbs, as flat meshes that face up") {
-    const std::vector<MaterialMesh> meshes = buildSidewalkAndCurbMeshes(tJunction());
-    REQUIRE(meshes.size() == 2);
-    CHECK(meshes[0].material == Material::SidewalkPavers);
-    CHECK(meshes[1].material == Material::Plain);
+TEST_CASE("street meshes: sidewalks and curbs, then roads, then paint, all facing up") {
+    const StreetMeshes meshes = buildStreetMeshes(tJunction());
+    REQUIRE(meshes.underRoads.size() == 2);
+    CHECK(meshes.underRoads[0].material == Material::SidewalkPavers);
+    CHECK(meshes.underRoads[1].material == Material::Plain);
+    CHECK_FALSE(meshes.roads.empty());
+    REQUIRE(meshes.overRoads.size() == 1);
+    CHECK(meshes.overRoads[0].material == Material::Plain);
     const std::vector<std::pair<const MeshData*, float>> layers{
-        {&meshes[0].mesh, kSidewalkLayerHeight},
-        {&meshes[1].mesh, kCurbLayerHeight},
+        {&meshes.underRoads[0].mesh, kSidewalkLayerHeight},
+        {&meshes.underRoads[1].mesh, kCurbLayerHeight},
+        {&meshes.overRoads[0].mesh, kPaintLayerHeight},
     };
     for (const auto& [mesh, height] : layers) {
         REQUIRE(mesh->triangleCount() > 0);
@@ -207,10 +308,11 @@ TEST_CASE("sidewalks, then curbs, as flat meshes that face up") {
             CHECK(p.y == doctest::Approx(height));
         }
     }
+    CHECK(kRoadLayerHeight < kPaintLayerHeight);
     // The tertiary road is 8 m wide with 3.2 m sidewalks: 7.2 m from its
     // center. (The side road's sidewalks reach 100 m north, to its end.)
     float reach = 0.0F;
-    for (const Vec3& p : meshes[0].mesh.positions) {
+    for (const Vec3& p : meshes.underRoads[0].mesh.positions) {
         if (std::abs(p.x) < 50.0F && std::abs(p.z) < 50.0F) {
             reach = std::max(reach, std::abs(p.z));
         }
@@ -218,12 +320,26 @@ TEST_CASE("sidewalks, then curbs, as flat meshes that face up") {
     CHECK(reach == doctest::Approx(7.2F));
 }
 
+TEST_CASE("a sidewalk end at a junction stays square, and a dead end is round") {
+    const StreetMeshes meshes = buildStreetMeshes(tJunction());
+    const MeshData& sidewalks = meshes.underRoads.at(0).mesh;
+    // The side road's sidewalk reaches 3.25 + 2.4 = 5.65 m from its center.
+    // A round end at the junction would put points 5.65 m south of (0, 0).
+    constexpr float kHalf = 5.65F;
+    float north = 0.0F;
+    for (const Vec3& p : sidewalks.positions) {
+        const Vec2 ground{p.x, -p.z};
+        north = std::max(north, ground.y);
+        if (std::abs(ground.x) < 50.0F && ground.y < -0.5F) {
+            CHECK(std::hypot(ground.x, ground.y) != doctest::Approx(kHalf));
+        }
+    }
+    CHECK(north == doctest::Approx(100.0F + kHalf)); // round at the dead end
+}
+
 TEST_CASE("curb stripes: red near the junction, blue along the big road, white on the small one") {
-    const std::vector<MaterialMesh> meshes = buildSidewalkAndCurbMeshes(tJunction());
-    REQUIRE(meshes.size() == 2);
-    const MeshData& curbs = meshes[1].mesh;
-    const Rgba red{0x8e, 0x3a, 0x33, 255};
-    const Rgba blue{0x3a, 0x58, 0x78, 255};
+    const StreetMeshes meshes = buildStreetMeshes(tJunction());
+    const MeshData& curbs = meshes.underRoads.at(1).mesh;
     int reds = 0;
     int blues = 0;
     for (std::size_t i = 0; i < curbs.triangleCount(); ++i) {
@@ -234,10 +350,10 @@ TEST_CASE("curb stripes: red near the junction, blue along the big road, white o
         const bool onSideRoad = c.y > 4.5F;
         const float station = onSideRoad ? c.y : std::abs(c.x);
         const Rgba color = curbs.colors.at(i * 3);
-        if (color == red) {
+        if (color == kRed) {
             ++reds;
             CHECK(station < kRedCurbReach);
-        } else if (color == blue) {
+        } else if (color == kBlue) {
             ++blues;
             CHECK_FALSE(onSideRoad); // a residential curb stays white away from junctions
             CHECK(station > kRedCurbReach - 0.01F);
@@ -245,4 +361,330 @@ TEST_CASE("curb stripes: red near the junction, blue along the big road, white o
     }
     CHECK(reds > 0);
     CHECK(blues > 0);
+}
+
+TEST_CASE("painted curb stones are 1 m long, with a 1 m white stone between them") {
+    const StreetMeshes meshes = buildStreetMeshes(tJunction());
+    const MeshData& curbs = meshes.underRoads.at(1).mesh;
+    int stones = 0;
+    for (std::size_t i = 0; i < curbs.triangleCount(); ++i) {
+        if (curbs.colors.at(i * 3) != kRed || groundCentroid(curbs, i).y < 4.5F) {
+            continue; // only the red stones of the side road, which runs north from 0
+        }
+        float south = 1e9F;
+        float north = -1e9F;
+        for (std::size_t k = 0; k < 3; ++k) {
+            const float y = -curbs.positions.at((i * 3) + k).z;
+            south = std::min(south, y);
+            north = std::max(north, y);
+        }
+        // Stone n covers n to n + 1 m. The odd stones are painted.
+        const auto stone = static_cast<int>(std::lround(south));
+        CHECK(south == doctest::Approx(static_cast<float>(stone)));
+        CHECK(north == doctest::Approx(static_cast<float>(stone + 1)));
+        CHECK(stone % 2 == 1);
+        ++stones;
+    }
+    CHECK(stones == 2 * 8); // stones 5, 7, ..., 19: two triangles each
+}
+
+TEST_CASE("a road split into two ways near a junction still gets red curbs past the split") {
+    CityMap map = tJunction();
+    splitSideRoad(map, 10.0F);
+    REQUIRE(findJunctions(map.graph, map.roads).size() == 1); // the split is not a junction
+    const StreetMeshes meshes = buildStreetMeshes(map);
+    const MeshData& curbs = meshes.underRoads.at(1).mesh;
+    int pastSplit = 0;
+    for (std::size_t i = 0; i < curbs.triangleCount(); ++i) {
+        const Vec2 c = groundCentroid(curbs, i);
+        if (curbs.colors.at(i * 3) == kRed && c.y > 4.5F) {
+            CHECK(c.y < kRedCurbReach);
+            if (c.y > 10.0F) {
+                ++pastSplit; // on the second way, which does not touch the junction
+            }
+        }
+    }
+    CHECK(pastSplit > 0);
+}
+
+TEST_CASE("a T junction gets a crossing on every arm and a stop on the minor arm") {
+    CityMap map = tJunction();
+    // A road split in two ways changes nothing: the markings follow the street.
+    SUBCASE("one way") {
+    }
+    SUBCASE("split inside the crossing") {
+        splitSideRoad(map, 9.5F);
+    }
+    SUBCASE("split before the junction's markings") {
+        splitSideRoad(map, 5.0F);
+    }
+    const std::vector<PaintPiece> paint = paintOf(map);
+
+    for (const PaintPiece& piece : paint) {
+        CHECK(signedArea2(piece.outline) > 0.0F); // counter-clockwise: faces up
+        // Worn paint: 55% to 90% opacity.
+        CHECK(piece.alpha >= 140);
+        CHECK(piece.alpha <= 230);
+    }
+
+    // The crossings start past the corner of the widest road and its
+    // sidewalk: 4 m + 3.2 m + 0.8 m = 8 m from the center. They are 3 m long.
+    const std::vector<PaintPiece> stripes = piecesOf(paint, PaintKind::ZebraStripe);
+    const auto count = [&](Vec2 min, Vec2 max) {
+        return std::ranges::count_if(stripes,
+                                     [&](const PaintPiece& p) { return inside(p, min, max); });
+    };
+    CHECK(count({-3.25F, 8.0F}, {3.25F, 11.0F}) == 6); // north: 6.5 m wide
+    CHECK(count({8.0F, -4.0F}, {11.0F, 4.0F}) == 7);   // east: 8 m wide
+    CHECK(count({-11.0F, -4.0F}, {-8.0F, 4.0F}) == 7); // west
+    CHECK(stripes.size() == 20);
+
+    // Only the residential arm ranks below the junction's biggest road. Its
+    // cars drive south, so with right-hand traffic their lane is the west
+    // half. The stop line spans that lane, 1 m past the crossing.
+    const std::vector<PaintPiece> stopLines = piecesOf(paint, PaintKind::StopLine);
+    REQUIRE(stopLines.size() == 1);
+    CHECK(inside(stopLines[0], {-3.25F, 12.0F}, {0.0F, 12.5F}));
+
+    // עצור lies in the same lane, past the stop line. It faces the driver,
+    // so the reader's right is west. Ayin, the first letter, is the
+    // westernmost one, and its tail points north, away from the junction.
+    const std::vector<PaintPiece> letters = piecesOf(paint, PaintKind::StopText);
+    REQUIRE(letters.size() == 4);
+    for (const PaintPiece& letter : letters) {
+        CHECK(inside(letter, {-3.25F, 14.0F}, {0.0F, 16.0F}));
+    }
+    const auto westmost =
+        std::ranges::min_element(letters, {}, [](const PaintPiece& p) { return centerOf(p).x; });
+    const auto reachNorth = [](const PaintPiece& p) {
+        return std::ranges::max(p.outline, {}, &Vec2::y).y;
+    };
+    for (const PaintPiece& letter : letters) {
+        if (&letter != &*westmost) {
+            CHECK(reachNorth(letter) < reachNorth(*westmost));
+        }
+    }
+
+    // A dashed center line on the tertiary road only. It stops 1 m past the
+    // crossings: 8 + 3 + 1 = 12 m from the center.
+    const std::vector<PaintPiece> dashes = piecesOf(paint, PaintKind::CenterDash);
+    CHECK(dashes.size() > 10);
+    for (const PaintPiece& dash : dashes) {
+        CHECK(inside(dash, {-100.0F, -0.1F}, {100.0F, 0.1F}));
+        CHECK(std::abs(centerOf(dash).x) > 12.0F);
+    }
+}
+
+TEST_CASE("a one-way minor road gets a stop line only when it drives toward the junction") {
+    CityMap map = tJunction();
+    map.roads[1].oneway = true;
+    map.graph.edges.resize(4);
+    SUBCASE("toward the junction: the whole road is one lane") {
+        addEdge(map, 3, 1, 1);
+        const std::vector<PaintPiece> paint = paintOf(map);
+        const std::vector<PaintPiece> stopLines = piecesOf(paint, PaintKind::StopLine);
+        REQUIRE(stopLines.size() == 1);
+        CHECK(inside(stopLines[0], {-2.95F, 12.0F}, {2.95F, 12.5F}));
+        CHECK_FALSE(inside(stopLines[0], {-2.95F, 12.0F}, {0.0F, 12.5F}));
+        const std::vector<PaintPiece> letters = piecesOf(paint, PaintKind::StopText);
+        REQUIRE(letters.size() == 4);
+        for (const PaintPiece& letter : letters) {
+            CHECK(inside(letter, {-1.3F, 14.0F}, {1.3F, 16.0F})); // in the middle of the road
+        }
+    }
+    SUBCASE("away from the junction: nobody drives in, so nobody stops") {
+        addEdge(map, 1, 3, 1);
+        const std::vector<PaintPiece> paint = paintOf(map);
+        CHECK(piecesOf(paint, PaintKind::ZebraStripe).size() == 20);
+        CHECK(piecesOf(paint, PaintKind::StopLine).empty());
+        CHECK(piecesOf(paint, PaintKind::StopText).empty());
+    }
+}
+
+TEST_CASE("markings that do not fit on a short arm are left out") {
+    SUBCASE("a dead end 15 m away: no room for the word") {
+        const std::vector<PaintPiece> paint = paintOf(tJunction(15.0F));
+        CHECK(piecesOf(paint, PaintKind::ZebraStripe).size() == 20);
+        CHECK(piecesOf(paint, PaintKind::StopLine).size() == 1);
+        CHECK(piecesOf(paint, PaintKind::StopText).empty());
+    }
+    SUBCASE("a dead end 10 m away: no room for a crossing") {
+        const std::vector<PaintPiece> paint = paintOf(tJunction(10.0F));
+        CHECK(piecesOf(paint, PaintKind::ZebraStripe).size() == 14); // east and west only
+        CHECK(piecesOf(paint, PaintKind::StopLine).empty());
+    }
+}
+
+TEST_CASE("two junctions share the arm between them, and their markings never meet") {
+    // A second junction 24 m north, where the side road meets a cross road.
+    CityMap map = tJunction(24.0F);
+    map.roads.push_back(
+        makeRoad("residential", {{-50.0F, 24.0F}, {0.0F, 24.0F}, {50.0F, 24.0F}}, 6.5F));
+    map.graph.nodes.push_back({-50.0F, 24.0F});
+    map.graph.nodes.push_back({50.0F, 24.0F});
+    addTwoWay(map, 4, 3, 2);
+    addTwoWay(map, 3, 5, 2);
+    // The prototype missed the second junction when the arm between them was
+    // split into two OSM ways. The walk along the street finds it.
+    SUBCASE("one way") {
+    }
+    SUBCASE("two ways") {
+        splitSideRoad(map, 6.0F);
+    }
+    const std::vector<Junction> junctions = findJunctions(map.graph, map.roads);
+    REQUIRE(junctions.size() == 2);
+    const std::vector<PaintPiece> paint = layoutRoadPaint(map, junctions);
+    // Each junction gets 12 m of the arm. The lower crossing ends 11 m up
+    // the arm. The stop line would end at 12.5 m, so it is left out.
+    CHECK(piecesOf(paint, PaintKind::StopLine).empty());
+    CHECK(piecesOf(paint, PaintKind::StopText).empty());
+    // Both junctions still get a crossing on the shared arm. The lower one
+    // covers 8 to 11 m, and the upper one 14.55 to 17.55 m.
+    const std::vector<PaintPiece> stripes = piecesOf(paint, PaintKind::ZebraStripe);
+    const auto between = [&](float south, float north) {
+        return std::ranges::count_if(stripes, [&](const PaintPiece& p) {
+            return inside(p, {-3.25F, south}, {3.25F, north});
+        });
+    };
+    CHECK(between(8.0F, 11.0F) == 6);
+    CHECK(between(14.55F, 17.55F) == 6);
+    CHECK(between(4.0F, 20.0F) == 12);
+}
+
+TEST_CASE("a marking that would land on another junction's marking is left out") {
+    // Two T junctions only 3 m apart on the tertiary road, as on a divided
+    // road. Their side roads run north side by side, so the crossings on the
+    // side roads would overlap.
+    CityMap map = tJunction();
+    map.roads[0].points = {{-100.0F, 0.0F}, {0.0F, 0.0F}, {3.0F, 0.0F}, {100.0F, 0.0F}};
+    map.roads.push_back(makeRoad("residential", {{3.0F, 0.0F}, {3.0F, 100.0F}}, 6.5F));
+    map.graph.nodes.push_back({3.0F, 0.0F});   // node 4: the second junction
+    map.graph.nodes.push_back({3.0F, 100.0F}); // node 5: the end of its side road
+    map.graph.edges.clear();
+    addTwoWay(map, 0, 1, 0);
+    addTwoWay(map, 1, 4, 0);
+    addTwoWay(map, 4, 2, 0);
+    addTwoWay(map, 1, 3, 1);
+    addTwoWay(map, 4, 5, 2);
+    REQUIRE(findJunctions(map.graph, map.roads).size() == 2);
+    const std::vector<PaintPiece> paint = paintOf(map);
+
+    // The first junction keeps its west and north crossings, and the second
+    // one its east crossing. The 3 m between them is too short for the two
+    // crossings that face each other. The second junction's north crossing
+    // would overlap the first one's, so it is left out, and so are its stop
+    // line and word.
+    CHECK(piecesOf(paint, PaintKind::ZebraStripe).size() == 7 + 6 + 7);
+    CHECK(piecesOf(paint, PaintKind::StopLine).size() == 1);
+    CHECK(piecesOf(paint, PaintKind::StopText).size() == 4);
+
+    std::vector<PaintPiece> marks; // everything but the center line
+    std::ranges::copy_if(paint, std::back_inserter(marks),
+                         [](const PaintPiece& p) { return p.kind != PaintKind::CenterDash; });
+    for (std::size_t i = 0; i < marks.size(); ++i) {
+        for (std::size_t k = i + 1; k < marks.size(); ++k) {
+            CHECK_FALSE(boxesOverlap(marks[i], marks[k]));
+        }
+    }
+}
+
+TEST_CASE("a closed one-way loop: markings and red curbs follow it across its seam") {
+    // A one-way loop around a 60 m square. The way starts and ends at its
+    // seam, (0, 0). That is a graph node with 2 arms. The junction is 5 m
+    // further on, where a side road leaves south.
+    CityMap map;
+    map.roads.push_back(makeRoad(
+        "residential",
+        {{0.0F, 0.0F}, {5.0F, 0.0F}, {60.0F, 0.0F}, {60.0F, 60.0F}, {0.0F, 60.0F}, {0.0F, 0.0F}},
+        6.5F, true));
+    map.roads.push_back(makeRoad("residential", {{5.0F, 0.0F}, {5.0F, -60.0F}}, 6.5F));
+    // Nodes: 0 seam, 1 junction, 2 a corner node, 3 the side road's end.
+    map.graph.nodes = {{0.0F, 0.0F}, {5.0F, 0.0F}, {60.0F, 0.0F}, {5.0F, -60.0F}};
+    addEdge(map, 0, 1, 0);
+    addEdge(map, 1, 2, 0);
+    addEdge(map, 2, 0, 0); // up, west along the top, and down to the seam
+    addTwoWay(map, 1, 3, 1);
+    REQUIRE(findJunctions(map.graph, map.roads).size() == 1);
+
+    // Every arm gets its crossing, 6.45 to 9.45 m from the junction. The
+    // west arm reaches the seam after 5 m and goes on north up the loop. A
+    // walk that took the short way from the seam to node 2 would turn back
+    // east, through the junction itself.
+    const std::vector<PaintPiece> stripes = piecesOf(paintOf(map), PaintKind::ZebraStripe);
+    const auto count = [&](Vec2 min, Vec2 max) {
+        return std::ranges::count_if(stripes,
+                                     [&](const PaintPiece& p) { return inside(p, min, max); });
+    };
+    CHECK(count({-3.25F, 1.45F}, {3.25F, 4.45F}) == 6);   // west arm, past the seam
+    CHECK(count({11.45F, -3.25F}, {14.45F, 3.25F}) == 6); // east arm
+    CHECK(count({1.75F, -9.45F}, {8.25F, -6.45F}) == 6);  // south arm
+    CHECK(stripes.size() == 18);
+
+    // The curb is red within 20 m of the junction. Measured back across the
+    // seam, that reaches 15 m up the west side of the loop.
+    const StreetMeshes meshes = buildStreetMeshes(map);
+    const MeshData& curbs = meshes.underRoads.at(1).mesh;
+    int pastSeam = 0;
+    for (std::size_t i = 0; i < curbs.triangleCount(); ++i) {
+        const Vec2 c = groundCentroid(curbs, i);
+        if (curbs.colors.at(i * 3) == kRed && std::abs(c.x) < 4.5F && c.y > 4.0F) {
+            CHECK(c.y < 15.0F);
+            ++pastSeam;
+        }
+    }
+    CHECK(pastSeam > 0);
+}
+
+TEST_CASE("a roundabout ring: every arm gets its crossing, and red carries past the seam") {
+    // A one-way ring of 12 points, 25 m around (0, 0), counter-clockwise.
+    // Its seam is at point 0. Three entries meet it at points 1, 3 and 5. The
+    // ring from point 5 back to the seam has no node, and it is the longer
+    // way round. Taking the short way would run back through the entries.
+    constexpr float kRadius = 25.0F;
+    constexpr float kEntry = 85.0F; // where each entry road starts
+    const auto onCircle = [](float radius, int index) {
+        const float angle = static_cast<float>(index) * std::numbers::pi_v<float> / 6.0F;
+        return Vec2{radius * std::cos(angle), radius * std::sin(angle)};
+    };
+    CityMap map;
+    std::vector<Vec2> ring;
+    for (int i = 0; i <= 12; ++i) {
+        ring.push_back(onCircle(kRadius, i % 12));
+    }
+    map.roads.push_back(makeRoad("residential", ring, 6.5F, true));
+    // Nodes: 0 seam, 1-3 the junctions at points 1, 3 and 5, 4-6 the entry ends.
+    map.graph.nodes = {ring[0], ring[1], ring[3], ring[5]};
+    for (const int point : {1, 3, 5}) {
+        map.graph.nodes.push_back(onCircle(kEntry, point));
+        map.roads.push_back(
+            makeRoad("residential", {onCircle(kEntry, point), onCircle(kRadius, point)}, 6.5F));
+    }
+    addEdge(map, 0, 1, 0);
+    addEdge(map, 1, 2, 0);
+    addEdge(map, 2, 3, 0);
+    addEdge(map, 3, 0, 0);
+    for (std::size_t entry = 0; entry < 3; ++entry) {
+        addTwoWay(map, 4 + entry, 1 + entry, 1 + entry);
+    }
+    REQUIRE(findJunctions(map.graph, map.roads).size() == 3);
+
+    // 3 junctions with 3 arms each: 9 crossings of 6 stripes, none left out.
+    // Before the fix, the arm from point 5 toward the seam ran back toward
+    // point 3. Its crossing landed on the other one, and was left out.
+    CHECK(piecesOf(paintOf(map), PaintKind::ZebraStripe).size() == 9 * 6);
+
+    // The junction at point 1 is 13 m past the seam. So the ring is red for
+    // the last 7 m before the seam too, below the x axis.
+    const StreetMeshes meshes = buildStreetMeshes(map);
+    const MeshData& curbs = meshes.underRoads.at(1).mesh;
+    int beforeSeam = 0;
+    for (std::size_t i = 0; i < curbs.triangleCount(); ++i) {
+        const Vec2 c = groundCentroid(curbs, i);
+        const Vec2 seam = ring[0];
+        if (curbs.colors.at(i * 3) == kRed && c.y < -0.5F &&
+            std::hypot(c.x - seam.x, c.y - seam.y) < 8.0F) {
+            ++beforeSeam;
+        }
+    }
+    CHECK(beforeSeam > 0);
 }

@@ -142,8 +142,10 @@ struct FacadeLayout {
 
 // Flat road ribbons with round joints, in draw order: paths first, then
 // shared streets, roads, and big roads last. Bigger roads cover smaller ones
-// where they meet.
-[[nodiscard]] std::vector<MaterialMesh> buildRoadMeshes(std::span<const Road> roads);
+// where they meet. Dead ends are round too. A road end on one of the
+// `squareEnds` points (the junctions) stays square.
+[[nodiscard]] std::vector<MaterialMesh> buildRoadMeshes(std::span<const Road> roads,
+                                                        std::span<const Vec2> squareEnds = {});
 
 // The draw step of each land use area. Where two areas that look different
 // overlap, the one later in the file gets a higher step, so it is drawn on

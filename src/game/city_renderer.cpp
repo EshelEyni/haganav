@@ -172,12 +172,18 @@ CityRenderer::CityRenderer(const core::CityMap& map) {
         addModel(flatModels_, part);
     }
     // Sidewalks and curbs go under the roads: each road covers their middle.
-    for (const core::MaterialMesh& part : core::buildSidewalkAndCurbMeshes(map)) {
-        addModel(flatModels_, part);
+    // The road paint goes on top of the roads.
+    const core::StreetMeshes streets = core::buildStreetMeshes(map);
+    std::array<int, 3> triangles{};
+    const std::array groups{&streets.underRoads, &streets.roads, &streets.overRoads};
+    for (std::size_t g = 0; g < groups.size(); ++g) {
+        for (const core::MaterialMesh& part : *groups.at(g)) {
+            addModel(flatModels_, part);
+            triangles.at(g) += static_cast<int>(part.mesh.triangleCount());
+        }
     }
-    for (const core::MaterialMesh& part : core::buildRoadMeshes(map.roads)) {
-        addModel(flatModels_, part);
-    }
+    TraceLog(LOG_INFO, "STREETS: %d sidewalk and curb, %d road, %d paint triangles", triangles[0],
+             triangles[1], triangles[2]);
     for (const core::MaterialMesh& part : core::buildBuildingMeshes(map.buildings)) {
         addModel(solidModels_, part);
     }
@@ -313,10 +319,11 @@ void CityRenderer::draw(const Camera3D& camera) {
         });
     }
 
-    // 2. The ground, land use, sidewalks, curbs and roads. These flat layers lie a few
-    // centimeters apart. At a distance, the depth buffer cannot tell them
-    // apart, and they would flicker ("z-fighting", #32). So they are drawn in
-    // painter's order: each layer simply covers the ones drawn before it.
+    // 2. The ground, land use, sidewalks, curbs, roads and road paint. These
+    // flat layers lie a few centimeters apart. At a distance, the depth
+    // buffer cannot tell them apart, and they would flicker ("z-fighting",
+    // #32). So they are drawn in painter's order: each layer simply covers
+    // the ones drawn before it.
     // They write no depth, so the buildings drawn later always cover them.
     BeginMode3D(camera); // also draws anything still queued, before the change
     rlDisableDepthMask();

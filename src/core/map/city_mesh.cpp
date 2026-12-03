@@ -2,6 +2,7 @@
 
 #include "core/art/surface_textures.hpp"
 #include "core/map/building_shape.hpp"
+#include "core/map/mesh_helpers.hpp"
 #include "core/map/sun_shadow.hpp"
 #include "core/map/triangulate.hpp"
 
@@ -12,6 +13,7 @@
 #include <limits>
 #include <numbers>
 #include <optional>
+#include <set>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -128,10 +130,6 @@ Rgba grimed(Rgba color) {
             darken(color.b, kGrime.b, kFacadeWallBase.b), color.a};
 }
 
-// The GPU multiplies a texture by the vertex color. White keeps the
-// texture's own colors. Any other tint can only make it darker.
-constexpr Rgba kNoTint{255, 255, 255, 255};
-
 // How a flat surface looks: a material and a tint.
 struct SurfaceLook {
     Material material = Material::Plain;
@@ -245,19 +243,6 @@ void addFlatPolygon(MeshData& mesh, std::span<const Vec2> input, float height, R
     for (std::size_t i = 0; i + 2 < indices.size(); i += 3) {
         mesh.addGroundTriangle(polygon[indices[i]], polygon[indices[i + 1]],
                                polygon[indices[i + 2]], height, color);
-    }
-}
-
-// Adds a flat disc (an octagon) at `center`, to round off road joints.
-void addDisc(MeshData& mesh, Vec2 center, float radius, float height, Rgba color) {
-    constexpr int kSides = 8;
-    constexpr float kStep = 2.0F * std::numbers::pi_v<float> / kSides;
-    for (int i = 0; i < kSides; ++i) {
-        const float a0 = static_cast<float>(i) * kStep;
-        const float a1 = static_cast<float>(i + 1) * kStep;
-        const Vec2 p0{center.x + (radius * std::cos(a0)), center.y + (radius * std::sin(a0))};
-        const Vec2 p1{center.x + (radius * std::cos(a1)), center.y + (radius * std::sin(a1))};
-        mesh.addGroundTriangle(center, p0, p1, height, color);
     }
 }
 
@@ -680,7 +665,13 @@ MaterialMesh buildGroundMesh(const CityInfo& city) {
     return ground;
 }
 
-std::vector<MaterialMesh> buildRoadMeshes(std::span<const Road> roads) {
+std::vector<MaterialMesh> buildRoadMeshes(std::span<const Road> roads,
+                                          std::span<const Vec2> squareEnds) {
+    // A std::set finds a key in about log2(n) steps.
+    std::set<PointKey> square;
+    for (const Vec2 p : squareEnds) {
+        square.insert(keyOf(p));
+    }
     MeshBatcher batcher;
     for (const Road& road : roads) {
         const std::span<const Vec2> points = road.points;
@@ -708,8 +699,15 @@ std::vector<MaterialMesh> buildRoadMeshes(std::span<const Road> roads) {
             mesh.addGroundTriangle(pr, qr, ql, height, color);
             mesh.addGroundTriangle(pr, ql, pl, height, color);
         }
-        for (const Vec2 p : points) {
-            addDisc(mesh, p, half, height, color);
+        // A disc on every point rounds off the joints between segments, and
+        // the dead ends. A road end at a junction stays square: the crossing
+        // road covers it, and a round end could poke out past the far side
+        // of a narrower crossing road, across its curb.
+        for (std::size_t i = 0; i < points.size(); ++i) {
+            const bool end = i == 0 || i + 1 == points.size();
+            if (!end || !square.contains(keyOf(points[i]))) {
+                addDisc(mesh, points[i], half, height, color);
+            }
         }
     }
     return batcher.takeMeshes();
