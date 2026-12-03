@@ -61,8 +61,8 @@ private:
     Model model_{}; // meshCount 0 means "nothing uploaded"
 };
 
-// Draws a loaded city: the ground, land use, roads, sun shadows, and
-// buildings.
+// Draws a loaded city: the ground, land use, sidewalks, curbs, roads, sun
+// shadows, and buildings.
 //
 // The constructor builds every mesh once and uploads it to the GPU, one
 // model per material. Drawing a frame then only sends a few dozen draw
@@ -95,7 +95,7 @@ private:
     // C++ destroys members in reverse order. The textures are declared first,
     // so they are freed last, after every model that borrows them.
     std::map<core::SurfaceTexture, GpuTexture> textures_;
-    std::vector<GpuModel> flatModels_;   // ground, land use, roads: bottom to top
+    std::vector<GpuModel> flatModels_;   // ground, land use, sidewalks, roads: bottom to top
     std::vector<GpuModel> solidModels_;  // buildings
     std::vector<GpuModel> shadowModels_; // shadow shapes, drawn only into the mask
     ShadowMask shadowMask_;

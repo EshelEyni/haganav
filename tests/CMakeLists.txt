@@ -12,6 +12,7 @@ add_executable(haganav_tests
     test_minimap.cpp
     test_options.cpp
     test_physics_world.cpp
+    test_street_details.cpp
     test_street_index.cpp
     test_street_labels.cpp
     test_surface_textures.cpp
