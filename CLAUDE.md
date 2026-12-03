@@ -74,6 +74,7 @@ Agents take screenshots and measure frame times with these options:
 - `--look-at X,Y` starts the camera over a ground point, in map meters (x east, y north).
 - `--camera-height H` starts the camera H meters up. The zoom limits (45 to 1500 m) clamp it.
 - `--bench N` needs `--screenshot`. It turns vsync off and times N frames before the shot.
+  Each timed frame waits for the GPU to finish, so the time covers CPU and GPU work.
   It prints one line: `BENCH_RESULT`, then JSON with `frames`, `median_ms`, `p95_ms` and `max_ms`.
   Use a `release` build for frame times. Debug builds are much slower.
 

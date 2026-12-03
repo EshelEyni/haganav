@@ -31,8 +31,23 @@ Run the game without a window and check that the simulation stays healthy.
    ```
    cmake --preset asan && cmake --build --preset asan && ctest --preset asan
    ```
-5. Report:
+5. For render milestones (M2, M2.5, M8), compare a release screenshot with a debug screenshot.
+   CI has no GPU, so a bug that breaks drawing in only one build (such as white textures) shows up only here.
+   Build both presets. Then take a hidden screenshot with each, at the same place:
+   ```
+   cmake --preset release && cmake --build --preset release
+   build\release\haganav.exe --map data\rosh-haayin.json --look-at -156.8,134.7 --screenshot release.png
+   build\debug\haganav.exe --map data\rosh-haayin.json --look-at -156.8,134.7 --screenshot debug.png
+   python tools/compare_shots.py release.png debug.png
+   ```
+   - `compare_shots.py` skips the top-right block with the FPS and tick text. That text changes on every run.
+   - Everywhere else, no pixel may differ by more than 8 levels in any color channel.
+   - It prints one `COMPARE_RESULT` JSON line. Report `differing` (the count of differing pixels) and `max_diff`.
+     Exit code 0 means no pixel differs. Exit code 1 means some do: open a bug with the `COMPARE_RESULT` line and both commands.
+   - `--screenshot` keeps the window hidden and unfocused. Do not open a visible game window.
+6. Report:
    - Each run: frames, exit code, ok or not, any violations.
+   - For render milestones: the screenshot compare result.
    - If something failed, open a GitHub issue with `gh issue create`.
      Labels: `type:bug`, `agent:playtester`, and the right `area:*`.
      Include the exact command, the output, and the commit hash.
