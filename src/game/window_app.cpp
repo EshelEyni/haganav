@@ -119,8 +119,9 @@ int runWindowed(core::World& world, const core::CityMap* map, const std::string&
     int framesDrawn = 0;
     const WindowGuard window(kWindowWidth, kWindowHeight, "Haganav");
     // A city is several kilometers wide. Push the far clip plane out so the
-    // whole city stays visible, and the near plane out a little so the
-    // flat road and land use layers do not flicker at a distance.
+    // whole city stays visible. The near plane moves out a little too, which
+    // gives the depth buffer more precision for buildings. (The flat road and
+    // land use layers do not need it: CityRenderer draws them in order.)
     rlSetClipPlanes(2.0, 12000.0);
     // The color grade needs the GPU, so it is made after the window opens.
     // Declared after the window, it is destroyed before the window closes.

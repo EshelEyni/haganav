@@ -5,7 +5,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
+#include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace haganav::core {
@@ -20,25 +23,88 @@ struct Rgba {
     friend bool operator==(const Rgba&, const Rgba&) = default;
 };
 
+// Defined in core/art/surface_textures.hpp. That header includes this one
+// (for Rgba), so this one cannot include it back. A scoped enum with a fixed
+// underlying type may be declared ahead like this, and it is complete at once.
+// #54 moves Rgba to its own header. Then a plain include works here.
+enum class SurfaceTexture : std::uint8_t;
+
 // Triangles ready for the GPU, in render space (y up, see groundToRender).
 // Every 3 positions form one triangle, counter-clockwise when seen from its
-// front side. Each position has one color. Lighting is baked into the colors,
-// so the renderer needs no lights.
+// front side. Each position has one texture coordinate (UV) and one color.
+// The GPU multiplies the texture by the color. Lighting is baked into the
+// colors, so the renderer needs no lights.
 struct MeshData {
     std::vector<Vec3> positions;
+    std::vector<Vec2> uvs; // in whole textures: u = 1 is one texture width
     std::vector<Rgba> colors;
 
+    // A triangle with no texture. All three UVs are (0, 0).
     void addTriangle(Vec3 a, Vec3 b, Vec3 c, Rgba color);
+    // A triangle that lies flat, `height` meters above the ground points a,
+    // b and c. Its UVs come from groundUv().
+    void addGroundTriangle(Vec2 a, Vec2 b, Vec2 c, float height, Rgba color);
     [[nodiscard]] std::size_t triangleCount() const { return positions.size() / 3; }
 };
 
-// Heights (meters above the ground) of the flat layers. Each layer sits a
-// little above the one below, so the GPU depth test never mixes them up
-// ("z-fighting").
+// The texture coordinate of a ground point, in world space. One surface
+// texture covers 12 m (see kTexelsPerMeter). Every flat piece uses this one
+// rule, so a texture runs on from one piece to the next with no seam.
+// v grows toward the south, so the top of a texture faces north.
+[[nodiscard]] Vec2 groundUv(Vec2 ground);
+
+// What a triangle is drawn with. Each material has one texture, or none.
+// #44 adds wall and roof materials here.
+enum class Material : std::uint8_t {
+    Plain, // no texture, only the vertex colors
+    Asphalt,
+    SidewalkPavers,
+    SharedStreetPavers,
+    Lawn,
+    YardGround,
+    BareEarth,
+};
+
+// The texture a material draws with. Plain has none.
+[[nodiscard]] std::optional<SurfaceTexture> materialTexture(Material material);
+
+// The triangles of one material, uploaded as one model and drawn with one
+// draw call.
+struct MaterialMesh {
+    Material material = Material::Plain;
+    MeshData mesh;
+};
+
+// Sorts triangles into one mesh per (draw step, material) pair. A frame then
+// needs one draw call per pair, not one per road or area.
+//
+// Flat layers are drawn in painter's order: what comes later covers what came
+// before. The step says when a mesh is drawn. Inside one step, the meshes are
+// drawn in Material order.
+class MeshBatcher {
+public:
+    // The mesh that collects `material` triangles for draw step `step`.
+    MeshData& meshFor(int step, Material material);
+
+    // Every mesh that got triangles, in draw order: by step, then by material.
+    // The batcher is empty afterward.
+    [[nodiscard]] std::vector<MaterialMesh> takeMeshes();
+
+private:
+    // std::map keeps its keys sorted. A pair compares its first parts, then
+    // its second parts, so the map is already in draw order.
+    std::map<std::pair<int, Material>, MeshData> meshes_;
+};
+
+// Heights (meters above the ground) of the flat layers. The renderer draws
+// the flat layers in order without writing depth, so these heights do not
+// decide what is on top. They only give the layers a little lift.
 inline constexpr float kLandUseLayerHeight = 0.05F;
 inline constexpr float kPathLayerHeight = 0.12F;
 inline constexpr float kRoadLayerHeight = 0.18F;
-inline constexpr float kMajorRoadLayerHeight = 0.24F;
+
+// Meters of bare ground beyond the edges of the map.
+inline constexpr float kGroundMargin = 400.0F;
 
 // Extruded buildings: one wall quad per footprint edge, and a roof. Each
 // building gets the height and roof that shapeBuilding() picks: a red-tile
@@ -46,10 +112,22 @@ inline constexpr float kMajorRoadLayerHeight = 0.24F;
 // faces are darker when they face away from the sun.
 [[nodiscard]] MeshData buildBuildingMesh(std::span<const MapBuilding> buildings);
 
-// Flat road ribbons with round joints, colored by road kind.
-[[nodiscard]] MeshData buildRoadMesh(std::span<const Road> roads);
+// One bare earth rectangle under the whole map, kGroundMargin wider on every side.
+[[nodiscard]] MaterialMesh buildGroundMesh(const CityInfo& city);
 
-// Flat land use areas (parks, water, ...), colored by kind.
-[[nodiscard]] MeshData buildLandUseMesh(std::span<const LandUse> areas);
+// Flat road ribbons with round joints, in draw order: paths first, then
+// shared streets, roads, and big roads last. Bigger roads cover smaller ones
+// where they meet.
+[[nodiscard]] std::vector<MaterialMesh> buildRoadMeshes(std::span<const Road> roads);
+
+// The draw step of each land use area. Where two areas that look different
+// overlap, the one later in the file gets a higher step, so it is drawn on
+// top. The file lists big areas first, so a small area inside a big one
+// always shows (#32). Areas that do not overlap, or look the same, may share
+// a step. Fewer steps mean fewer draw calls.
+[[nodiscard]] std::vector<int> landUseDrawSteps(std::span<const LandUse> areas);
+
+// Flat land use areas (parks, water, ...), in draw order (landUseDrawSteps).
+[[nodiscard]] std::vector<MaterialMesh> buildLandUseMeshes(std::span<const LandUse> areas);
 
 } // namespace haganav::core

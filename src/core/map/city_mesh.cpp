@@ -1,5 +1,6 @@
 #include "core/map/city_mesh.hpp"
 
+#include "core/art/surface_textures.hpp"
 #include "core/map/building_shape.hpp"
 #include "core/map/sun_shadow.hpp"
 #include "core/map/triangulate.hpp"
@@ -8,7 +9,9 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <numbers>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -17,6 +20,10 @@
 namespace haganav::core {
 
 namespace {
+
+// Meters of ground that one surface texture covers: 128 pixels at
+// kTexelsPerMeter is 12 m.
+constexpr float kTextureMeters = static_cast<float>(kSurfaceTextureSize) / kTexelsPerMeter;
 
 // Building colors from docs/art-direction.md. Each building picks one
 // wall color and one tile color by its OSM id, so it never changes.
@@ -73,48 +80,101 @@ Rgba pickColor(const std::array<Rgba, N>& palette, std::int64_t osmId, std::uint
     return palette.at(std::min(index, N - 1));
 }
 
+// The GPU multiplies a texture by the vertex color. White keeps the
+// texture's own colors. Any other tint can only make it darker.
+constexpr Rgba kNoTint{255, 255, 255, 255};
+constexpr Rgba kFootpath{0xd8, 0xc9, 0xa8, 255}; // unpaved paths, from docs/art-direction.md
+
+// How a flat surface looks: a material and a tint.
+struct SurfaceLook {
+    Material material = Material::Plain;
+    Rgba tint = kNoTint;
+
+    friend bool operator==(const SurfaceLook&, const SurfaceLook&) = default;
+};
+
 bool isMajorRoad(std::string_view kind) {
     return kind == "motorway" || kind == "trunk" || kind == "primary" || kind == "secondary" ||
            kind.ends_with("_link");
 }
 
-Rgba roadColor(const Road& road) {
+// Roads of one look share one texture and one tint, so where two of them
+// meet, the texture runs on with no seam.
+SurfaceLook roadLook(const Road& road) {
+    if (road.kind == "living_street") {
+        return {Material::SharedStreetPavers, kNoTint}; // pavers from edge to edge
+    }
+    if (road.drivable || road.kind == "cycleway") {
+        return {Material::Asphalt, kNoTint};
+    }
+    if (road.kind == "footway" || road.kind == "pedestrian" || road.kind == "steps") {
+        return {Material::SidewalkPavers, kNoTint};
+    }
+    return {Material::Plain, kFootpath}; // path, track: packed earth
+}
+
+// When a road is drawn. Bigger roads come later, so they cover smaller roads
+// where they meet. Paths, cycleways and footways share step 0. Inside one
+// step the meshes are drawn in Material order (Plain, Asphalt,
+// SidewalkPavers), so that enum order decides which of them wins where they
+// cross: footway pavers cover cycleway asphalt, which covers dirt paths.
+int roadStep(const Road& road) {
     if (!road.drivable) {
-        return {196, 186, 168, 255}; // pale paving
+        return 0;
     }
-    if (isMajorRoad(road.kind)) {
-        return {70, 72, 80, 255}; // dark asphalt
+    if (road.kind == "living_street") {
+        return 1;
     }
-    return {92, 94, 100, 255}; // lighter asphalt
+    return isMajorRoad(road.kind) ? 3 : 2;
 }
 
 float roadHeight(const Road& road) {
-    if (!road.drivable) {
-        return kPathLayerHeight;
-    }
-    return isMajorRoad(road.kind) ? kMajorRoadLayerHeight : kRoadLayerHeight;
+    return road.drivable ? kRoadLayerHeight : kPathLayerHeight;
 }
 
-Rgba landUseColor(LandUseKind kind) {
+// Tints turn one texture into several kinds of ground. They stay muted
+// (docs/art-direction.md, rule 2).
+SurfaceLook landUseLook(LandUseKind kind) {
     switch (kind) {
     case LandUseKind::Residential:
-        return {214, 204, 184, 255};
+        return {Material::YardGround, kNoTint};
     case LandUseKind::Commercial:
-        return {222, 196, 182, 255};
+        return {Material::YardGround, {230, 228, 226, 255}}; // a little grayer
     case LandUseKind::Industrial:
-        return {200, 196, 200, 255};
+        return {Material::BareEarth, {222, 222, 226, 255}}; // grayer, oily ground
     case LandUseKind::Park:
-        return {150, 176, 112, 255};
     case LandUseKind::Grass:
-        return {170, 186, 120, 255};
+        return {Material::Lawn, kNoTint};
     case LandUseKind::Forest:
-        return {110, 140, 92, 255};
+        return {Material::Lawn, {205, 215, 200, 255}}; // darker, in the shade of trees
     case LandUseKind::Farmland:
-        return {196, 190, 128, 255};
+        return {Material::Lawn, {240, 228, 190, 255}}; // drier, more yellow
     case LandUseKind::Water:
-        return {96, 150, 180, 255};
+        return {Material::BareEarth, {135, 175, 215, 255}}; // murky gray-blue
     }
-    return {214, 204, 184, 255};
+    return {Material::YardGround, kNoTint};
+}
+
+// An axis-aligned box around a polygon.
+struct Box {
+    Vec2 min;
+    Vec2 max;
+};
+
+Box boundsOf(std::span<const Vec2> points) {
+    // Start inside out, so a box with no points overlaps nothing.
+    constexpr float kInf = std::numeric_limits<float>::infinity();
+    Box box{{kInf, kInf}, {-kInf, -kInf}};
+    for (const Vec2 p : points) {
+        box.min = {std::min(box.min.x, p.x), std::min(box.min.y, p.y)};
+        box.max = {std::max(box.max.x, p.x), std::max(box.max.y, p.y)};
+    }
+    return box;
+}
+
+// True when the boxes share some area. Boxes that only touch do not count.
+bool overlaps(const Box& a, const Box& b) {
+    return a.min.x < b.max.x && b.min.x < a.max.x && a.min.y < b.max.y && b.min.y < a.max.y;
 }
 
 // The mesh code needs counter-clockwise rings. The map format promises
@@ -134,9 +194,8 @@ void addFlatPolygon(MeshData& mesh, std::span<const Vec2> input, float height, R
     const std::span<const Vec2> polygon = counterClockwise(input, storage);
     const std::vector<std::uint32_t> indices = triangulate(polygon);
     for (std::size_t i = 0; i + 2 < indices.size(); i += 3) {
-        mesh.addTriangle(groundToRender(polygon[indices[i]], height),
-                         groundToRender(polygon[indices[i + 1]], height),
-                         groundToRender(polygon[indices[i + 2]], height), color);
+        mesh.addGroundTriangle(polygon[indices[i]], polygon[indices[i + 1]],
+                               polygon[indices[i + 2]], height, color);
     }
 }
 
@@ -149,8 +208,7 @@ void addDisc(MeshData& mesh, Vec2 center, float radius, float height, Rgba color
         const float a1 = static_cast<float>(i + 1) * kStep;
         const Vec2 p0{center.x + (radius * std::cos(a0)), center.y + (radius * std::sin(a0))};
         const Vec2 p1{center.x + (radius * std::cos(a1)), center.y + (radius * std::sin(a1))};
-        mesh.addTriangle(groundToRender(center, height), groundToRender(p0, height),
-                         groundToRender(p1, height), color);
+        mesh.addGroundTriangle(center, p0, p1, height, color);
     }
 }
 
@@ -254,7 +312,58 @@ void addHipRoof(MeshData& mesh, std::span<const Vec2> ring, const BuildingShape&
 
 void MeshData::addTriangle(Vec3 a, Vec3 b, Vec3 c, Rgba color) {
     positions.insert(positions.end(), {a, b, c});
+    uvs.insert(uvs.end(), 3, Vec2{});
     colors.insert(colors.end(), {color, color, color});
+}
+
+void MeshData::addGroundTriangle(Vec2 a, Vec2 b, Vec2 c, float height, Rgba color) {
+    positions.insert(positions.end(), {groundToRender(a, height), groundToRender(b, height),
+                                       groundToRender(c, height)});
+    uvs.insert(uvs.end(), {groundUv(a), groundUv(b), groundUv(c)});
+    colors.insert(colors.end(), {color, color, color});
+}
+
+Vec2 groundUv(Vec2 ground) {
+    // Image row 0 is the top of a texture, and v = 0 is row 0. So v must
+    // shrink toward the north for the top of the texture to face north.
+    return {ground.x / kTextureMeters, -ground.y / kTextureMeters};
+}
+
+std::optional<SurfaceTexture> materialTexture(Material material) {
+    switch (material) {
+    case Material::Plain:
+        return std::nullopt;
+    case Material::Asphalt:
+        return SurfaceTexture::Asphalt;
+    case Material::SidewalkPavers:
+        return SurfaceTexture::SidewalkPavers;
+    case Material::SharedStreetPavers:
+        return SurfaceTexture::SharedStreetPavers;
+    case Material::Lawn:
+        return SurfaceTexture::Lawn;
+    case Material::YardGround:
+        return SurfaceTexture::YardGround;
+    case Material::BareEarth:
+        return SurfaceTexture::BareEarth;
+    }
+    return std::nullopt;
+}
+
+MeshData& MeshBatcher::meshFor(int step, Material material) {
+    // operator[] makes an empty mesh the first time a key is used.
+    return meshes_[{step, material}];
+}
+
+std::vector<MaterialMesh> MeshBatcher::takeMeshes() {
+    std::vector<MaterialMesh> result;
+    for (auto& [key, mesh] : meshes_) {
+        if (!mesh.positions.empty()) {
+            // std::move hands the mesh's arrays over instead of copying them.
+            result.push_back({key.second, std::move(mesh)});
+        }
+    }
+    meshes_.clear();
+    return result;
 }
 
 MeshData buildBuildingMesh(std::span<const MapBuilding> buildings) {
@@ -277,21 +386,25 @@ MeshData buildBuildingMesh(std::span<const MapBuilding> buildings) {
     return mesh;
 }
 
-MeshData buildRoadMesh(std::span<const Road> roads) {
-    MeshData mesh;
-    // Draw paths first and big roads last, so big roads win where they overlap.
-    std::vector<const Road*> order;
-    order.reserve(roads.size());
-    for (const Road& road : roads) {
-        order.push_back(&road);
-    }
-    std::ranges::stable_sort(order, {}, [](const Road* r) { return roadHeight(*r); });
+MaterialMesh buildGroundMesh(const CityInfo& city) {
+    const Vec2 min{city.boundsMin.x - kGroundMargin, city.boundsMin.y - kGroundMargin};
+    const Vec2 max{city.boundsMax.x + kGroundMargin, city.boundsMax.y + kGroundMargin};
+    MaterialMesh ground{Material::BareEarth, {}};
+    // Both triangles are counter-clockwise on the ground, so they face up.
+    ground.mesh.addGroundTriangle(min, {max.x, min.y}, max, 0.0F, kNoTint);
+    ground.mesh.addGroundTriangle(min, max, {min.x, max.y}, 0.0F, kNoTint);
+    return ground;
+}
 
-    for (const Road* road : order) {
-        const std::span<const Vec2> points = road->points;
-        const float half = road->width / 2.0F;
-        const float height = roadHeight(*road);
-        const Rgba color = roadColor(*road);
+std::vector<MaterialMesh> buildRoadMeshes(std::span<const Road> roads) {
+    MeshBatcher batcher;
+    for (const Road& road : roads) {
+        const std::span<const Vec2> points = road.points;
+        const float half = road.width / 2.0F;
+        const float height = roadHeight(road);
+        const SurfaceLook look = roadLook(road);
+        const Rgba color = look.tint;
+        MeshData& mesh = batcher.meshFor(roadStep(road), look.material);
         for (std::size_t i = 0; i + 1 < points.size(); ++i) {
             const Vec2 p = points[i];
             const Vec2 q = points[i + 1];
@@ -308,24 +421,51 @@ MeshData buildRoadMesh(std::span<const Road> roads) {
             const Vec2 ql{q.x + offset.x, q.y + offset.y};
             const Vec2 qr{q.x - offset.x, q.y - offset.y};
             // pr -> qr -> ql is counter-clockwise on the ground, so it faces up.
-            mesh.addTriangle(groundToRender(pr, height), groundToRender(qr, height),
-                             groundToRender(ql, height), color);
-            mesh.addTriangle(groundToRender(pr, height), groundToRender(ql, height),
-                             groundToRender(pl, height), color);
+            mesh.addGroundTriangle(pr, qr, ql, height, color);
+            mesh.addGroundTriangle(pr, ql, pl, height, color);
         }
         for (const Vec2 p : points) {
             addDisc(mesh, p, half, height, color);
         }
     }
-    return mesh;
+    return batcher.takeMeshes();
 }
 
-MeshData buildLandUseMesh(std::span<const LandUse> areas) {
-    MeshData mesh;
+std::vector<int> landUseDrawSteps(std::span<const LandUse> areas) {
+    // Boxes stand in for the real shapes: if two boxes do not overlap, the
+    // shapes cannot either. Two shapes may miss each other inside overlapping
+    // boxes. Then they just get different steps, which costs a draw call.
+    std::vector<Box> boxes;
+    boxes.reserve(areas.size());
     for (const LandUse& area : areas) {
-        addFlatPolygon(mesh, area.polygon, kLandUseLayerHeight, landUseColor(area.kind));
+        boxes.push_back(boundsOf(area.polygon));
     }
-    return mesh;
+    // Each area is checked against every earlier one. That is n * n / 2 box
+    // checks: about 110,000 for Rosh HaAyin's 470 areas, once at load.
+    std::vector<int> steps(areas.size(), 0);
+    for (std::size_t later = 0; later < areas.size(); ++later) {
+        const SurfaceLook look = landUseLook(areas[later].kind);
+        for (std::size_t earlier = 0; earlier < later; ++earlier) {
+            // Two areas that look the same give the same pixels where they
+            // overlap, so their order does not matter.
+            if (landUseLook(areas[earlier].kind) != look &&
+                overlaps(boxes[earlier], boxes[later])) {
+                steps[later] = std::max(steps[later], steps[earlier] + 1);
+            }
+        }
+    }
+    return steps;
+}
+
+std::vector<MaterialMesh> buildLandUseMeshes(std::span<const LandUse> areas) {
+    const std::vector<int> steps = landUseDrawSteps(areas);
+    MeshBatcher batcher;
+    for (std::size_t i = 0; i < areas.size(); ++i) {
+        const SurfaceLook look = landUseLook(areas[i].kind);
+        addFlatPolygon(batcher.meshFor(steps[i], look.material), areas[i].polygon,
+                       kLandUseLayerHeight, look.tint);
+    }
+    return batcher.takeMeshes();
 }
 
 } // namespace haganav::core
