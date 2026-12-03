@@ -136,6 +136,10 @@ float estimateHeight(float footprintArea, std::int64_t osmId) {
     return 8.0F + (4.0F * growth) + (3.0F * t); // 8 to 15 m
 }
 
+float slabHeight(float wallTop) {
+    return std::max(wallTop - kParapetHeight, wallTop / 2.0F);
+}
+
 std::optional<OrientedBox> orientedBox(std::span<const Vec2> ring) {
     std::optional<OrientedBox> best;
     float bestArea = std::numeric_limits<float>::infinity();

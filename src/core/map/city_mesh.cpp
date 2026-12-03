@@ -83,26 +83,12 @@ constexpr float kRidgeShade = 0.5F;
 // The sun is in the south-west. This points along the ground toward it.
 // Shadows fall the other way (see kShadowPerMeter).
 constexpr Vec2 kTowardSun{-kShadowPerMeter.x, -kShadowPerMeter.y};
-// A wall or roof face turned fully away from the sun is this much darker.
-constexpr float kMaxSunDarkening = 0.28F;
 
 Rgba scale(Rgba c, float factor) {
     const auto channel = [factor](std::uint8_t v) {
         return static_cast<std::uint8_t>(std::clamp(static_cast<float>(v) * factor, 0.0F, 255.0F));
     };
     return {channel(c.r), channel(c.g), channel(c.b), c.a};
-}
-
-// Brightness of a wall or a roof face whose outward direction on the ground
-// is `facing`. It is 1 when the face looks at the sun, and it falls smoothly
-// to 1 - kMaxSunDarkening when the face looks away.
-float sunShade(Vec2 facing) {
-    const float length = std::hypot(facing.x, facing.y) * std::hypot(kTowardSun.x, kTowardSun.y);
-    if (length <= 0.0F) {
-        return 1.0F;
-    }
-    const float cosine = ((facing.x * kTowardSun.x) + (facing.y * kTowardSun.y)) / length;
-    return 1.0F - (kMaxSunDarkening * (1.0F - cosine) / 2.0F);
 }
 
 // A whole number from 0 to count - 1, picked by the building's OSM id.
@@ -140,12 +126,6 @@ Rgba grimed(Rgba color) {
     return {darken(color.r, kGrime.r, kFacadeWallBase.r),
             darken(color.g, kGrime.g, kFacadeWallBase.g),
             darken(color.b, kGrime.b, kFacadeWallBase.b), color.a};
-}
-
-// A flat roof's slab sits a little below the wall tops, behind the parapet.
-// A very low building keeps its slab well above the ground.
-float slabHeight(float wallTop) {
-    return std::max(wallTop - kParapetHeight, wallTop / 2.0F);
 }
 
 // The GPU multiplies a texture by the vertex color. White keeps the
