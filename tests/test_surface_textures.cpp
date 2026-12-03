@@ -68,6 +68,9 @@ std::vector<PaletteSpec> paletteSpecs() {
         // The doc gives footpaths one color. So nearly every pixel must stay
         // close to it: a light path, with grit in nearby shades.
         {SurfaceTexture::Footpath, {hex(0xd8c9a8)}},
+        {SurfaceTexture::Facade,
+         {hex(0xb9b09c), hex(0xada18a), hex(0xc0baae), hex(0xa89b84), hex(0xb3ab98), hex(0x9f988a),
+          hex(0x273038), hex(0x5c6b78), hex(0x7d8287), hex(0xcfc9bd)}},
     };
 }
 
@@ -215,9 +218,16 @@ TEST_CASE("textures are muted: no candy colors and no white") {
         // tile #97563e, with a spread of 89.
         CHECK(biggestSpread <= 100);
         // The footpath is the lightest ground in the doc: #d8c9a8 has a
-        // red channel of 216. Its grit may go a little lighter. Every other
-        // texture stays at 200 or darker. Nothing comes near white (255).
-        const int brightLimit = surface == SurfaceTexture::Footpath ? 230 : 200;
+        // red channel of 216. Its grit may go a little lighter. The facade's
+        // window frames use the doc color #cfc9bd, with a red channel of 207.
+        // Every other texture stays at 200 or darker. Nothing comes near
+        // white (255).
+        int brightLimit = 200;
+        if (surface == SurfaceTexture::Footpath) {
+            brightLimit = 230;
+        } else if (surface == SurfaceTexture::Facade) {
+            brightLimit = 210;
+        }
         CHECK(brightest <= brightLimit);
     }
 }
@@ -229,14 +239,16 @@ TEST_CASE("textures tile with no visible seam") {
     }
 }
 
-TEST_CASE("only roof tiles keep the small size; the rest use ground UVs (#61)") {
+TEST_CASE("only roof tiles and facades keep the small size; the rest use ground UVs (#61)") {
     // groundUv() spreads one texture over 48 m. A 128-pixel texture drawn
     // that way would look 4 times too coarse. The flat roof slab uses
-    // groundUv() too, so its texture has the ground size.
+    // groundUv() too, so its texture has the ground size. Roof tiles and
+    // facades have their own UVs (12 m of slope, and whole window cells).
     for (const SurfaceTexture surface : kAllSurfaceTextures) {
         INFO("surface: " << std::string(surfaceTextureName(surface)));
-        const int expected =
-            surface == SurfaceTexture::RoofTiles ? kSurfaceTextureSize : kGroundTextureSize;
+        const bool small =
+            surface == SurfaceTexture::RoofTiles || surface == SurfaceTexture::Facade;
+        const int expected = small ? kSurfaceTextureSize : kGroundTextureSize;
         CHECK(surfaceTextureSize(surface) == expected);
     }
     CHECK(static_cast<float>(kGroundTextureSize) / kTexelsPerMeter == doctest::Approx(48.0F));
@@ -250,7 +262,7 @@ TEST_CASE("big textures do not repeat every 12 m inside (#61)") {
     constexpr int kOldSize = 128;
     for (const SurfaceTexture surface : kAllSurfaceTextures) {
         if (surfaceTextureSize(surface) != kGroundTextureSize) {
-            continue; // roof tiles stay at 12 m
+            continue; // roof tiles and facades stay small
         }
         INFO("surface: " << std::string(surfaceTextureName(surface)));
         const ImageRgba& image = seedOneTexture(surface);
@@ -293,5 +305,36 @@ TEST_CASE("save each surface texture as a PPM picture" * doctest::skip()) {
             out.put(static_cast<char>(p.b));
         }
         CHECK(out.good());
+    }
+}
+
+TEST_CASE("every facade cell has one window, with plain wall around it") {
+    const ImageRgba image = makeSurfaceTexture(SurfaceTexture::Facade, 1U);
+    // Glass is the only dark part of a facade. Its lightest doc color is
+    // #7d8287. Plaster, frames and shutters are all lighter.
+    const auto isGlass = [&image](int x, int y) {
+        const Rgba p = image.at(x, y);
+        return std::max({p.r, p.g, p.b}) <= 0x87;
+    };
+    constexpr int kCell = kFacadeCellSize;
+    for (int row = 0; row < kFacadeFloorsPerTexture; ++row) {
+        for (int col = 0; col < kFacadeBaysPerTexture; ++col) {
+            INFO("cell " << col << ", " << row);
+            int glass = 0;
+            int glassInMargin = 0;
+            for (int y = 0; y < kCell; ++y) {
+                for (int x = 0; x < kCell; ++x) {
+                    if (!isGlass((col * kCell) + x, (row * kCell) + y)) {
+                        continue;
+                    }
+                    ++glass;
+                    const bool margin = x < kFacadeSideMargin || x >= kCell - kFacadeSideMargin ||
+                                        y >= kCell - kFacadeFootMargin;
+                    glassInMargin += margin ? 1 : 0;
+                }
+            }
+            CHECK(glass >= 10); // some glass always shows under the roller shutter
+            CHECK(glassInMargin == 0);
+        }
     }
 }

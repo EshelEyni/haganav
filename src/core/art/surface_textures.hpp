@@ -13,8 +13,7 @@
 
 namespace haganav::core {
 
-// Every surface that gets a texture. Walls and windows come in #44, tree
-// canopies in #46.
+// Every surface that gets a texture. Tree canopies come in #46.
 enum class SurfaceTexture : std::uint8_t {
     Asphalt,
     SidewalkPavers,
@@ -25,16 +24,19 @@ enum class SurfaceTexture : std::uint8_t {
     RoofTiles,
     FlatRoof, // flat-roof concrete
     Footpath, // packed earth and fine gravel on dirt paths and tracks
+    Facade,   // plastered walls with windows
 };
 
 inline constexpr std::array kAllSurfaceTextures{
     SurfaceTexture::Asphalt,   SurfaceTexture::SidewalkPavers, SurfaceTexture::SharedStreetPavers,
     SurfaceTexture::Lawn,      SurfaceTexture::YardGround,     SurfaceTexture::BareEarth,
     SurfaceTexture::RoofTiles, SurfaceTexture::FlatRoof,       SurfaceTexture::Footpath,
+    SurfaceTexture::Facade,
 };
 
-// Small textures are squares of this many pixels: 12 m. Roof tiles are one.
-// A roof face is smaller than that, so it never shows a repeat.
+// Small textures are squares of this many pixels: 12 m. Roof tiles and
+// facades are small. A roof face is smaller than 12 m, so it never shows a
+// repeat. A facade is laid in whole window cells (see below), not in meters.
 inline constexpr int kSurfaceTextureSize = 128;
 
 // Textures drawn with world-space ground UVs (groundUv() in
@@ -45,6 +47,30 @@ inline constexpr int kSurfaceTextureSize = 128;
 // 2.5 x 1.5 repeats fit in the view. Each holds hundreds of small patches,
 // so the eye finds no pattern (#61).
 inline constexpr int kGroundTextureSize = 512;
+
+// The main color of two textures. The GPU can only darken a texture (it
+// multiplies it by the vertex color), so each one is painted in the
+// lightest color it needs. A building's tint then darkens it to its own
+// doc color (see city_mesh.cpp).
+inline constexpr Rgba kRoofTileBase{0x97, 0x56, 0x3e, 255};   // the lightest doc tile color
+inline constexpr Rgba kFacadeWallBase{0xc0, 0xba, 0xae, 255}; // the lightest doc wall color
+
+// The facade texture is a grid of cells, 4 across and 4 down. One cell is
+// one window bay of one floor: its top edge is the ceiling, and its bottom
+// edge is the floor. The mesh code lays whole cells on a wall, so a wall
+// edge or a floor line never cuts a window in half.
+inline constexpr int kFacadeBaysPerTexture = 4;
+inline constexpr int kFacadeFloorsPerTexture = 4;
+inline constexpr int kFacadeCellSize = kSurfaceTextureSize / kFacadeBaysPerTexture; // pixels
+static_assert(kSurfaceTextureSize % kFacadeBaysPerTexture == 0 &&
+              kFacadeBaysPerTexture == kFacadeFloorsPerTexture);
+inline constexpr float kFacadeBayWidth = 3.4F;    // meters of wall per window bay
+inline constexpr float kFacadeFloorHeight = 3.1F; // meters per floor
+// Plain wall, in pixels, that every cell keeps on its left and right edges
+// and along its bottom edge. Wall pieces with no window (a short wall, the
+// parapet) show only these parts.
+inline constexpr int kFacadeSideMargin = 9;
+inline constexpr int kFacadeFootMargin = 8;
 
 // Texture pixels per meter of ground. The default view shows 120 m across a
 // 1280-pixel window, so one texture pixel is about one screen pixel there.
@@ -64,7 +90,8 @@ inline constexpr float kTexelsPerMeter = 1280.0F / 120.0F;
 //
 // Roof tiles: tile columns run along y, down the slope. Each tile row ends in
 // a thin shadow line where the row below it in the image overlaps it. So the
-// eave is toward y = 0 and the ridge toward the bottom of the image.
+// eave is toward y = 0 and the ridge toward the bottom of the image. The
+// sunlit side of each tile is its low-x side.
 [[nodiscard]] ImageRgba makeSurfaceTexture(SurfaceTexture surface, std::uint32_t seed);
 
 } // namespace haganav::core
