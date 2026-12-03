@@ -21,7 +21,7 @@ constexpr float kRadius = kCanopyFill * kCellF / 2.0F; // the canopy's edge, in 
 constexpr float kTwoPi = 2.0F * std::numbers::pi_v<float>;
 
 // The way toward the sun in image space (x east, y south): the south-west.
-constexpr Vec2 kTowardSun{-0.7071F, 0.7071F};
+constexpr PixelVec kTowardSun{-0.7071F, 0.7071F};
 
 constexpr Rgba hex(std::uint32_t rgb) {
     return {static_cast<std::uint8_t>((rgb >> 16U) & 0xFFU),
@@ -48,16 +48,16 @@ constexpr Rgba kGrit{0x2b, 0x35, 0x20, 150};
 struct Cell {
     ImageRgba* color = nullptr;
     ImageRgba* cover = nullptr;
-    Vec2 center; // the picture's middle, in atlas pixels
+    PixelVec center; // the picture's middle, in atlas pixels
     Mulberry32* rng = nullptr;
 
     // A point `distance` pixels from the middle, in direction `angle`.
-    [[nodiscard]] Vec2 at(float angle, float distance) const {
+    [[nodiscard]] PixelVec at(float angle, float distance) const {
         return {center.x + (std::cos(angle) * distance), center.y + (std::sin(angle) * distance)};
     }
 
     // A round blob that belongs to the outline.
-    void outlineBlob(Vec2 p, float radius) const {
+    void outlineBlob(PixelVec p, float radius) const {
         fillEllipse(*cover, p, {radius, radius}, 0.0F, kSolid);
     }
 };
@@ -87,9 +87,9 @@ void leafClumps(const Cell& cell, std::span<const Rgba> colors, int count, float
         const float size = cell.rng->range(minSize, maxSize) * kRadius;
         const float lift = 1.0F - (distance / reach); // 1 in the middle, 0 at the edge
         const int level = std::min(lightest, 1 + static_cast<int>((pick + lift) * 1.6F));
-        const Vec2 spot = cell.at(angle, distance);
+        const PixelVec spot = cell.at(angle, distance);
         const float shift = lift * 0.25F * kRadius;
-        const Vec2 lit{spot.x + (kTowardSun.x * shift), spot.y + (kTowardSun.y * shift)};
+        const PixelVec lit{spot.x + (kTowardSun.x * shift), spot.y + (kTowardSun.y * shift)};
         fillEllipse(*cell.color, lit, {size, size}, 0.0F, colors[static_cast<std::size_t>(level)]);
     }
 }
@@ -99,7 +99,7 @@ void grit(const Cell& cell, int count) {
         const float angle = cell.rng->range(0.0F, kTwoPi);
         const float distance = std::sqrt(cell.rng->nextFloat()) * 0.85F * kRadius;
         const float size = cell.rng->range(1.0F, 2.5F);
-        const Vec2 spot = cell.at(angle, distance);
+        const PixelVec spot = cell.at(angle, distance);
         fillRect(*cell.color, spot, {size, size}, kGrit);
     }
 }
@@ -133,14 +133,14 @@ void paintPalm(const Cell& cell) {
         const float length = cell.rng->range(0.9F, 1.0F) * kRadius;
         const float angle = ((static_cast<float>(i) + wobble) / kFronds) * kTwoPi;
         const Rgba leaf = kPalmFronds.at(static_cast<std::size_t>(i % 2));
-        const Vec2 middle = cell.at(angle, length / 2.0F);
-        const Vec2 radii{length / 2.0F, 0.13F * kRadius};
+        const PixelVec middle = cell.at(angle, length / 2.0F);
+        const PixelVec radii{length / 2.0F, 0.13F * kRadius};
         fillEllipse(*cell.color, middle, radii, angle, leaf);
         fillEllipse(*cell.cover, middle, radii, angle, kSolid);
         const std::array rib{cell.center, cell.at(angle, length * 0.95F)};
         strokePolyline(*cell.color, rib, 1.2F, kPalmRib);
     }
-    const Vec2 top{0.14F * kRadius, 0.14F * kRadius};
+    const PixelVec top{0.14F * kRadius, 0.14F * kRadius};
     fillEllipse(*cell.color, cell.center, top, 0.0F, kPalmTrunkTop);
     fillEllipse(*cell.cover, cell.center, top, 0.0F, kSolid);
 }
@@ -181,8 +181,8 @@ ImageRgba makeCanopyAtlas(std::uint32_t seed) {
                                 PlantKind::Bougainvillea};
     for (const PlantKind kind : kKinds) {
         for (int picture = 0; picture < kCanopyPictures; ++picture) {
-            const Vec2 corner{static_cast<float>(kind) * kCellF,
-                              static_cast<float>(picture) * kCellF};
+            const PixelVec corner{static_cast<float>(kind) * kCellF,
+                                  static_cast<float>(picture) * kCellF};
             fillRect(color, corner, {kCellF, kCellF}, backgroundOf(kind));
             const Cell cell{
                 &color, &cover, {corner.x + (kCellF / 2.0F), corner.y + (kCellF / 2.0F)}, &rng};

@@ -4,9 +4,7 @@
 // Procedural textures (surface_textures.hpp) are painted with these.
 
 #include "core/art/mulberry32.hpp"
-// Only for Rgba, which lives in city_mesh.hpp for now. #54 moves it to its own header.
-#include "core/map/city_mesh.hpp"
-#include "core/math.hpp"
+#include "core/color.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -14,6 +12,14 @@
 #include <vector>
 
 namespace haganav::core {
+
+// A position or a size in pixels. x points right and y points down, the way
+// image rows run. Core's Vec2 means meters with y pointing north, so the
+// painters take this type instead. Passing a Vec2 by mistake does not compile.
+struct PixelVec {
+    float x = 0.0F;
+    float y = 0.0F;
+};
 
 // The raylib layer hands pixels() straight to the GPU, so Rgba must be
 // exactly 4 bytes with no padding.
@@ -61,19 +67,20 @@ private:
 
 // The painters. Positions and sizes are in pixels, and fractions are fine:
 // a pixel that a shape only partly covers gets a lighter coat of paint
-// (anti-aliasing). Here Vec2 holds pixel coordinates, with y pointing down.
+// (anti-aliasing).
 //
-// A shape that is larger than the image is cut to the image size, so no
-// painter ever paints the same pixel twice.
+// A shape that runs off one edge comes back in on the other (see blend()).
+// A shape that is larger than the image is cut to the image size. It is not
+// wrapped round a second time, so no painter ever paints the same pixel twice.
 
 // A rectangle with its top-left corner at `topLeft`.
-void fillRect(ImageRgba& image, Vec2 topLeft, Vec2 size, Rgba color);
+void fillRect(ImageRgba& image, PixelVec topLeft, PixelVec size, Rgba color);
 
 // An ellipse with half-axes `radii`, turned by `angle` radians.
-void fillEllipse(ImageRgba& image, Vec2 center, Vec2 radii, float angle, Rgba color);
+void fillEllipse(ImageRgba& image, PixelVec center, PixelVec radii, float angle, Rgba color);
 
 // A line `width` pixels wide through all `points`, in order.
-void strokePolyline(ImageRgba& image, std::span<const Vec2> points, float width, Rgba color);
+void strokePolyline(ImageRgba& image, std::span<const PixelVec> points, float width, Rgba color);
 
 // `count` small square dots at random places. Each dot gets a random color
 // from `colors` and a random size from minSize to maxSize.

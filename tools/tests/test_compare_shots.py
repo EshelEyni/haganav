@@ -158,3 +158,24 @@ def test_parse_rect_rejects_bad_text() -> None:
     for bad in ["1,2,3", "a,b,c,d", "0,0,0,5", "0,0,5,-1"]:
         with pytest.raises(compare_shots.argparse.ArgumentTypeError):
             compare_shots.parse_rect(bad)
+
+
+def test_short_header_chunk_cannot_be_compared(tmp_path: Path) -> None:
+    a = write_png(tmp_path / "a.png", gradient(8, 6))
+    short = tmp_path / "short.png"
+    short.write_bytes(compare_shots.PNG_SIGNATURE + _chunk(b"IHDR", bytes(12)))
+    with pytest.raises(compare_shots.PngError):
+        compare_shots.read_png(short)
+    assert compare_shots.main([str(a), str(short)]) == 2  # not 1, "images differ"
+
+
+def test_negative_tolerance_is_rejected(tmp_path: Path) -> None:
+    a = write_png(tmp_path / "a.png", gradient(8, 6))
+    assert compare_shots.parse_tolerance("0") == 0
+    for bad in ["-1", "x"]:
+        with pytest.raises(compare_shots.argparse.ArgumentTypeError):
+            compare_shots.parse_tolerance(bad)
+    # argparse exits with code 2 for a bad option, the same "cannot compare" code.
+    with pytest.raises(SystemExit) as stopped:
+        compare_shots.main([str(a), str(a), "--tolerance", "-1"])
+    assert stopped.value.code == 2

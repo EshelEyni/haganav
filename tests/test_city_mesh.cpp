@@ -2,6 +2,7 @@
 #include "core/art/surface_textures.hpp"
 #include "core/map/building_shape.hpp"
 #include "core/map/city_mesh.hpp"
+#include "core/map/sun_shadow.hpp"
 
 #include <doctest/doctest.h>
 
@@ -186,7 +187,9 @@ TEST_CASE("hip roof faces are lit toward the sun, and up to 28% darker away from
     MapBuilding house = hipHouse();
     // Turn the house so its south face looks straight at the sun, in the
     // south-west. Then its north face looks straight away from it.
-    const Vec2 towardSun{-0.50F, -0.36F}; // shadows fall the other way (docs/art-direction.md)
+    // The mesh code's kTowardSun: shadows fall the other way. Using the real
+    // constant keeps this test right if the sun ever moves.
+    const Vec2 towardSun{-kShadowPerMeter.x, -kShadowPerMeter.y};
     const float sunLength = std::hypot(towardSun.x, towardSun.y);
     const Vec2 sun{towardSun.x / sunLength, towardSun.y / sunLength};
     // Turning by `angle` takes the south direction (0, -1) to (sin, -cos).
@@ -709,7 +712,9 @@ TEST_CASE("roof tiles run down each face, with each tile's lit side toward the s
     const MeshData tiles = partOf(buildBuildingMeshes(one), Material::RoofTiles);
     REQUIRE(tiles.triangleCount() == 6);
     const float meters = static_cast<float>(kSurfaceTextureSize) / kTexelsPerMeter;
-    const Vec2 towardSun{-0.50F, -0.36F}; // shadows fall the other way (docs/art-direction.md)
+    // The mesh code's kTowardSun: shadows fall the other way. Using the real
+    // constant keeps this test right if the sun ever moves.
+    const Vec2 towardSun{-kShadowPerMeter.x, -kShadowPerMeter.y};
 
     for (std::size_t i = 0; i < tiles.triangleCount(); ++i) {
         const Vec3 n = normalOf(tiles, i);

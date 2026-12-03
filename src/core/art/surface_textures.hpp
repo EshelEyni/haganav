@@ -35,8 +35,10 @@ inline constexpr std::array kAllSurfaceTextures{
 };
 
 // Small textures are squares of this many pixels: 12 m. Roof tiles and
-// facades are small. A roof face is smaller than 12 m, so it never shows a
-// repeat. A facade is laid in whole window cells (see below), not in meters.
+// facades are small. Most roof faces fit in 12 m of slope. A long hip roof
+// face can run 20 m or more, so the tiles repeat on it. The repeat has no
+// seam, and tiles lie in even rows anyway, so it does not stand out. A facade
+// is laid in whole window cells (see below), not in meters.
 inline constexpr int kSurfaceTextureSize = 128;
 
 // Textures drawn with world-space ground UVs (groundUv() in

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/art/surface_textures.hpp"
+#include "core/color.hpp"
 #include "core/map/city_map.hpp"
 #include "core/math.hpp"
 
@@ -12,22 +14,6 @@
 #include <vector>
 
 namespace haganav::core {
-
-// An 8-bit RGBA color. Core code cannot use raylib's Color.
-struct Rgba {
-    std::uint8_t r = 0;
-    std::uint8_t g = 0;
-    std::uint8_t b = 0;
-    std::uint8_t a = 255;
-
-    friend bool operator==(const Rgba&, const Rgba&) = default;
-};
-
-// Defined in core/art/surface_textures.hpp. That header includes this one
-// (for Rgba), so this one cannot include it back. A scoped enum with a fixed
-// underlying type may be declared ahead like this, and it is complete at once.
-// #54 moves Rgba to its own header. Then a plain include works here.
-enum class SurfaceTexture : std::uint8_t;
 
 // One corner of a triangle: where it is (render space), its texture
 // coordinate, and its color.

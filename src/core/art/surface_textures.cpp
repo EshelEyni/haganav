@@ -13,7 +13,7 @@
 // the arguments of a function call. So f(rng.nextFloat(), rng.nextFloat())
 // may give its two arguments swapped values on another compiler.
 //
-// Inside braces the order IS fixed: in Vec2{rng.range(..), rng.range(..)}
+// Inside braces the order IS fixed: in PixelVec{rng.range(..), rng.range(..)}
 // the x part is drawn first. So this file draws random numbers either into
 // named variables, one per line, or inside braces. Never as two arguments of
 // one call.
@@ -53,8 +53,9 @@ constexpr Rgba rgba(int r, int g, int b, float alpha) {
             static_cast<std::uint8_t>(b), static_cast<std::uint8_t>(roundPositive(alpha * 255.0F))};
 }
 
-// The palette from docs/art-direction.md. A few extra nearby shades (marked)
-// come from the mockup. They add variety without adding a new hue.
+// The palette from docs/art-direction.md. Every color that is not in the doc
+// is marked "extra" in its comment. The extra shades add variety, shading and
+// grime, but no new hue.
 
 constexpr Rgba kAsphalt = hex(0x4d4c4b);
 constexpr std::array kAsphaltSpeckle{hex(0x44433f), hex(0x575551), hex(0x5e5c58),
@@ -68,8 +69,8 @@ constexpr std::array kSidewalkPavers{hex(0x8b8780), hex(0x827e77), hex(0x7a766f)
                                      hex(0x857a70)};
 constexpr Rgba kSharedJoint = hex(0x6e645a);
 constexpr std::array kSharedPavers{hex(0x857a6e), hex(0x7b7064), hex(0x8a7f72), hex(0x776b5f)};
-constexpr std::array kPaverGrime{rgba(40, 38, 34, 0.4F)};
-constexpr Rgba kPaverStain = rgba(40, 36, 30, 0.18F);
+constexpr std::array kPaverGrime{rgba(40, 38, 34, 0.4F)}; // extra: dark grit
+constexpr Rgba kPaverStain = rgba(40, 36, 30, 0.18F);     // extra: soft stains
 
 constexpr Rgba kLawn = hex(0x5f6a3e);
 constexpr std::array kLawnSpeckle{hex(0x556037), hex(0x6b7547), hex(0x757c4c), hex(0x4b5531),
@@ -78,8 +79,8 @@ constexpr Rgba kLawnDryPatch = rgba(140, 125, 90, 0.3F);
 
 constexpr Rgba kYard = hex(0x958a76);
 constexpr std::array kYardSpeckle{hex(0x8a7f6b), hex(0x9e9380), hex(0x837864),
-                                  hex(0xa59a86), hex(0x7a705e), hex(0x8f8471)};
-constexpr Rgba kYardStain = rgba(40, 34, 26, 0.2F); // extra, from the mockup
+                                  hex(0xa59a86), hex(0x7a705e), hex(0x8f8471)}; // last: extra
+constexpr Rgba kYardStain = rgba(40, 34, 26, 0.2F); // extra: dark stains, from the mockup
 constexpr Rgba kYardOlivePatch = rgba(90, 96, 60, 0.3F);
 
 constexpr Rgba kEarth = hex(0x8f8471);
@@ -91,38 +92,39 @@ constexpr std::array kEarthClumps{hex(0x746a59), hex(0x6a6248)}; // extra: darke
 // the texture itself only varies a little: the lightest doc color and a few
 // shades right next to it (all but the first: extra).
 constexpr std::array kRoofTiles{kRoofTileBase, hex(0x93533c), hex(0x9a5940), hex(0x8f5039)};
-constexpr Rgba kTileLight = rgba(230, 200, 170, 0.10F); // sunlit side of a rounded tile
-constexpr Rgba kTileShade = rgba(0, 0, 0, 0.12F);       // the side that turns away
-constexpr Rgba kTileShadow = rgba(0, 0, 0, 0.3F);       // thin shadow where tile rows overlap
-constexpr Rgba kTileChannel = rgba(0, 0, 0, 0.22F);     // dark channel between two tiles
+constexpr Rgba kTileLight = rgba(230, 200, 170, 0.10F); // extra: sunlit side of a rounded tile
+constexpr Rgba kTileShade = rgba(0, 0, 0, 0.12F);       // extra: the side that turns away
+constexpr Rgba kTileShadow = rgba(0, 0, 0, 0.3F);       // extra: shadow where tile rows overlap
+constexpr Rgba kTileChannel = rgba(0, 0, 0, 0.22F);     // extra: channel between two tiles
 constexpr Rgba kTileSoot = rgba(30, 25, 20, 0.22F);     // dark stains
 constexpr Rgba kTileLichen = rgba(110, 110, 90, 0.2F);  // dusty, gray-green stains
-constexpr std::array kTileSpots{rgba(30, 25, 20, 0.35F), rgba(120, 120, 100, 0.3F)};
+constexpr std::array kTileSpots{rgba(30, 25, 20, 0.35F),
+                                rgba(120, 120, 100, 0.3F)}; // extra: small dark and dusty spots
 
 constexpr Rgba kConcrete = hex(0x9d988e);
 constexpr std::array kConcreteSpeckle{hex(0x938e84), hex(0xa8a398), hex(0x8a857b),
-                                      hex(0x7f7a70)}; // last: extra
-constexpr Rgba kConcreteJoint = rgba(0, 0, 0, 0.12F);
-constexpr Rgba kConcreteStain = rgba(40, 36, 30, 0.18F);
+                                      hex(0x7f7a70)};    // last: extra
+constexpr Rgba kConcreteJoint = rgba(0, 0, 0, 0.12F);    // extra: joints between slabs
+constexpr Rgba kConcreteStain = rgba(40, 36, 30, 0.18F); // extra: soft stains
 
-// Footpaths: the doc gives one color, #d8c9a8. The grain and stone colors
-// are nearby shades of it, with the same warm hue (extra).
+// Footpaths: the doc gives one color, #d8c9a8. Every other footpath color
+// is extra: a nearby shade with the same warm hue.
 constexpr Rgba kFootpath = hex(0xd8c9a8);
 constexpr std::array kFootpathGrain{hex(0xcdbd9b), hex(0xe2d4b5), hex(0xd1c2a0), hex(0xdccfb0)};
-constexpr std::array kFootpathStones{hex(0xc4b492), hex(0xbcac8a)}; // a few darker stones
-constexpr Rgba kFootpathWear = rgba(120, 104, 76, 0.14F);           // trodden, darker spots
-constexpr Rgba kFootpathDust = rgba(236, 226, 200, 0.2F);           // loose, pale dust
+constexpr std::array kFootpathStones{hex(0xc4b492), hex(0xbcac8a)}; // extra: darker stones
+constexpr Rgba kFootpathWear = rgba(120, 104, 76, 0.14F);           // extra: trodden spots
+constexpr Rgba kFootpathDust = rgba(236, 226, 200, 0.2F);           // extra: loose, pale dust
 
 constexpr std::array kWallSpeckle{hex(0xb9b09c), hex(0xb3ab98), hex(0xc6c0b4),
                                   hex(0xb7b1a5)};     // last 2: extra
-constexpr Rgba kWallStain = rgba(45, 38, 30, 0.08F);  // soft, old weathering
-constexpr Rgba kWallStreak = rgba(45, 38, 30, 0.15F); // rain streak under a sill
-constexpr Rgba kSillShadow = rgba(45, 38, 30, 0.3F);
+constexpr Rgba kWallStain = rgba(45, 38, 30, 0.08F);  // extra: soft, old weathering
+constexpr Rgba kWallStreak = rgba(45, 38, 30, 0.15F); // extra: rain streak under a sill
+constexpr Rgba kSillShadow = rgba(45, 38, 30, 0.3F);  // extra: shadow under a sill
 // Dark glass is listed twice, so it comes up half the time.
 constexpr std::array kGlass{hex(0x273038), hex(0x273038), hex(0x5c6b78), hex(0x7d8287)};
 constexpr Rgba kGlassGlint = rgba(0x7d, 0x82, 0x87, 0.35F); // sky reflected in the glass
 constexpr Rgba kWindowFrame = hex(0xcfc9bd);                // frames, sills and shutters
-constexpr Rgba kShutterSlat = rgba(0, 0, 0, 0.12F);
+constexpr Rgba kShutterSlat = rgba(0, 0, 0, 0.12F);         // extra: thin lines between slats
 
 // Paver and tile layouts must repeat an exact number of times across the
 // texture. Otherwise the last paver would be cut off and a seam would show.
@@ -151,7 +153,7 @@ constexpr int kGlassH = kFrameH - 2;
 static_assert(kFrameW > 2 && kGlassH > 2);
 
 // A random spot anywhere on `image`.
-Vec2 randomPoint(Mulberry32& rng, const ImageRgba& image) {
+PixelVec randomPoint(Mulberry32& rng, const ImageRgba& image) {
     return {rng.range(0.0F, static_cast<float>(image.width())),
             rng.range(0.0F, static_cast<float>(image.height()))}; // braces: x is drawn first
 }
@@ -161,10 +163,11 @@ Rgba pick(Mulberry32& rng, std::span<const Rgba> colors) {
 }
 
 // `count` soft, turned ellipses: stains, dry patches, oil.
-void blobs(ImageRgba& image, Mulberry32& rng, int count, Vec2 minRadii, Vec2 maxRadii, Rgba color) {
+void blobs(ImageRgba& image, Mulberry32& rng, int count, PixelVec minRadii, PixelVec maxRadii,
+           Rgba color) {
     for (int i = 0; i < count; ++i) {
-        const Vec2 center = randomPoint(rng, image);
-        const Vec2 radii{rng.range(minRadii.x, maxRadii.x), rng.range(minRadii.y, maxRadii.y)};
+        const PixelVec center = randomPoint(rng, image);
+        const PixelVec radii{rng.range(minRadii.x, maxRadii.x), rng.range(minRadii.y, maxRadii.y)};
         const float angle = rng.range(0.0F, std::numbers::pi_v<float>);
         fillEllipse(image, center, radii, angle, color);
     }
@@ -181,16 +184,16 @@ ImageRgba asphalt(Mulberry32& rng) {
     ImageRgba image(kGroundSize, kGroundSize, kAsphalt);
     speckle(image, rng, 1800 * kGroundArea, kAsphaltSpeckle, 1.0F, 2.0F);
     for (int i = 0; i < 3 * kGroundArea; ++i) { // repair patches: newer, lighter asphalt
-        const Vec2 corner = randomPoint(rng, image);
-        const Vec2 size{rng.range(14.0F, 34.0F), rng.range(8.0F, 22.0F)};
+        const PixelVec corner = randomPoint(rng, image);
+        const PixelVec size{rng.range(14.0F, 34.0F), rng.range(8.0F, 22.0F)};
         fillRect(image, corner, size, kAsphaltRepair);
     }
     blobs(image, rng, 6 * kGroundArea, {3.0F, 2.0F}, {11.0F, 7.0F}, kAsphaltOil);
     for (int i = 0; i < 3 * kGroundArea; ++i) { // cracks: short random zigzags
-        std::array<Vec2, 5> points{};
+        std::array<PixelVec, 5> points{};
         points[0] = randomPoint(rng, image);
         for (std::size_t k = 1; k < points.size(); ++k) {
-            const Vec2 step{rng.range(-12.0F, 12.0F), rng.range(-12.0F, 12.0F)};
+            const PixelVec step{rng.range(-12.0F, 12.0F), rng.range(-12.0F, 12.0F)};
             points[k] = {points[k - 1].x + step.x, points[k - 1].y + step.y};
         }
         strokePolyline(image, points, 1.0F, kAsphaltCrack);

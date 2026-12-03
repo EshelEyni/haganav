@@ -33,7 +33,8 @@ Run the game without a window and check that the simulation stays healthy.
    ```
 5. For render milestones (M2, M2.5, M8), compare a release screenshot with a debug screenshot.
    CI has no GPU, so a bug that breaks drawing in only one build (such as white textures) shows up only here.
-   Build both presets. Then take a hidden screenshot with each, at the same place:
+   Build both presets. Then take a hidden screenshot with each, at the same place.
+   Do not pass `--bench`. A bench shot is a later frame, and the film grain changes with the frame number.
    ```
    cmake --preset release && cmake --build --preset release
    build\release\haganav.exe --map data\rosh-haayin.json --look-at -156.8,134.7 --screenshot release.png
@@ -43,7 +44,7 @@ Run the game without a window and check that the simulation stays healthy.
    - `compare_shots.py` skips the top-right block with the FPS and tick text. That text changes on every run.
    - Everywhere else, no pixel may differ by more than 8 levels in any color channel.
    - It prints one `COMPARE_RESULT` JSON line. Report `differing` (the count of differing pixels) and `max_diff`.
-     Exit code 0 means no pixel differs. Exit code 1 means some do: open a bug with the `COMPARE_RESULT` line and both commands.
+     Exit code 0 means no pixel differs by more than the tolerance. Exit code 1 means some do: open a bug with the `COMPARE_RESULT` line and both commands.
    - `--screenshot` keeps the window hidden and unfocused. Do not open a visible game window.
 6. Report:
    - Each run: frames, exit code, ok or not, any violations.

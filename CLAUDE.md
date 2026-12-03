@@ -77,6 +77,8 @@ Agents take screenshots and measure frame times with these options:
   Each timed frame waits for the GPU to finish, so the time covers CPU and GPU work.
   It prints one line: `BENCH_RESULT`, then JSON with `frames`, `median_ms`, `p95_ms` and `max_ms`.
   Use a `release` build for frame times. Debug builds are much slower.
+  A bench shot is frame 30 + N, and the film grain follows the frame number.
+  So a bench shot never matches a plain shot. Compare release and debug only with shots taken without `--bench`.
 
 This example shoots the Jabotinsky / Zayit junction in Rosh HaAyin (the place in `docs/art-direction.md`):
 

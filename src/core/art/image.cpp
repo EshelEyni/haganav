@@ -35,9 +35,9 @@ std::uint8_t mixChannel(std::uint8_t under, std::uint8_t over, float amount) {
     return static_cast<std::uint8_t>(std::lround(from + ((to - from) * amount)));
 }
 
-float distanceToSegment(Vec2 p, Vec2 a, Vec2 b) {
-    const Vec2 ab{b.x - a.x, b.y - a.y};
-    const Vec2 ap{p.x - a.x, p.y - a.y};
+float distanceToSegment(PixelVec p, PixelVec a, PixelVec b) {
+    const PixelVec ab{b.x - a.x, b.y - a.y};
+    const PixelVec ap{p.x - a.x, p.y - a.y};
     const float lengthSquared = (ab.x * ab.x) + (ab.y * ab.y);
     float t = 0.0F; // how far along the segment the closest point is (0 to 1)
     if (lengthSquared > 0.0F) {
@@ -78,7 +78,7 @@ std::size_t ImageRgba::indexOf(int x, int y) const {
            static_cast<std::size_t>(wrappedX);
 }
 
-void fillRect(ImageRgba& image, Vec2 topLeft, Vec2 size, Rgba color) {
+void fillRect(ImageRgba& image, PixelVec topLeft, PixelVec size, Rgba color) {
     const float right = topLeft.x + size.x;
     const float bottom = topLeft.y + size.y;
     const PixelSpan xs = pixelSpan(topLeft.x, right, image.width());
@@ -91,7 +91,7 @@ void fillRect(ImageRgba& image, Vec2 topLeft, Vec2 size, Rgba color) {
     }
 }
 
-void fillEllipse(ImageRgba& image, Vec2 center, Vec2 radii, float angle, Rgba color) {
+void fillEllipse(ImageRgba& image, PixelVec center, PixelVec radii, float angle, Rgba color) {
     if (radii.x <= 0.0F || radii.y <= 0.0F) {
         return;
     }
@@ -131,14 +131,14 @@ void fillEllipse(ImageRgba& image, Vec2 center, Vec2 radii, float angle, Rgba co
     }
 }
 
-void strokePolyline(ImageRgba& image, std::span<const Vec2> points, float width, Rgba color) {
+void strokePolyline(ImageRgba& image, std::span<const PixelVec> points, float width, Rgba color) {
     if (points.empty()) {
         return;
     }
     // The box around all points, grown by half the line width plus one pixel.
-    Vec2 low = points.front();
-    Vec2 high = points.front();
-    for (const Vec2 p : points) {
+    PixelVec low = points.front();
+    PixelVec high = points.front();
+    for (const PixelVec p : points) {
         low = {std::min(low.x, p.x), std::min(low.y, p.y)};
         high = {std::max(high.x, p.x), std::max(high.y, p.y)};
     }
@@ -149,7 +149,7 @@ void strokePolyline(ImageRgba& image, std::span<const Vec2> points, float width,
 
     for (int y = ys.first; y <= ys.last; ++y) {
         for (int x = xs.first; x <= xs.last; ++x) {
-            const Vec2 pixelCenter{static_cast<float>(x) + 0.5F, static_cast<float>(y) + 0.5F};
+            const PixelVec pixelCenter{static_cast<float>(x) + 0.5F, static_cast<float>(y) + 0.5F};
             // The distance to the nearest part of the line. Using the nearest
             // segment (not each segment in turn) paints the joints only once.
             float distance = distanceToSegment(pixelCenter, points.front(), points.front());
