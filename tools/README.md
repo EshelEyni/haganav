@@ -21,7 +21,7 @@ python -m mapgen --city rosh-haayin            # download (or reuse the cache)
 python -m mapgen --city rosh-haayin --refresh  # download again
 ```
 
-- Raw Overpass data is cached in `tools/.cache/<city>.json` (git-ignored).
+- Raw Overpass data is cached in `tools/.cache/<city>-<hash>.json` (git-ignored). The hash comes from the query, so a new query gets a new file.
 - To add a city, add an entry to `mapgen/cities.toml`. No code changes are needed.
 - Map data © OpenStreetMap contributors, ODbL.
 
