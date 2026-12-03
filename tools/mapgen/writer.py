@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .buildings import extract_buildings
 from .config import City
+from .landuse import extract_landuse
 from .osm import OsmData
 from .projection import LocalProjection
 from .roads import extract_roads
@@ -54,7 +55,7 @@ def build_map(city: City, osm: OsmData) -> dict:
         },
         "roads": roads,
         "buildings": extract_buildings(osm, proj),
-        "landuse": [],
+        "landuse": extract_landuse(osm, proj),
         "graph": {"nodes": [], "edges": []},
     }
     for road in roads:
