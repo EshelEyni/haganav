@@ -58,3 +58,29 @@ TEST_CASE("--help is recognized") {
     REQUIRE(result.options);
     CHECK(result.options->showHelp);
 }
+
+TEST_CASE("--map PATH and --test-scene are parsed") {
+    const auto withMap = parse({"--map", "data/city.json", "--headless"});
+    REQUIRE(withMap.options);
+    CHECK(withMap.options->mapPath == "data/city.json");
+    CHECK_FALSE(withMap.options->testScene);
+
+    const auto test = parse({"--test-scene"});
+    REQUIRE(test.options);
+    CHECK(test.options->testScene);
+    CHECK(test.options->mapPath.empty());
+}
+
+TEST_CASE("--map needs a path and cannot be mixed with --test-scene") {
+    CHECK_FALSE(parse({"--map"}).options);
+    CHECK_FALSE(parse({"--map", ""}).options);
+    CHECK_FALSE(parse({"--map", "a.json", "--test-scene"}).options);
+}
+
+TEST_CASE("--screenshot PATH is parsed and needs a window") {
+    const auto shot = parse({"--screenshot", "city.png"});
+    REQUIRE(shot.options);
+    CHECK(shot.options->screenshotPath == "city.png");
+    CHECK_FALSE(parse({"--screenshot"}).options);
+    CHECK_FALSE(parse({"--screenshot", "a.png", "--headless"}).options);
+}

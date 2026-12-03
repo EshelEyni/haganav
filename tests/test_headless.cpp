@@ -24,8 +24,10 @@ TEST_CASE("headless runs are deterministic") {
     const HeadlessReport ra = runHeadless(a, 1200);
     const HeadlessReport rb = runHeadless(b, 1200);
     // Exact float equality on purpose: the same inputs must give the same bits.
-    CHECK(ra.finalCratePosition.x == rb.finalCratePosition.x);
-    CHECK(ra.finalCratePosition.y == rb.finalCratePosition.y);
+    REQUIRE(ra.finalCratePosition);
+    REQUIRE(rb.finalCratePosition);
+    CHECK(ra.finalCratePosition->x == rb.finalCratePosition->x);
+    CHECK(ra.finalCratePosition->y == rb.finalCratePosition->y);
     CHECK(ra.finalCameraFocus.x == rb.finalCameraFocus.x);
     CHECK(ra.finalCameraFocus.y == rb.finalCameraFocus.y);
     CHECK(toJson(ra) == toJson(rb));
@@ -48,7 +50,7 @@ TEST_CASE("scripted input pans and sometimes zooms") {
 
 TEST_CASE("non-finite positions become null, so the JSON stays valid") {
     HeadlessReport report;
-    report.finalCratePosition = {std::numeric_limits<float>::quiet_NaN(), 1.0F};
+    report.finalCratePosition = Vec2{std::numeric_limits<float>::quiet_NaN(), 1.0F};
     const std::string json = toJson(report);
     CHECK(json.find("\"crate\":[null,1.000]") != std::string::npos);
     CHECK(json.find("nan") == std::string::npos);

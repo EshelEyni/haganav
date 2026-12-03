@@ -2,11 +2,14 @@
 
 #include "core/camera_rig.hpp"
 #include "core/fixed_timestep.hpp"
+#include "game/city_renderer.hpp"
 
 #include <raylib.h>
+#include <rlgl.h>
 
 #include <array>
 #include <format>
+#include <optional>
 #include <string>
 
 namespace haganav::game {
@@ -94,8 +97,11 @@ void drawWorld(const core::World& world, float alpha) {
     DrawCube(Vector3{-kEdge, kY, 0.0F}, kThick, kWallHeight, kLong, kWall);
     DrawCube(Vector3{kEdge, kY, 0.0F}, kThick, kWallHeight, kLong, kWall);
 
-    const core::Vec2 crate =
-        core::lerp(world.previousCratePosition(), world.cratePosition(), alpha);
+    const std::optional<core::Vec2> cratePosition = world.cratePosition();
+    if (!cratePosition) {
+        return;
+    }
+    const core::Vec2 crate = core::lerp(world.previousCratePosition(), *cratePosition, alpha);
     const core::Vec2 half = core::World::crateHalfSize();
     const Vector3 crateCenter = toRaylib(core::groundToRender(crate, half.x));
     DrawCube(crateCenter, 2.0F * half.x, 2.0F * half.x, 2.0F * half.y, kCrate);
@@ -104,8 +110,18 @@ void drawWorld(const core::World& world, float alpha) {
 
 } // namespace
 
-int runWindowed(core::World& world) {
+int runWindowed(core::World& world, const core::CityMap* map, const std::string& screenshotPath) {
+    int framesDrawn = 0;
     const WindowGuard window(kWindowWidth, kWindowHeight, "Haganav");
+    // A city is several kilometers wide. Push the far clip plane out so the
+    // whole city stays visible, and the near plane out a little so the
+    // flat road and land use layers do not flicker at a distance.
+    rlSetClipPlanes(2.0, 12000.0);
+    // Built after the window opens: uploading meshes needs the GPU context.
+    std::optional<CityRenderer> city;
+    if (map != nullptr) {
+        city.emplace(*map);
+    }
     core::FixedTimestep timestep;
     float pendingZoom = 0.0F;
 
@@ -141,13 +157,35 @@ int runWindowed(core::World& world) {
         BeginDrawing();
         ClearBackground(kSky);
         BeginMode3D(camera);
-        drawWorld(world, alpha);
+        if (city) {
+            city->draw();
+        } else {
+            drawWorld(world, alpha);
+        }
         EndMode3D();
 
+        const std::string place = map != nullptr ? map->city.name : std::string("test scene");
         const std::string hud =
-            std::format("Haganav - test scene   tick {}   WASD pan, wheel zoom", world.tick());
+            std::format("Haganav - {}   tick {}   WASD pan, wheel zoom", place, world.tick());
         DrawText(hud.c_str(), 12, 12, 20, kHudText);
+        if (map != nullptr) {
+            // The default font has no (c) sign, so it is spelled out.
+            DrawText("Map data (c) OpenStreetMap contributors, ODbL", 12, GetScreenHeight() - 28,
+                     18, kHudText);
+        }
         DrawFPS(GetScreenWidth() - 100, 12);
+
+        // --screenshot: let the first frames settle, then save this frame and quit.
+        constexpr int kScreenshotFrame = 30;
+        ++framesDrawn;
+        if (!screenshotPath.empty() && framesDrawn == kScreenshotFrame) {
+            rlDrawRenderBatchActive(); // flush queued 2D drawing before reading pixels
+            const Image image = LoadImageFromScreen();
+            const bool saved = ExportImage(image, screenshotPath.c_str());
+            UnloadImage(image);
+            EndDrawing();
+            return saved ? 0 : 1;
+        }
         EndDrawing();
     }
     return 0;

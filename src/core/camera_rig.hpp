@@ -7,8 +7,9 @@ namespace haganav::core {
 // Limits for the top-down 2.5D camera.
 inline constexpr float kCameraPitchDegrees = 55.0F; // angle above the ground; 90 is straight down
 inline constexpr float kCameraMinDistance = 15.0F;
-inline constexpr float kCameraMaxDistance = 250.0F;
+inline constexpr float kCameraMaxDistance = 1500.0F; // far enough to see a whole city
 inline constexpr float kCameraDefaultDistance = 90.0F;
+inline constexpr float kCameraCityStartDistance = 350.0F;
 
 // Where the camera sits and what it looks at, in render space (y up).
 struct CameraPose {

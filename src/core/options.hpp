@@ -13,6 +13,9 @@ struct Options {
     bool headless = false;
     std::uint64_t frames = 600; // only used in headless mode
     bool showHelp = false;
+    std::string mapPath;        // --map PATH; empty means "use the default map"
+    bool testScene = false;     // --test-scene: ignore maps, show the milestone 1 scene
+    std::string screenshotPath; // --screenshot PATH: save one frame as PNG, then quit
 };
 
 // Either valid options, or an error message. Never both.
@@ -22,7 +25,7 @@ struct ParseResult {
 };
 
 // Parses the arguments AFTER the program name.
-// Supported: --headless, --frames N, --help.
+// Supported: --headless, --frames N, --map PATH, --test-scene, --help.
 [[nodiscard]] ParseResult parseOptions(std::span<const std::string_view> args);
 
 [[nodiscard]] std::string_view usageText();
