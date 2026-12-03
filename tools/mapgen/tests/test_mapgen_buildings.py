@@ -68,3 +68,30 @@ def test_clean_ring_drops_tiny_and_degenerate_shapes():
     assert clean_ring([(0, 0), (0.5, 0), (0.5, 0.5)]) is None  # 0.125 m²
     assert clean_ring([(0, 0), (10, 0), (0, 0)]) is None
     assert clean_ring([(0, 0), (10, 0), (10, 10), (0, 0)]) == [[0, 0], [10, 0], [10, 10]]
+
+
+def _members(*refs_and_roles):
+    return [{"type": "way", "ref": ref, "role": role} for ref, role in refs_and_roles]
+
+
+def test_outer_rings_joins_pieces_in_any_direction():
+    # Three pieces: 1-2, then 3-2 (backwards), then 3-4-1.
+    osm = make_osm(ways=[(40, [1, 2], {}), (41, [3, 2], {}), (42, [3, 4, 1], {})])
+    rings = osm.outer_rings({"members": _members((40, "outer"), (41, "outer"), (42, "outer"))})
+    assert len(rings) == 1
+    ring = rings[0]
+    assert ring[0] == ring[-1]
+    assert sorted(set(ring)) == [1, 2, 3, 4]
+
+
+def test_outer_rings_ignores_inner_and_missing_ways_and_drops_open_rings():
+    osm = make_osm(ways=[(50, [1, 2, 3, 4, 1], {}), (51, [1, 3], {}), (52, [2, 4], {})])
+    relation = {"members": _members((50, "inner"), (99, "outer"), (51, "outer"), (52, "outer"))}
+    # 50 is an inner ring, 99 is not in the data, and 51 + 52 never close.
+    assert osm.outer_rings(relation) == []
+
+
+def test_outer_rings_keeps_two_separate_closed_rings():
+    osm = make_osm(ways=[(60, [1, 2, 3, 1], {}), (61, [1, 3, 4, 1], {})])
+    rings = osm.outer_rings({"members": _members((60, "outer"), (61, "outer"))})
+    assert len(rings) == 2
