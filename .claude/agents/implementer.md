@@ -29,6 +29,7 @@ Take exactly **one** issue. Deliver it as **one** PR that passes CI.
    build\debug\haganav.exe --headless --frames 600
    python tools/check_format.py
    python tools/run_clang_tidy.py --build-dir build/debug
+   python -m pytest tools -q
    ```
    Fix every failure before you push.
 6. Commit with clear, imperative messages. Push the branch.
@@ -37,8 +38,10 @@ Take exactly **one** issue. Deliver it as **one** PR that passes CI.
    The C++ lesson explains one concept the PR uses, in plain language, with a tiny example from the code.
 8. Wait for CI: `gh pr checks <PR> --watch`. If it fails, read the logs (`gh run view --log-failed`), fix, and push again.
 9. Ask the `reviewer` agent to review the PR. Fix anything it requests.
-10. When CI is green **and** the reviewer posted `REVIEW: APPROVED`, merge:
+10. When CI is green **and** the reviewer posted `REVIEW: APPROVED <sha>` for the PR's current head, merge:
     `gh pr merge <PR> --squash --delete-branch`.
+    Run it inside the repo's folder. Do not pass `-R/--repo` or `--admin`. The hook blocks both.
+    Any push after the approval changes the head SHA. Then you need a new review before you merge.
 11. Clean up: `git worktree remove ../haganav-<N>`.
 
 ## Rules
