@@ -1,0 +1,235 @@
+# Haganav — rulebook for agents
+
+Haganav ("the thief" in Hebrew) is an original top-down open-city game.
+The player walks and drives the streets. They steal cars, use weapons, and run from the police.
+There is no story yet.
+
+The first map is a real-world copy of Rosh HaAyin, Israel. It comes from OpenStreetMap data.
+Other Israeli cities come later.
+
+Every agent in this repo follows this file. Read it fully before you start work.
+
+## Who works here
+
+- The user is the only human. They do **not** review PRs.
+- Agents have full autonomy. They plan, write code, review, and merge.
+- The user is learning C++ and C through this project. Write code a learner can read.
+  Every PR ends with a short "C++ lesson" (see [PR rules](#pr-rules)).
+
+## Originality rules (hard rules)
+
+- Haganav is in the same genre as classic top-down car-crime games. It is **not** a copy of any of them.
+- Never use another game's name, art, characters, sounds, UI, fonts, or look.
+- Never use assets you did not make or that lack a clear free license. Record the source and license of every asset in `assets/CREDITS.md`.
+- Map data comes from OpenStreetMap (ODbL). The README and the in-game credits must keep the attribution: "Map data © OpenStreetMap contributors, ODbL".
+
+## Stack
+
+- C++20, compiled with MSVC on Windows.
+- [raylib](https://www.raylib.com/) for the window, input, audio, and 3D drawing.
+- [Box2D v3](https://box2d.org/) for 2D physics (top-down, so there is no gravity).
+- CMake + Ninja. Dependencies come from `FetchContent`, pinned to release tags in `cmake/Dependencies.cmake`.
+- doctest for unit tests.
+- clang-format and clang-tidy for style and static checks.
+- Python 3.12 for tools in `tools/` (the OpenStreetMap map pipeline lives there from milestone 2).
+
+## Layout
+
+| Folder | What goes there |
+| --- | --- |
+| `src/core/` | Pure game logic. **No raylib.** Box2D is allowed. Everything here is unit-testable. |
+| `src/game/` | The raylib layer: window, input, drawing. Keep it thin. |
+| `src/main.cpp` | Entry point. Parses options, then runs windowed or headless. |
+| `tests/` | doctest unit tests for `src/core/`. |
+| `tools/` | Python tools: map pipeline, format and tidy scripts, hooks. |
+| `assets/` | Art, sounds, fonts. Each file is listed in `assets/CREDITS.md`. |
+| `data/` | Generated game data, such as city map files. |
+| `.claude/agents/` | Agent role definitions. |
+
+Rule of thumb: if logic can live in `src/core/`, put it there and test it.
+The raylib layer should only read input and draw.
+
+## Build and test commands
+
+The MSVC tools are only on PATH inside the Visual Studio developer shell.
+From PowerShell, run each command through `vcvars64.bat`:
+
+```powershell
+cmd /c '"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat" >nul && cmake --preset debug && cmake --build --preset debug && ctest --preset debug'
+```
+
+The same steps one at a time (inside a VS dev shell):
+
+```
+cmake --preset debug             # configure (first run downloads raylib, Box2D, doctest)
+cmake --build --preset debug     # build the game and the tests
+ctest --preset debug             # run unit tests
+build\debug\haganav.exe          # open the game window
+build\debug\haganav.exe --headless --frames 600   # run 600 sim frames, no window
+```
+
+Presets (see `CMakePresets.json`):
+
+- `debug` — normal development build. Also writes `compile_commands.json` for clang-tidy.
+- `release` — optimized build. CI uses it.
+- `asan` — tests only, built with AddressSanitizer (`/fsanitize=address`).
+
+Lint commands:
+
+```
+python tools/check_format.py          # check formatting (CI runs this)
+python tools/check_format.py --fix    # fix formatting
+python tools/run_clang_tidy.py --build-dir build/debug   # clang-tidy on src/ (CI runs this)
+```
+
+A Claude Code hook (`.claude/settings.json`) runs clang-format on every C/C++ file an agent edits.
+CI still checks format, so run the check before you push.
+
+A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` runs. Ignore it.
+
+## Code conventions
+
+### Safety first
+
+- Modern, safe C++. Use RAII for every resource: windows, physics worlds, files, GPU data.
+- No raw owning pointers. No `new` or `delete`. Use values, `std::unique_ptr`, or standard containers.
+- Raw pointers and references are fine for *non-owning* access.
+- Wrap C library handles (raylib, Box2D) in small RAII classes. Delete copy operations when copying would double-free.
+- Use `std::span`, `std::string_view`, and `std::optional` where they make intent clear.
+- Use `std::array` or `std::vector`, not C arrays.
+- No exceptions across module boundaries for normal control flow. Return `std::optional` or a result struct for errors you expect.
+- No global mutable state.
+- All `src/` code must pass clang-tidy with zero warnings, and the build uses `/W4 /WX` on our targets.
+
+### Naming
+
+| Thing | Style | Example |
+| --- | --- | --- |
+| Types (class, struct, enum) | `CamelCase` | `FixedTimestep` |
+| Functions and methods | `camelBack` | `advanceFrame()` |
+| Variables and parameters | `camelBack` | `frameSeconds` |
+| Private members | `camelBack_` | `accumulator_` |
+| Constants (`constexpr`, global `const`) | `kCamelCase` | `kSimHz` |
+| Namespaces | `lower_case` | `haganav::core` |
+| Files | `snake_case` | `fixed_timestep.cpp` |
+
+- All code lives in `namespace haganav` (logic in `haganav::core`, raylib layer in `haganav::game`).
+- Headers use `#pragma once` and the `.hpp` extension.
+- Include our headers with quotes, relative to `src/`: `#include "core/world.hpp"`.
+
+### World units and axes
+
+- Distances are in meters. Time is in seconds.
+- Core logic is 2D on the ground plane: `x` points east, `y` points north.
+- Height (up) only matters for drawing. The raylib layer maps core `(x, y)` to raylib `(x, height, -y)`.
+
+### Simulation
+
+- The simulation runs at a fixed 60 Hz (`kSimHz`). It is separate from rendering.
+- Simulation code must be deterministic: no wall-clock time, no unseeded randomness.
+- The renderer may interpolate between the previous and current sim state.
+- Headless mode (`--headless --frames N`) runs N sim steps with no window. It must not call raylib.
+  It checks world invariants and exits non-zero if any break.
+
+### Tests
+
+- Every new piece of `src/core/` logic gets doctest tests in `tests/`.
+- Tests must be fast (the whole suite under a few seconds) and need no window or GPU.
+- Name test files after the code they test: `tests/test_fixed_timestep.cpp`.
+
+### Comments
+
+- Write comments for the reader who is learning C++. Explain *why*, not *what*.
+- Short, plain English sentences.
+
+## Writing style (docs, issues, PRs, commits)
+
+- Short, simple, clear English sentences.
+- One idea per sentence. Active voice.
+- Use technical terms when needed. Explain unfamiliar ones briefly.
+
+## Workflow
+
+### Issues
+
+- Work is tracked in GitHub Issues, grouped by GitHub Milestones (one per game milestone).
+- The `planner` agent breaks a milestone into small issues. Each issue fits in one PR.
+- Every issue has: a short goal, **acceptance criteria** as a checklist, and labels.
+
+### Labels
+
+| Label | Meaning |
+| --- | --- |
+| `type:feature` | New game behavior |
+| `type:bug` | Something is broken |
+| `type:infra` | Build, CI, tooling, agents |
+| `type:tools` | Python tools and the map pipeline |
+| `area:core` | `src/core/` logic |
+| `area:render` | Drawing and camera |
+| `area:physics` | Box2D and collision |
+| `area:map` | City import and map data |
+| `status:ready` | Planned and ready to pick up |
+| `status:in-progress` | An implementer is on it |
+| `status:blocked` | Waiting on another issue |
+| `agent:planner`, `agent:implementer`, `agent:reviewer`, `agent:playtester` | Which agent made or owns it |
+
+### Branches and PRs
+
+- Never push directly to `main`. Branch protection blocks it.
+- One issue → one branch → one PR.
+- Branch name: `<issue-number>-<short-slug>`, for example `12-fixed-timestep`.
+- Use a git worktree per issue so agents can work in parallel: `git worktree add ../haganav-12 -b 12-fixed-timestep`.
+- Keep PRs small. Under about 400 changed lines of code is a good target.
+- Commit messages: imperative mood, short subject line ("Add fixed timestep loop").
+
+### PR rules
+
+Every PR description has these sections (the template is in `.github/pull_request_template.md`):
+
+1. **What** — what the PR changes, in a few sentences.
+2. **Why** — `Closes #N`.
+3. **How it was tested** — commands run and their results.
+4. **C++ lesson** — a short section. It explains *one* C++ (or C) concept this PR uses, in plain language, with a tiny example from the PR. The user is learning C++. Make it clear and friendly.
+
+### Merging
+
+The user does not review. A PR is merged when **both** hold:
+
+1. CI is green (all required checks pass).
+2. The `reviewer` agent approved it.
+
+All agents share one GitHub account, so GitHub's own "Approve" button does not work for self-made PRs.
+The reviewer instead posts a PR comment that starts with `REVIEW: APPROVED` or `REVIEW: CHANGES REQUESTED`.
+
+Merge with a squash merge and delete the branch:
+
+```
+gh pr merge <N> --squash --delete-branch
+```
+
+If the reviewer requests changes, the implementer fixes them and asks for a new review.
+
+### Definition of done for a milestone
+
+- All issues in the GitHub Milestone are closed.
+- `main` is green in CI.
+- The `playtester` agent ran the game headless with no crashes or invariant failures.
+
+## Milestones
+
+1. **Skeleton** — CMake project, window, fixed-timestep loop, top-down 2.5D camera, test buildings, headless mode, CI.
+2. **City import and render** — Python OpenStreetMap pipeline for Rosh HaAyin. Roads, buildings, land use, road graph, Hebrew street names. Load and draw the map.
+3. **Player on foot with collision** — walk around, collide with buildings.
+4. **Cars** — drive, enter and exit, steal cars.
+5. **Traffic and pedestrians** — AI cars on the road graph, people on sidewalks.
+6. **Weapons and health**.
+7. **Wanted level and police chase**.
+8. **Polish** — sound, minimap.
+
+## Map pipeline (milestone 2 onward)
+
+- Lives in `tools/`. Written in Python 3.12.
+- Must be **city-agnostic**. A city is a config entry (name, bounding box or OSM relation), not code.
+- Steps: download OSM data from Overpass → project lat/lon to local meters → write a game map file to `data/`.
+- The map file holds: roads with width by highway type, building footprints with estimated heights, land use, a road graph for AI traffic and police, and Hebrew street names.
+- Cache raw downloads in `tools/.cache/` (git-ignored). Be polite to Overpass: one request per city, with a timeout.

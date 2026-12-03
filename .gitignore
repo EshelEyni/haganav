@@ -1,0 +1,27 @@
+# Build output
+/build/
+/out/
+CMakeUserPresets.json
+compile_commands.json
+
+# IDE and OS files
+.vs/
+.vscode/
+.idea/
+*.user
+Thumbs.db
+.DS_Store
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Map pipeline cache (raw downloads from Overpass)
+/tools/.cache/
+
+# Local logs and agent scratch
+/logs/
+*.log
+.claude/settings.local.json
+.claude/worktrees/
