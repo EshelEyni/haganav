@@ -57,13 +57,18 @@ InputState scriptedInput(std::uint64_t frame) {
     return input;
 }
 
-HeadlessReport runHeadless(World& world, std::uint64_t frames) {
+HeadlessReport runHeadless(World& world, std::uint64_t frames, const ExtraCheck& extraCheck) {
     HeadlessReport report;
     report.framesRequested = frames;
     for (std::uint64_t frame = 0; frame < frames; ++frame) {
         world.update(scriptedInput(frame));
         ++report.framesRun;
         auto broken = world.checkInvariants();
+        // An empty std::function is "false", so this only runs when a check was given.
+        if (extraCheck) {
+            auto extra = extraCheck(world, frame);
+            broken.insert(broken.end(), extra.begin(), extra.end());
+        }
         if (!broken.empty()) {
             report.ok = false;
             for (auto& message : broken) {
