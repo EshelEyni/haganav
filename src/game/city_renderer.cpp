@@ -2,6 +2,7 @@
 
 #include "core/art/surface_textures.hpp"
 #include "core/map/city_mesh.hpp"
+#include "core/map/street_details.hpp"
 #include "core/map/sun_shadow.hpp"
 
 #include <rlgl.h>
@@ -129,6 +130,10 @@ CityRenderer::CityRenderer(const core::CityMap& map) {
     for (const core::MaterialMesh& part : core::buildLandUseMeshes(map.landuse)) {
         addModel(flatModels_, part);
     }
+    // Sidewalks and curbs go under the roads: each road covers their middle.
+    for (const core::MaterialMesh& part : core::buildSidewalkAndCurbMeshes(map)) {
+        addModel(flatModels_, part);
+    }
     for (const core::MaterialMesh& part : core::buildRoadMeshes(map.roads)) {
         addModel(flatModels_, part);
     }
@@ -174,7 +179,7 @@ void CityRenderer::draw(const Camera3D& camera) {
         shadowMask_.render(camera, [this] { drawModels(shadowModels_); });
     }
 
-    // 2. The ground, land use, and roads. These flat layers lie a few
+    // 2. The ground, land use, sidewalks, curbs and roads. These flat layers lie a few
     // centimeters apart. At a distance, the depth buffer cannot tell them
     // apart, and they would flicker ("z-fighting", #32). So they are drawn in
     // painter's order: each layer simply covers the ones drawn before it.
