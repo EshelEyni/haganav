@@ -281,3 +281,24 @@ def test_hook_crash_blocks(monkeypatch):
 
 def test_other_commands_are_allowed(monkeypatch):
     assert run_hook(monkeypatch, "git status && gh pr view 20") == 0
+
+
+def test_run_decodes_utf8_output_whatever_the_code_page():
+    # A real child process prints Hebrew and a copyright sign as UTF-8 bytes,
+    # like gh does for PR comments. The hook must read them, not crash.
+    script = r"import sys; sys.stdout.buffer.write('REVIEW: \u05e9\u05dc\u05d5\u05dd \u00a9'.encode('utf-8'))"
+    result = guard_git.run([sys.executable, "-c", script], cwd=os.getcwd())
+    assert result.stdout == "REVIEW: שלום ©"
+
+
+def test_run_replaces_bytes_that_are_not_utf8():
+    script = r"import sys; sys.stdout.buffer.write(b'ok \x90 ok')"
+    result = guard_git.run([sys.executable, "-c", script], cwd=os.getcwd())
+    assert result.stdout == "ok � ok"
+
+
+def test_payload_is_read_as_utf8_bytes(monkeypatch):
+    payload = {"tool_input": {"command": "echo שלום"}, "cwd": START_DIR}
+    raw = io.BytesIO(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(raw, encoding="cp1255"))
+    assert guard_git.read_payload() == payload
