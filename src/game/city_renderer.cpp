@@ -1,10 +1,12 @@
 #include "game/city_renderer.hpp"
 
 #include "core/map/city_mesh.hpp"
+#include "core/map/sun_shadow.hpp"
 
 #include <cstddef>
 #include <cstring>
 #include <optional>
+#include <vector>
 
 namespace haganav::game {
 
@@ -42,6 +44,12 @@ std::optional<Model> uploadModel(const core::MeshData& data) {
     return LoadModelFromMesh(mesh);
 }
 
+void drawLayer(const std::vector<Model>& layer) {
+    for (const Model& model : layer) {
+        DrawModel(model, Vector3{0.0F, 0.0F, 0.0F}, 1.0F, WHITE);
+    }
+}
+
 } // namespace
 
 CityRenderer::CityRenderer(const core::CityMap& map) {
@@ -53,33 +61,53 @@ CityRenderer::CityRenderer(const core::CityMap& map) {
     groundSize_ =
         Vector2{max.x - min.x + (2.0F * kGroundMargin), max.y - min.y + (2.0F * kGroundMargin)};
 
-    // Room for all three models first. Then push_back cannot throw (it never
+    // Room for every model first. Then push_back cannot throw (it never
     // has to grow), so an uploaded model can never be lost before the
     // destructor would see it.
-    models_.reserve(3);
-    for (const core::MeshData& data :
-         {core::buildLandUseMesh(map.landuse), core::buildRoadMesh(map.roads),
-          core::buildBuildingMesh(map.buildings)}) {
+    ground_.reserve(2);
+    buildings_.reserve(1);
+    shadows_.reserve(1);
+    const auto upload = [](std::vector<Model>& layer, const core::MeshData& data) {
         if (data.positions.empty()) {
-            continue;
+            return;
         }
         if (const std::optional<Model> model = uploadModel(data)) {
-            models_.push_back(*model);
+            layer.push_back(*model);
         }
-    }
+    };
+    upload(ground_, core::buildLandUseMesh(map.landuse));
+    upload(ground_, core::buildRoadMesh(map.roads));
+    upload(buildings_, core::buildBuildingMesh(map.buildings));
+    upload(shadows_, core::buildShadowMesh(map.buildings));
 }
 
 CityRenderer::~CityRenderer() {
-    for (const Model& model : models_) {
-        UnloadModel(model);
+    for (const std::vector<Model>* layer : {&ground_, &buildings_, &shadows_}) {
+        for (const Model& model : *layer) {
+            UnloadModel(model);
+        }
     }
 }
 
-void CityRenderer::draw() const {
+void CityRenderer::draw(const Camera3D& camera) {
+    // 1. Every building shadow goes into one mask, as plain coverage.
+    shadowMask_.render(camera, [this] { drawLayer(shadows_); });
+
+    // 2. The ground: the ground plane, land use, and roads.
+    BeginMode3D(camera);
     DrawPlane(groundCenter_, groundSize_, kGround);
-    for (const Model& model : models_) {
-        DrawModel(model, Vector3{0.0F, 0.0F, 0.0F}, 1.0F, WHITE);
-    }
+    drawLayer(ground_);
+    EndMode3D();
+
+    // 3. The mask darkens the ground, once. Later things such as cars and
+    // people will be drawn after this, so the shade falls under them too.
+    shadowMask_.blend();
+
+    // 4. The buildings cover the mask where they stand. So shadows fall on
+    // the ground only, never on walls or roofs.
+    BeginMode3D(camera);
+    drawLayer(buildings_);
+    EndMode3D();
 }
 
 } // namespace haganav::game

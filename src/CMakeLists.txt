@@ -12,6 +12,7 @@ add_library(haganav_core STATIC
     core/map/city_map.cpp
     core/map/street_index.cpp
     core/map/street_labels.cpp
+    core/map/sun_shadow.cpp
     core/map/triangulate.cpp
     core/options.cpp
     core/physics_world.cpp
@@ -31,6 +32,7 @@ if(HAGANAV_BUILD_GAME)
         game/city_renderer.cpp
         game/grade_pass.cpp
         game/hud.cpp
+        game/shadow_mask.cpp
         game/street_names.cpp
         game/window_app.cpp
     )

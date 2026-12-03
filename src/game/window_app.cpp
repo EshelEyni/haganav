@@ -183,13 +183,13 @@ int runWindowed(core::World& world, const core::CityMap* map, const std::string&
 
         BeginDrawing();
         ClearBackground(kSky);
-        BeginMode3D(camera);
         if (city) {
-            city->draw();
+            city->draw(camera); // runs its own 3D passes, with the sun shadows
         } else {
+            BeginMode3D(camera);
             drawWorld(world, alpha);
+            EndMode3D();
         }
-        EndMode3D();
         // Grade the world image. Everything drawn after this stays crisp.
         grade.apply();
         if (streetNames) {
