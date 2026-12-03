@@ -144,3 +144,34 @@ TEST_CASE("map invariants catch bad data") {
     flat.buildings[0].height = 0.0F;
     CHECK_FALSE(checkMapInvariants(flat).empty());
 }
+
+TEST_CASE("placeCamera moves the camera at once") {
+    World world;
+    world.placeCamera({30.0F, -40.0F}, 90.0F);
+    CHECK(world.cameraFocus().x == doctest::Approx(30.0F));
+    CHECK(world.cameraFocus().y == doctest::Approx(-40.0F));
+    CHECK(world.cameraDistance() == doctest::Approx(90.0F));
+    // The previous state matches, so the first drawn frame does not glide.
+    CHECK(world.previousCameraFocus().x == doctest::Approx(30.0F));
+    CHECK(world.previousCameraFocus().y == doctest::Approx(-40.0F));
+    CHECK(world.previousCameraDistance() == doctest::Approx(90.0F));
+    CHECK(world.checkInvariants().empty());
+
+    // The camera stays put on later steps with no input.
+    world.update({});
+    CHECK(world.cameraFocus().x == doctest::Approx(30.0F));
+    CHECK(world.cameraDistance() == doctest::Approx(90.0F));
+}
+
+TEST_CASE("placeCamera keeps the camera inside the area and the zoom limits") {
+    World world;
+    world.placeCamera({1000.0F, -1000.0F}, 5.0F);
+    CHECK(world.cameraFocus().x == doctest::Approx(kTestAreaHalfSize));
+    CHECK(world.cameraFocus().y == doctest::Approx(-kTestAreaHalfSize));
+    CHECK(world.cameraDistance() == doctest::Approx(kCameraMinDistance));
+    CHECK(world.checkInvariants().empty());
+
+    world.placeCamera({0.0F, 0.0F}, 1.0e6F);
+    CHECK(world.cameraDistance() == doctest::Approx(kCameraMaxDistance));
+    CHECK(world.checkInvariants().empty());
+}

@@ -7,6 +7,7 @@ Python 3.12 tools for Haganav.
 | `check_format.py` | Checks (or fixes with `--fix`) clang-format on `src/` and `tests/`. |
 | `run_clang_tidy.py` | Runs clang-tidy on `src/`. Needs a configured build folder. |
 | `llvm_tools.py` | Finds clang-format and clang-tidy, also outside the VS dev shell. |
+| `compare_shots.py` | Compares two game screenshots pixel by pixel, for example a release and a debug build. |
 | `hooks/format_cpp.py` | Claude Code hook. Formats each C/C++ file an agent edits. |
 | `hooks/guard_git.py` | Claude Code hook. Blocks pushes to `main` and merges without green CI and a reviewer approval of the head commit. |
 | `tests/` | pytest tests for the tools. Run `python -m pytest tools -q`. |

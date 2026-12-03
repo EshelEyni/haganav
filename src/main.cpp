@@ -36,6 +36,28 @@ std::optional<std::filesystem::path> findDefaultMap() {
     return std::nullopt;
 }
 
+// --look-at and --camera-height move the camera before the first step.
+// The world keeps the camera inside its area and the zoom limits. When it
+// has to change a value, it says so. A screenshot that quietly shows
+// another place would confuse the agent that asked for it.
+void placeStartCamera(haganav::core::World& world, const haganav::core::Options& options) {
+    if (!options.lookAt && !options.cameraHeight) {
+        return; // the normal start
+    }
+    // value_or() keeps the world's own start for the option that was not given.
+    world.placeCamera(options.lookAt.value_or(world.cameraFocus()),
+                      options.cameraHeight.value_or(world.cameraDistance()));
+    const haganav::core::Vec2 focus = world.cameraFocus();
+    if (options.lookAt && (focus.x != options.lookAt->x || focus.y != options.lookAt->y)) {
+        std::cerr << "note: --look-at is outside the camera area, so the camera looks at "
+                  << focus.x << "," << focus.y << " instead\n";
+    }
+    if (options.cameraHeight && world.cameraDistance() != *options.cameraHeight) {
+        std::cerr << "note: --camera-height is outside the zoom limits, so the camera is "
+                  << world.cameraDistance() << " m up instead\n";
+    }
+}
+
 int run(int argc, char** argv) {
     using namespace haganav;
 
@@ -87,6 +109,7 @@ int run(int argc, char** argv) {
     } else {
         world.emplace();
     }
+    placeStartCamera(*world, options);
 
     if (options.headless) {
         core::HeadlessReport report;
@@ -100,7 +123,8 @@ int run(int argc, char** argv) {
         std::cout << "HEADLESS_RESULT " << core::toJson(report) << '\n';
         return report.ok ? kExitOk : kExitInvariantBroken;
     }
-    return game::runWindowed(*world, map ? &*map : nullptr, options.screenshotPath);
+    return game::runWindowed(*world, map ? &*map : nullptr,
+                             game::ScreenshotSettings{options.screenshotPath, options.benchFrames});
 }
 
 } // namespace

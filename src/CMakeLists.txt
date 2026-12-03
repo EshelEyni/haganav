@@ -6,6 +6,7 @@ add_library(haganav_core STATIC
     core/camera_rig.cpp
     core/color_grade.cpp
     core/fixed_timestep.cpp
+    core/frame_stats.cpp
     core/headless.cpp
     core/hud/minimap.cpp
     core/map/building_shape.cpp

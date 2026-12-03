@@ -87,6 +87,14 @@ void World::update(const InputState& input) {
     ++tick_;
 }
 
+void World::placeCamera(Vec2 focus, float distance) {
+    cameraFocus_ = {std::clamp(focus.x, areaMin_.x, areaMax_.x),
+                    std::clamp(focus.y, areaMin_.y, areaMax_.y)};
+    cameraDistance_ = std::clamp(distance, kCameraMinDistance, kCameraMaxDistance);
+    previousCameraFocus_ = cameraFocus_;
+    previousCameraDistance_ = cameraDistance_;
+}
+
 std::optional<Vec2> World::cratePosition() const {
     if (!crate_) {
         return std::nullopt;

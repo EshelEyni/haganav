@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/math.hpp"
+
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -16,7 +18,16 @@ struct Options {
     std::string mapPath;        // --map PATH; empty means "use the default map"
     bool testScene = false;     // --test-scene: ignore maps, show the milestone 1 scene
     std::string screenshotPath; // --screenshot PATH: hidden window, save one frame as PNG, quit
+
+    // Where the camera starts. Empty means the usual start.
+    std::optional<Vec2> lookAt;        // --look-at X,Y: ground point in map meters
+    std::optional<float> cameraHeight; // --camera-height H: meters above the ground
+    int benchFrames = 0; // --bench N: time N frames before the screenshot; 0 means no timing
 };
+
+// --bench draws at most this many timed frames. The cap stops a typo such
+// as 1000000000 from running for hours, and it keeps the count in an int.
+inline constexpr int kMaxBenchFrames = 100000;
 
 // Either valid options, or an error message. Never both.
 struct ParseResult {
@@ -25,7 +36,8 @@ struct ParseResult {
 };
 
 // Parses the arguments AFTER the program name.
-// Supported: --headless, --frames N, --map PATH, --test-scene, --help.
+// Supported: --headless, --frames N, --map PATH, --test-scene, --screenshot PATH,
+// --look-at X,Y, --camera-height H, --bench N, --help.
 [[nodiscard]] ParseResult parseOptions(std::span<const std::string_view> args);
 
 [[nodiscard]] std::string_view usageText();
