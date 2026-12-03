@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from .buildings import extract_buildings
 from .config import City
 from .osm import OsmData
 from .projection import LocalProjection
@@ -52,7 +53,7 @@ def build_map(city: City, osm: OsmData) -> dict:
             "osm_timestamp": osm.timestamp,
         },
         "roads": roads,
-        "buildings": [],
+        "buildings": extract_buildings(osm, proj),
         "landuse": [],
         "graph": {"nodes": [], "edges": []},
     }
