@@ -16,7 +16,7 @@ from .geometry import polyline_length
 def build_graph(roads: list[dict]) -> tuple[dict, dict]:
     """roads must still carry their private '_nodes' lists.
 
-    Returns (graph, stats). graph matches the map format v1 'graph' object.
+    Returns (graph, stats). graph matches the map format's 'graph' object.
     """
     drivable = [r for r in roads if r["drivable"] and len(r.get("_nodes", [])) >= 2]
 

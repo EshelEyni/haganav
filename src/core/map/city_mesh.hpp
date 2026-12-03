@@ -134,6 +134,12 @@ struct FacadeLayout {
 // from the ground up to `floorsTop` meters.
 [[nodiscard]] FacadeLayout facadeLayout(float length, float floorsTop);
 
+// A counter-clockwise ring moved `inset` meters inward, corner for corner:
+// the inner edge of a flat roof's parapet. Returns nothing when the moved
+// ring would fold over itself, as it does where the footprint is thinner
+// than two insets. Then the roof gets no parapet.
+[[nodiscard]] std::optional<std::vector<Vec2>> insetRing(std::span<const Vec2> ring, float inset);
+
 // Extruded buildings, one mesh per material. Each building gets the height
 // and roof that shapeBuilding() picks: a red-tile hip roof, or a flat
 // concrete roof with a parapet.

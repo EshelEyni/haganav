@@ -1,4 +1,4 @@
-# Haganav map file format, version 1
+# Haganav map file format, version 2
 
 A map file describes one city. The Python pipeline (`tools/mapgen`) writes it.
 The game (`src/core/map/`) reads it.
@@ -12,13 +12,14 @@ The game (`src/core/map/`) reads it.
   The closing point is **not** repeated. A polygon has at least 3 points.
 - Field order does not matter. Readers ignore unknown fields, so new optional fields can be added without a new version.
 - A breaking change needs a new `version` number.
+  The game still loads older versions. See [Versions](#versions) at the end.
 
 ## Top level
 
 ```json
 {
   "format": "haganav-map",
-  "version": 1,
+  "version": 2,
   "attribution": "Map data © OpenStreetMap contributors, ODbL",
   "city": { ... },
   "roads": [ ... ],
@@ -31,7 +32,7 @@ The game (`src/core/map/`) reads it.
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `format` | string | Always `"haganav-map"`. |
-| `version` | int | Always `1` for this spec. |
+| `version` | int | Always `2` for this spec. |
 | `attribution` | string | Credit text. The game must show it. |
 | `city` | object | See below. |
 | `roads` | array | Road objects. |
@@ -70,8 +71,27 @@ The game (`src/core/map/`) reads it.
 | --- | --- | --- |
 | `osm_id` | int | OSM way or relation id. |
 | `kind` | string | OSM `building` value, for example `"yes"`, `"house"`, `"apartments"`. |
-| `height` | number | Meters (> 0). The pipeline writes `6.0` when it has no better guess. The game reads `6.0` as "unknown" and picks its own height from the footprint size. |
-| `footprint` | `[[x, y], ...]` | Outer ring, counter-clockwise, no repeated last point. Holes are dropped in v1. |
+| `height` | number | Meters (> 0). |
+| `height_source` | string | Where `height` comes from. One of `"tag"`, `"levels"`, `"kind"`, `"default"`. See below. |
+| `footprint` | `[[x, y], ...]` | Outer ring, counter-clockwise, no repeated last point. Holes are dropped. |
+
+### `height_source`
+
+The pipeline takes the first rule that gives a height:
+
+| Value | Meaning |
+| --- | --- |
+| `"tag"` | The OSM `height` tag, or else `building:height`. |
+| `"levels"` | The OSM `building:levels` tag, plus `roof:levels`, times 3 m per floor. |
+| `"kind"` | A typical height for the `kind`, from the pipeline's table. For example `"apartments"` is 15 m and `"house"` is 6 m. |
+| `"default"` | Nothing is known. The pipeline writes `6.0`. |
+
+Every height is then kept between 2.5 m and 200 m and rounded to 0.1 m.
+
+The game keeps a `"tag"` or `"levels"` height as it is, even when it is exactly `6.0`.
+For `"kind"` and `"default"`, a height of `6.0` is only a placeholder.
+The game then picks its own height from the footprint size, so houses get some variety.
+Other `"kind"` heights (such as 15 m for apartments) are kept.
 
 ## `landuse[]`
 
@@ -89,3 +109,13 @@ A directed graph over drivable roads.
 | --- | --- | --- |
 | `nodes` | `[[x, y], ...]` | Intersections and road ends. |
 | `edges` | array | `{ "from": int, "to": int, "length": number, "road": int }`. `from` and `to` index `nodes`. `length` is meters along the road. `road` indexes `roads`. A two-way road gives one edge in each direction. |
+
+## Versions
+
+| Version | Change |
+| --- | --- |
+| 1 | The first version. |
+| 2 | Adds `buildings[].height_source`. Before, the game read every `6.0` m height as "unknown", even a real one from a tag. |
+
+The game still loads version 1 files. Their buildings have no `height_source`.
+The game then reads every `6.0` m height as a placeholder, as it did before version 2.

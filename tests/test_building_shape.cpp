@@ -1,4 +1,6 @@
+#include "core/drawn_height.hpp"
 #include "core/map/building_shape.hpp"
+#include "core/map/city_map.hpp"
 #include "core/map/triangulate.hpp"
 
 #include <doctest/doctest.h>
@@ -6,7 +8,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <limits>
 #include <numbers>
 #include <optional>
 #include <string>
@@ -34,6 +35,7 @@ MapBuilding house(std::vector<Vec2> footprint, std::int64_t osmId = 1) {
     b.osmId = osmId;
     b.kind = "yes";
     b.height = 6.0F; // the pipeline's "no idea" height
+    b.heightSource = HeightSource::Default;
     b.footprint = std::move(footprint);
     return b;
 }
@@ -76,13 +78,41 @@ TEST_CASE("buildingNoise is in [0, 1) and gives the same number for the same inp
     CHECK(sameAsOtherSalt < 5);                                 // salts give other numbers
 }
 
-TEST_CASE("only the pipeline's default height counts as a guess") {
+TEST_CASE("only the pipeline's 6 m placeholder counts as a guess") {
     MapBuilding b = house(rectangle(10, 8, 0, {}));
-    CHECK(hasGuessedHeight(b));
+    CHECK(hasGuessedHeight(b)); // "default": nothing known
+    b.heightSource = HeightSource::Kind;
+    CHECK(hasGuessedHeight(b)); // the kind table gives every house 6 m
     b.height = 15.0F;
+    CHECK_FALSE(hasGuessedHeight(b)); // apartments: the kind says more than a guess would
+
+    // A version 1 file does not say where a height came from. Only 6 m
+    // counts as a guess there, as it did before height_source.
+    b.heightSource = HeightSource::Unknown;
     CHECK_FALSE(hasGuessedHeight(b));
     b.height = 6.5F;
     CHECK_FALSE(hasGuessedHeight(b));
+    b.height = 6.0F;
+    CHECK(hasGuessedHeight(b));
+}
+
+TEST_CASE("a real 6 m height from an OSM tag is kept, not guessed again") {
+    for (const HeightSource source : {HeightSource::Tag, HeightSource::Levels}) {
+        int kept = 0;
+        for (std::int64_t id = 0; id < 100; ++id) {
+            MapBuilding b = house(rectangle(12, 9, 0.3F, {}), id);
+            b.heightSource = source; // "height=6", or "building:levels=2"
+            CHECK_FALSE(hasGuessedHeight(b));
+            kept += shapeBuilding(b).wallHeight == 6.0F ? 1 : 0;
+        }
+        CHECK(kept == 100);
+    }
+    // The same house with a placeholder 6 m gets heights from 5.5 to 8 m.
+    int guessed = 0;
+    for (std::int64_t id = 0; id < 100; ++id) {
+        guessed += shapeBuilding(house(rectangle(12, 9, 0.3F, {}), id)).wallHeight != 6.0F ? 1 : 0;
+    }
+    CHECK(guessed > 90);
 }
 
 TEST_CASE("height rules: sheds, houses, and taller big footprints") {
@@ -104,61 +134,6 @@ TEST_CASE("height rules: sheds, houses, and taller big footprints") {
         highest = std::max(highest, home);
     }
     CHECK(highest - lowest > 2.0F); // houses vary, they are not all one height
-}
-
-TEST_CASE("drawn height: low buildings keep their real height") {
-    // A plain loop, because doctest here has no GENERATE.
-    for (int tenths = 0; tenths <= 120; ++tenths) {
-        const float height = static_cast<float>(tenths) / 10.0F;
-        CAPTURE(height);
-        CHECK(drawnHeight(height) == height);
-    }
-    CHECK(drawnHeight(kFullHeightLimit) == kFullHeightLimit);
-}
-
-TEST_CASE("drawn height: tall buildings are squeezed and stay under the cap") {
-    for (int meters = 13; meters <= 2000; ++meters) {
-        const float height = static_cast<float>(meters);
-        CAPTURE(height);
-        CHECK(drawnHeight(height) < height);
-        CHECK(drawnHeight(height) > kFullHeightLimit);
-        CHECK(drawnHeight(height) <= kMaxDrawnHeight);
-    }
-    CHECK(drawnHeight(std::numeric_limits<float>::max()) <= kMaxDrawnHeight);
-    CHECK(drawnHeight(std::numeric_limits<float>::infinity()) <= kMaxDrawnHeight);
-
-    // The heights in the Rosh HaAyin map, and what gets drawn for them.
-    CHECK(drawnHeight(15.0F) == doctest::Approx(14.8F).epsilon(0.01));
-    CHECK(drawnHeight(30.0F) == doctest::Approx(23.4F).epsilon(0.01));
-    CHECK(drawnHeight(48.0F) == doctest::Approx(27.6F).epsilon(0.01));
-    CHECK(drawnHeight(66.0F) == doctest::Approx(29.1F).epsilon(0.01));
-
-    // Just above the limit the curve has no kink: it still grows almost
-    // meter for meter.
-    CHECK(drawnHeight(kFullHeightLimit + 0.5F) ==
-          doctest::Approx(kFullHeightLimit + 0.5F).epsilon(0.001));
-}
-
-TEST_CASE("drawn height keeps the order of heights") {
-    // Every step up in real height is a step up in drawn height, across all
-    // heights a real building can have.
-    float previous = drawnHeight(0.0F);
-    for (int tenths = 1; tenths <= 1500; ++tenths) {
-        const float height = static_cast<float>(tenths) / 10.0F;
-        CAPTURE(height);
-        const float drawn = drawnHeight(height);
-        CHECK(drawn > previous);
-        previous = drawn;
-    }
-    // Far above any real building, float runs out of digits. The order can
-    // then tie, but it never flips.
-    for (int meters = 150; meters <= 10000; ++meters) {
-        const float drawn = drawnHeight(static_cast<float>(meters));
-        CHECK(drawn >= previous);
-        previous = drawn;
-    }
-    // The towers stay clearly taller than the 30 m blocks near them.
-    CHECK(drawnHeight(66.0F) - drawnHeight(30.0F) > 5.0F);
 }
 
 TEST_CASE("a building keeps a real height from OSM, squeezed when it is tall") {

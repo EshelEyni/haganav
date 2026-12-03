@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/map/building_shape.hpp"
+#include "core/drawn_height.hpp"
 #include "core/math.hpp"
 
 namespace haganav::core {

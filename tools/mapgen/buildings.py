@@ -8,8 +8,9 @@ from .projection import LocalProjection
 from .roads import parse_meters
 
 LEVEL_HEIGHT = 3.0  # meters per floor
-# The game reads exactly this height as "unknown" and picks its own
-# (src/core/map/building_shape.cpp). Change both together.
+# When the source is "kind" or "default", the game reads exactly this height
+# as a placeholder and picks its own (src/core/map/building_shape.cpp).
+# Change both together.
 DEFAULT_HEIGHT = 6.0
 MIN_HEIGHT = 2.5
 MAX_HEIGHT = 200.0
@@ -40,17 +41,27 @@ HEIGHT_BY_KIND: dict[str, float] = {
 }
 
 
-def estimate_height(tags: dict) -> float:
-    """height tag, else building:levels x 3 m (plus roof levels), else a type default."""
+def estimate_height(tags: dict) -> tuple[float, str]:
+    """The height in meters, and where it came from (the map file's height_source).
+
+    height tag ("tag"), else building:levels x 3 m plus roof levels ("levels"),
+    else a typical height for the kind ("kind"), else DEFAULT_HEIGHT ("default").
+    """
     height = parse_meters(tags.get("height")) or parse_meters(tags.get("building:height"))
+    source = "tag"
     if height is None:
         levels = parse_meters(tags.get("building:levels"))
         if levels is not None:
             roof = parse_meters(tags.get("roof:levels")) or 0.0
             height = (levels + roof) * LEVEL_HEIGHT
+            source = "levels"
     if height is None:
-        height = HEIGHT_BY_KIND.get(tags.get("building", ""), DEFAULT_HEIGHT)
-    return round(min(max(height, MIN_HEIGHT), MAX_HEIGHT), 1)
+        kind = tags.get("building", "")
+        if kind in HEIGHT_BY_KIND:
+            height, source = HEIGHT_BY_KIND[kind], "kind"
+        else:
+            height, source = DEFAULT_HEIGHT, "default"
+    return round(min(max(height, MIN_HEIGHT), MAX_HEIGHT), 1), source
 
 
 def _is_building(tags: dict) -> bool:
@@ -61,7 +72,7 @@ def extract_buildings(osm: OsmData, proj: LocalProjection) -> list[dict]:
     """Buildings from closed ways and from multipolygon relations.
 
     A multipolygon gives one building per outer ring. Holes (inner rings)
-    are dropped in format v1.
+    are dropped.
     """
     buildings: list[dict] = []
 
@@ -69,10 +80,12 @@ def extract_buildings(osm: OsmData, proj: LocalProjection) -> list[dict]:
         ring = clean_ring(osm.project_nodes(node_ids, proj))
         if ring is None:
             return
+        height, source = estimate_height(tags)
         buildings.append({
             "osm_id": osm_id,
             "kind": tags.get("building", "yes"),
-            "height": estimate_height(tags),
+            "height": height,
+            "height_source": source,
             "footprint": ring,
         })
 

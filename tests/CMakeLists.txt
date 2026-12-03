@@ -8,6 +8,7 @@ add_executable(haganav_tests
     test_city_map.cpp
     test_city_mesh.cpp
     test_color_grade.cpp
+    test_drawn_height.cpp
     test_fixed_timestep.cpp
     test_frame_stats.cpp
     test_headless.cpp

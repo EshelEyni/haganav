@@ -18,21 +18,48 @@ def make_osm(ways=(), relations=()):
 
 
 @pytest.mark.parametrize(
-    "tags, height",
+    "tags, height, source",
     [
-        ({"building": "yes", "height": "12.5"}, 12.5),
-        ({"building": "yes", "height": "20 m", "building:levels": "2"}, 20.0),  # height wins
-        ({"building": "yes", "building:levels": "4"}, 12.0),
-        ({"building": "yes", "building:levels": "4", "roof:levels": "1"}, 15.0),
-        ({"building": "apartments"}, 15.0),
-        ({"building": "garage"}, 3.0),
-        ({"building": "yes"}, 6.0),
-        ({"building": "yes", "height": "0.5"}, 2.5),  # clamped up
-        ({"building": "yes", "height": "tall"}, 6.0),  # junk is ignored
+        ({"building": "yes", "height": "12.5"}, 12.5, "tag"),
+        ({"building": "yes", "building:height": "9"}, 9.0, "tag"),
+        ({"building": "yes", "height": "20 m", "building:levels": "2"}, 20.0, "tag"),  # height wins
+        ({"building": "yes", "building:levels": "4"}, 12.0, "levels"),
+        ({"building": "yes", "building:levels": "4", "roof:levels": "1"}, 15.0, "levels"),
+        ({"building": "apartments"}, 15.0, "kind"),
+        ({"building": "garage"}, 3.0, "kind"),
+        ({"building": "yes"}, 6.0, "default"),
+        ({"building": "yes", "height": "0.5"}, 2.5, "tag"),  # clamped up
+        ({"building": "yes", "height": "tall"}, 6.0, "default"),  # junk is ignored
+        ({"building": "school", "height": "tall"}, 9.0, "kind"),  # junk, then the kind
     ],
 )
-def test_height_rules(tags, height):
-    assert estimate_height(tags) == pytest.approx(height)
+def test_height_rules(tags, height, source):
+    assert estimate_height(tags) == (pytest.approx(height), source)
+
+
+@pytest.mark.parametrize(
+    "tags, source",
+    [
+        ({"building": "yes", "height": "6"}, "tag"),
+        ({"building": "yes", "building:levels": "2"}, "levels"),
+        ({"building": "house"}, "kind"),
+        ({"building": "yes"}, "default"),
+    ],
+)
+def test_six_meters_from_any_source_keeps_its_source(tags, source):
+    # A real 6 m building and the 6 m placeholder look the same by height.
+    # Only height_source tells them apart, so the game can keep the real one.
+    assert estimate_height(tags) == (6.0, source)
+
+
+def test_buildings_carry_their_height_source():
+    osm = make_osm(ways=[
+        (10, [1, 2, 3, 4, 1], {"building": "yes", "building:levels": "2"}),
+        (11, [1, 2, 3, 4, 1], {"building": "yes"}),
+    ])
+    first, second = extract_buildings(osm, PROJ)
+    assert (first["height"], first["height_source"]) == (6.0, "levels")
+    assert (second["height"], second["height_source"]) == (6.0, "default")
 
 
 def test_footprint_is_ccw_without_closing_point():

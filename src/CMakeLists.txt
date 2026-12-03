@@ -5,6 +5,7 @@ add_library(haganav_core STATIC
     core/art/surface_textures.cpp
     core/camera_rig.cpp
     core/color_grade.cpp
+    core/drawn_height.cpp
     core/fixed_timestep.cpp
     core/frame_stats.cpp
     core/headless.cpp

@@ -1,4 +1,4 @@
-"""Assemble and write a map file in format v1 (see docs/map-format.md)."""
+"""Assemble and write a map file in format v2 (see docs/map-format.md)."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from .projection import LocalProjection
 from .roads import extract_roads
 
 FORMAT = "haganav-map"
-VERSION = 1
+VERSION = 2
 ATTRIBUTION = "Map data © OpenStreetMap contributors, ODbL"
 
 

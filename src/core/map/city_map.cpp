@@ -35,6 +35,15 @@ constexpr std::array<std::pair<std::string_view, LandUseKind>, 8> kLandUseNames 
     {"water", LandUseKind::Water},
 }};
 
+// The height_source names in a version 2 file. Unknown has no name: it only
+// stands for a version 1 file, which has no such field.
+constexpr std::array<std::pair<std::string_view, HeightSource>, 4> kHeightSourceNames = {{
+    {"tag", HeightSource::Tag},
+    {"levels", HeightSource::Levels},
+    {"kind", HeightSource::Kind},
+    {"default", HeightSource::Default},
+}};
+
 // A problem in the map data. We throw it deep inside the parser and catch it
 // in parseCityMap(). It never leaves this file, so callers only ever see a
 // MapLoadResult. Throwing keeps the many small checks short: no need to pass
@@ -218,13 +227,28 @@ Road readRoad(const Json& obj, const std::string& where, std::size_t index) {
     return road;
 }
 
-MapBuilding readBuilding(const Json& obj, const std::string& where, std::size_t /*index*/) {
+HeightSource readHeightSource(const Json& obj, const std::string& where) {
+    const std::string name = readString(obj, "height_source", where);
+    for (const auto& [fileName, source] : kHeightSourceNames) {
+        if (fileName == name) {
+            return source;
+        }
+    }
+    fail(where, "unknown height_source \"" + name + "\"");
+}
+
+MapBuilding readBuilding(const Json& obj, const std::string& where, std::int64_t version) {
     MapBuilding building;
     building.osmId = readInt(obj, "osm_id", where);
     building.kind = readString(obj, "kind", where);
     building.height = readFloat(obj, "height", where);
     if (!(building.height > 0.0F)) {
         fail(where, "height must be > 0");
+    }
+    // Version 1 has no height_source. The building keeps Unknown, and the
+    // game reads its height the old way (see hasGuessedHeight()).
+    if (version >= 2) {
+        building.heightSource = readHeightSource(obj, where);
     }
     building.footprint = readPoints(obj, "footprint", where, 3);
     return building;
@@ -303,8 +327,9 @@ CityMap readCityMap(const Json& root) {
              R"("format" is ")" + format + R"(", expected ")" + std::string(kFormatName) + '"');
     }
     const std::int64_t version = readInt(root, "version", "map");
-    if (version != kMapFormatVersion) {
+    if (version < kOldestMapFormatVersion || version > kMapFormatVersion) {
         fail("map", "unsupported version " + std::to_string(version) + " (this game reads " +
+                        std::to_string(kOldestMapFormatVersion) + " to " +
                         std::to_string(kMapFormatVersion) + ")");
     }
 
@@ -312,7 +337,14 @@ CityMap readCityMap(const Json& root) {
     map.attribution = readString(root, "attribution", "map");
     map.city = readCity(root);
     map.roads = readArray<Road>(root, "roads", readRoad);
-    map.buildings = readArray<MapBuilding>(root, "buildings", readBuilding);
+    // readArray calls its reader with (item, where, index). A building also
+    // needs the version, so this lambda "captures" it: [version] copies the
+    // number into the lambda, and the lambda passes it on.
+    map.buildings = readArray<MapBuilding>(
+        root, "buildings",
+        [version](const Json& obj, const std::string& where, std::size_t /*index*/) {
+            return readBuilding(obj, where, version);
+        });
     map.landuse = readArray<LandUse>(root, "landuse", readLandUse);
     map.graph = readGraph(root, map.roads.size());
     return map;

@@ -41,7 +41,7 @@ with a few strong colors that matter for play.
   - A taller building is always drawn taller, so towers still stand out. For example, 15 m is drawn as 14.8 m,
     30 m as 23.4 m, 48 m as 27.6 m and 66 m as 29.1 m.
   - Shadows and everything else that needs a building's height use the drawn height, never the real one.
-    The rule is `drawnHeight()` in `src/core/map/building_shape.hpp`.
+    The rule is `drawnHeight()` in `src/core/drawn_height.hpp`.
 - Zoom stays close. Zooming far out is for looking around, not for play.
 - The closest zoom keeps the camera at least **15 m** above the highest drawn roof. That puts it 45 m up,
   where it sees about 48 m of ground from top to bottom.
@@ -76,7 +76,7 @@ All world colors in RGB hex. Speckle colors are mixed in as small random dots ov
 | Road paint (worn) | `#d6d2c8` at 55–90% opacity | — |
 | Walls (stone and plaster) | `#b9b09c` `#ada18a` `#c0baae` `#a89b84` `#b3ab98` `#9f988a` | — |
 | Windows | `#273038` (dark), `#5c6b78`, `#7d8287` (reflections) | frames `#cfc9bd` |
-| Roof tiles (weathered) | `#8e4a36` `#84432f` `#97563e` `#7a4232` | ridge `#5e3022`, stains `rgba(30,25,20,0.22)` and `rgba(110,110,90,0.2)` |
+| Roof tiles (weathered) | `#8e4a36` `#84432f` `#97563e` `#7a4232` | ridge cap: the house's own tile color at 50% (for example `#47251b` on `#8e4a36`), stains `rgba(30,25,20,0.22)` and `rgba(110,110,90,0.2)` |
 | Flat roof concrete | `#9d988e` | `#938e84` `#a8a398` `#8a857b`, parapet `#b8b2a6` |
 | Solar water heater | panel `#253348`, frame `#9ea3a8` | tank `#c9c7c0` |
 | AC unit (on flat roofs) | body `#b9bcbf` | fan `#7d8185` |
