@@ -26,6 +26,12 @@ enum class RoofShape : std::uint8_t {
 inline constexpr float kParapetHeight = 0.6F; // meters above the roof slab
 inline constexpr float kParapetWidth = 0.35F; // meters, the thickness of the wall
 
+// The height of a flat roof's slab, for outer walls that rise to `wallTop`.
+// The slab sits one parapet height below the wall tops. A very low building
+// keeps its slab at least halfway up the walls. The building mesh and the
+// rooftop props both use this, so the props always stand on the slab.
+[[nodiscard]] float slabHeight(float wallTop);
+
 // A box around a footprint. It is the smallest box whose sides run along
 // one of the footprint's edges. For a convex footprint, that is also the
 // smallest box at any angle.

@@ -16,6 +16,7 @@ add_executable(haganav_tests
     test_options.cpp
     test_physics_world.cpp
     test_plants.cpp
+    test_rooftop_props.cpp
     test_street_details.cpp
     test_street_index.cpp
     test_street_labels.cpp

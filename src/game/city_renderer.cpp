@@ -5,6 +5,7 @@
 #include "core/camera_rig.hpp"
 #include "core/map/city_mesh.hpp"
 #include "core/map/plants.hpp"
+#include "core/map/rooftop_props.hpp"
 #include "core/map/street_details.hpp"
 #include "core/map/sun_shadow.hpp"
 
@@ -172,6 +173,11 @@ CityRenderer::CityRenderer(const core::CityMap& map) {
     for (const core::MaterialMesh& part : core::buildBuildingMeshes(map.buildings)) {
         addModel(solidModels_, part);
     }
+    // Solar water heaters and AC units on the roofs: one more draw call.
+    const core::MaterialMesh roofProps = core::buildRoofPropMesh(map.buildings);
+    TraceLog(LOG_INFO, "CITY: %d roof prop triangles",
+             static_cast<int>(roofProps.mesh.triangleCount()));
+    addModel(solidModels_, roofProps);
     // The shadow shapes only need coverage, so they have no texture.
     addModel(shadowModels_, {core::Material::Plain, core::buildShadowMesh(map.buildings)});
     addPlants(map);

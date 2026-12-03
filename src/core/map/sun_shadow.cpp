@@ -107,4 +107,15 @@ MeshData buildShadowMesh(std::span<const MapBuilding> buildings) {
     return mesh;
 }
 
+float sunShade(Vec2 facing) {
+    // Shadows fall away from the sun, so the sun lies the other way.
+    constexpr Vec2 kTowardSun{-kShadowPerMeter.x, -kShadowPerMeter.y};
+    const float length = std::hypot(facing.x, facing.y) * std::hypot(kTowardSun.x, kTowardSun.y);
+    if (length <= 0.0F) {
+        return 1.0F;
+    }
+    const float cosine = ((facing.x * kTowardSun.x) + (facing.y * kTowardSun.y)) / length;
+    return 1.0F - (kMaxSunDarkening * (1.0F - cosine) / 2.0F);
+}
+
 } // namespace haganav::core

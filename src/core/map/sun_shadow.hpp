@@ -75,4 +75,14 @@ struct GroundTriangle {
 // kShadowCoverage.
 [[nodiscard]] MeshData buildShadowMesh(std::span<const MapBuilding> buildings);
 
+// A wall or roof face turned fully away from the sun is this much darker.
+inline constexpr float kMaxSunDarkening = 0.28F;
+
+// The brightness of a face whose outward direction on the ground is
+// `facing`. It is 1 when the face looks at the sun, and it falls smoothly to
+// 1 - kMaxSunDarkening when the face looks away. With no direction (a zero
+// vector), it is 1. Walls, tiled roofs and rooftop props all use it, so
+// they all agree on where the sun is.
+[[nodiscard]] float sunShade(Vec2 facing);
+
 } // namespace haganav::core
