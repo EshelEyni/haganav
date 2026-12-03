@@ -1,0 +1,12 @@
+# Cities the map pipeline knows. Adding a city needs only a new entry here.
+#
+# bbox = [south, west, north, east] in WGS84 degrees. Overpass downloads this box.
+# center = [lat, lon]: the local origin (0, 0) of the game map.
+# osm_relation: the city's boundary relation, for reference.
+
+[rosh-haayin]
+name = "Rosh HaAyin"
+name_he = "ראש העין"
+osm_relation = 1401781
+bbox = [32.0690, 34.9340, 32.1160, 34.9935]
+center = [32.0925, 34.9637]
