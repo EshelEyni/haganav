@@ -2,6 +2,7 @@
 #include "core/map/building_shape.hpp"
 #include "core/map/city_map.hpp"
 #include "core/map/plants.hpp"
+#include "core/map/street_details.hpp"
 #include "core/map/street_index.hpp"
 #include "core/map/sun_shadow.hpp"
 
@@ -156,6 +157,74 @@ TEST_CASE("bigger roads keep plants farther away") {
     Road path = road("path", 2.0F, {});
     path.drivable = false;
     CHECK(roadClearance(path) < 2.0F);
+}
+
+TEST_CASE("no plant stands on the sidewalk of any road kind") {
+    // Every highway kind the map pipeline writes, with its default width
+    // (tools/mapgen/roads.py) and whether cars may use it.
+    struct Kind {
+        const char* name;
+        float width;
+        bool drivable;
+    };
+    constexpr std::array kKinds{
+        Kind{"motorway", 14.0F, true},      Kind{"trunk", 12.0F, true},
+        Kind{"primary", 11.0F, true},       Kind{"secondary", 9.0F, true},
+        Kind{"tertiary", 8.0F, true},       Kind{"motorway_link", 6.0F, true},
+        Kind{"trunk_link", 6.0F, true},     Kind{"primary_link", 6.0F, true},
+        Kind{"secondary_link", 6.0F, true}, Kind{"tertiary_link", 6.0F, true},
+        Kind{"unclassified", 6.0F, true},   Kind{"residential", 6.5F, true},
+        Kind{"living_street", 5.0F, true},  Kind{"service", 4.0F, true},
+        Kind{"road", 6.0F, true},           Kind{"track", 3.0F, false},
+        Kind{"pedestrian", 5.0F, false},    Kind{"footway", 2.0F, false},
+        Kind{"path", 1.5F, false},          Kind{"cycleway", 2.0F, false},
+    };
+    // One road of each kind, 40 m apart, all inside one park. A park grows
+    // plants everywhere, so they crowd up to every road.
+    CityMap map;
+    float y = 0.0F;
+    for (const Kind& kind : kKinds) {
+        Road r = road(kind.name, kind.width, {{-150.0F, y}, {150.0F, y}});
+        r.drivable = kind.drivable;
+        map.roads.push_back(r);
+        y += 40.0F;
+    }
+    map.landuse.push_back({1, LandUseKind::Park, box(-170.0F, -20.0F, 170.0F, y)});
+    const std::vector<Plant> plants = placePlants(map, 1U);
+    for (const Road& r : map.roads) {
+        CAPTURE(r.kind);
+        // The outer edge of the sidewalk that street_details draws.
+        const float sidewalkEdge = (r.width / 2.0F) + streetStyle(r).sidewalk;
+        float nearest = std::numeric_limits<float>::max();
+        for (const Plant& p : plants) {
+            const float distance = distanceToRoad(r, p.position);
+            CHECK(distance >= sidewalkEdge + kSidewalkGap - kSlack);
+            nearest = std::min(nearest, distance);
+        }
+        // Some plant stands close to the sidewalk's edge, so the check above
+        // really tests something.
+        CHECK(nearest < sidewalkEdge + kSidewalkGap + 2.0F);
+    }
+}
+
+TEST_CASE("an empty outline does not stop plants from growing") {
+    // The loader skips outlines with under 3 points. But if one ever got
+    // through, its empty box must not make the planted area endless.
+    const std::vector<Plant> before = placePlants(town(), 1U);
+    CityMap map = town();
+    MapBuilding empty;
+    empty.osmId = 999;
+    empty.kind = "house";
+    empty.height = 6.0F;
+    map.buildings.push_back(empty);
+    map.landuse.push_back({99, LandUseKind::Park, {}});
+    const std::vector<Plant> after = placePlants(map, 1U);
+    REQUIRE(before.size() > 500);
+    REQUIRE(after.size() == before.size());
+    for (std::size_t i = 0; i < before.size(); ++i) {
+        CHECK(after[i].position.x == before[i].position.x);
+        CHECK(after[i].position.y == before[i].position.y);
+    }
 }
 
 TEST_CASE("nothing grows in water, on farmland, or far from buildings and parks") {

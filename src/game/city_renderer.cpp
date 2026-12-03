@@ -38,6 +38,13 @@ void drawModels(const std::vector<GpuModel>& models) {
 
 // The ground the camera sees. The camera looks straight down
 // (core::kCameraPitchDegrees is 90), so it sits right above its target.
+//
+// Plant tiles are culled with this box. That is only safe for a camera that
+// looks straight down: then a tall thing leans outward on screen, so its
+// foot is in view whenever any part of it is. A tilted camera would make
+// trees pop in at the screen edge. This check stops the build if the pitch
+// ever changes, so the culling gets fixed at the same time.
+static_assert(core::kCameraPitchDegrees == 90.0F, "plant culling assumes a straight-down camera");
 core::GroundBox groundInView(const Camera3D& camera) {
     const float aspect =
         static_cast<float>(GetScreenWidth()) / static_cast<float>(std::max(GetScreenHeight(), 1));
@@ -170,10 +177,15 @@ CityRenderer::CityRenderer(const core::CityMap& map) {
     addPlants(map);
     // One draw call per model. Weak GPUs (such as Intel UHD 630) need this to stay small.
     // Plant tiles add up to 3 more each, but only for the few tiles in view.
-    // The texture count includes the canopy atlas and its silhouette.
+    // The texture count adds the canopy atlas and its silhouette, but only
+    // the ones that uploaded. A failed upload leaves texture id 0.
+    const auto uploaded = [](const std::optional<GpuTexture>& texture) {
+        return texture.has_value() && texture->texture().id != 0 ? 1 : 0;
+    };
     TraceLog(LOG_INFO, "CITY: %d models (draw calls), %d textures",
              static_cast<int>(flatModels_.size() + solidModels_.size() + shadowModels_.size()),
-             static_cast<int>(textures_.size()) + 2);
+             static_cast<int>(textures_.size()) + uploaded(canopyTexture_) +
+                 uploaded(canopyShadowTexture_));
 }
 
 void CityRenderer::addPlants(const core::CityMap& map) {

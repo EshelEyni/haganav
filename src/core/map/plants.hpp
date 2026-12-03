@@ -49,8 +49,9 @@ inline constexpr float kRoadEdgeGap = 0.3F;    // from a canopy's edge to the ro
 inline constexpr float kStreetEdgeBand = 2.5F; // palms like spots this close to a sidewalk
 
 // How far from a road's center line its road and sidewalk reach, in meters.
-// Plants keep their trunks out of this band. Bigger roads get wider
-// sidewalks. The widths come from the mockup (docs/mockup/mock.html).
+// Plants keep their trunks out of this band. The sidewalk widths come from
+// streetStyle() (street_details.hpp), the same widths the renderer draws.
+// A road with no sidewalk still keeps a small margin.
 [[nodiscard]] float roadClearance(const Road& road);
 
 // Grows plants over a city. Gardens near buildings get trees, bushes and

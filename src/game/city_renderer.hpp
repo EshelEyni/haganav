@@ -112,9 +112,9 @@ private:
     std::map<core::SurfaceTexture, GpuTexture> textures_;
     std::optional<GpuTexture> canopyTexture_;       // the canopy atlas
     std::optional<GpuTexture> canopyShadowTexture_; // its white silhouette, for the mask
-    std::vector<GpuModel> flatModels_;              // ground, land use, sidewalks, roads: bottom to top
-    std::vector<GpuModel> solidModels_;             // buildings
-    std::vector<GpuModel> shadowModels_;            // shadow shapes, drawn only into the mask
+    std::vector<GpuModel> flatModels_;   // ground, land use, sidewalks, roads: bottom to top
+    std::vector<GpuModel> solidModels_;  // buildings
+    std::vector<GpuModel> shadowModels_; // shadow shapes, drawn only into the mask
     std::vector<PlantTileModels> plantTiles_;
     ShadowMask shadowMask_;
 };

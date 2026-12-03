@@ -2,6 +2,7 @@
 
 #include "core/art/canopy_textures.hpp"
 #include "core/art/mulberry32.hpp"
+#include "core/map/street_details.hpp"
 #include "core/map/street_index.hpp"
 #include "core/map/sun_shadow.hpp"
 
@@ -17,7 +18,6 @@
 #include <optional>
 #include <ranges>
 #include <span>
-#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -52,6 +52,9 @@ constexpr float kMaxDensity =
 
 // The trunk color: the palm trunk top from docs/art-direction.md.
 constexpr Rgba kTrunk{0x5a, 0x4a, 0x32, 255};
+// The margin past the road's edge when it has no sidewalk, in meters.
+constexpr float kNoSidewalkMargin = 0.6F; // roads for cars
+constexpr float kPathMargin = 0.3F;       // paths, tracks and footways
 // A trunk side turned fully away from the sun is this much darker, like walls.
 constexpr float kMaxSunDarkening = 0.28F;
 
@@ -64,6 +67,11 @@ struct Box {
         max = {std::max(max.x, p.x), std::max(max.y, p.y)};
     }
     void add(const Box& other) {
+        // An empty box has min = +inf and max = -inf. Adding those two corners
+        // would make this box endless. So an empty box adds nothing.
+        if (other.isEmpty()) {
+            return;
+        }
         add(other.min);
         add(other.max);
     }
@@ -584,17 +592,13 @@ GroundBox reachOf(const Plant& plant) {
 } // namespace
 
 float roadClearance(const Road& road) {
-    const std::string_view kind = road.kind;
-    float sidewalk = 0.3F; // paths, tracks and footways: only a small margin
-    if (kind.starts_with("motorway") || kind.starts_with("trunk") || kind.starts_with("primary") ||
-        kind.starts_with("secondary") || kind.starts_with("tertiary")) {
-        sidewalk = 3.2F;
-    } else if (kind == "residential" || kind == "unclassified") {
-        sidewalk = 2.4F;
-    } else if (road.drivable) {
-        sidewalk = 0.6F; // service roads and shared streets have no sidewalk
-    }
-    return (road.width / 2.0F) + sidewalk;
+    // streetStyle() decides how wide the drawn sidewalks are. Using it here
+    // keeps one table of widths, so a plant can never stand on a sidewalk.
+    const float sidewalk = streetStyle(road).sidewalk;
+    // Roads with no sidewalk still keep a small margin: a little more for
+    // cars (service roads, shared streets, highways) than for paths.
+    const float margin = road.drivable ? kNoSidewalkMargin : kPathMargin;
+    return (road.width / 2.0F) + std::max(sidewalk, margin);
 }
 
 std::vector<Plant> placePlants(const CityMap& map, std::uint32_t seed) {
