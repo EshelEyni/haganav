@@ -8,14 +8,6 @@ namespace haganav::game {
 
 namespace {
 
-// raylib's render textures keep one color per pixel. So the mask gets no
-// MSAA, the extra color samples that make the screen's edges smooth.
-// Instead, the mask is drawn at twice the screen's width and height.
-// blend() shrinks it back with bilinear filtering. A screen pixel's center
-// then falls right between 2 x 2 mask pixels, so the GPU averages those
-// four. The shadow edges come out about as smooth as with 4x MSAA.
-constexpr int kSupersample = 2;
-
 Color toRaylib(core::Rgba c) {
     return Color{c.r, c.g, c.b, c.a};
 }
@@ -26,9 +18,17 @@ void ShadowMask::render(const Camera3D& camera, const std::function<void()>& dra
     ready_ = false;
     const int width = GetRenderWidth();
     const int height = GetRenderHeight();
+    // raylib's render textures keep one color per pixel. So the mask gets no
+    // MSAA, the extra color samples that make the screen's edges smooth.
+    // Instead, the mask is drawn at twice the screen's width and height.
+    // blend() shrinks it back with bilinear filtering. A screen pixel's center
+    // then falls right between 2 x 2 mask pixels, so the GPU averages those
+    // four. The shadow edges come out about as smooth as with 4x MSAA. A very
+    // large window gets a 1x mask, to save GPU memory (see shadowMaskScale).
+    const int scale = core::shadowMaskScale(width, height);
     // A safety check. If the size is not positive, or the GPU cannot make
     // the texture, this frame is drawn without shadows.
-    if (width <= 0 || height <= 0 || !target_.resize(width * kSupersample, height * kSupersample)) {
+    if (width <= 0 || height <= 0 || !target_.resize(width * scale, height * scale)) {
         return;
     }
     const RenderTexture2D& mask = target_.get();
@@ -44,9 +44,15 @@ void ShadowMask::render(const Camera3D& camera, const std::function<void()>& dra
     // would drop too, and the shadow color would be darkened twice there.
     ClearBackground(Color{255, 255, 255, 0});
     BeginMode3D(camera);
+    // Add, do not mix. Canopy shadows have soft, partly see-through edges.
+    // A normal alpha blend would mix such an edge over a full shadow and
+    // lower its coverage, which leaves a light seam. Adding only ever raises
+    // coverage, and the GPU stops it at 1, so overlaps still never get darker.
+    BeginBlendMode(BLEND_ADD_COLORS);
     // The GPU still skips back faces here. That is fine: core makes every
     // shadow triangle face up, toward this camera, and the tests check it.
     drawShapes();
+    EndBlendMode();
     EndMode3D();
     EndTextureMode();
     ready_ = true;

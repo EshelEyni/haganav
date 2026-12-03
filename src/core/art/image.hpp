@@ -9,6 +9,7 @@
 #include "core/math.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <span>
 #include <vector>
 
@@ -21,7 +22,8 @@ static_assert(sizeof(Rgba) == 4);
 // A width x height picture. Row 0 is the top row, and pixel (x, y) is at
 // index y * width + x. raylib's Image uses the same layout.
 //
-// The image is always opaque. blend() mixes colors and keeps alpha at 255.
+// An image is as opaque as its fill color. blend() mixes colors and keeps
+// alpha as it is. Only setAlpha() changes it.
 class ImageRgba {
 public:
     // A picture filled with one color. A size below 1 becomes 1, so the
@@ -43,6 +45,11 @@ public:
     // Every painter below goes through here. A shape that runs off the right
     // edge comes back in on the left. That is why the textures tile with no seam.
     void blend(int x, int y, Rgba color, float coverage = 1.0F);
+
+    // Sets how solid pixel (x, y) is, from 0 (see-through) to 255 (solid).
+    // Its color stays. Coordinates wrap like at(). Canopy pictures use this
+    // to cut out their outline (see canopy_textures.hpp).
+    void setAlpha(int x, int y, std::uint8_t alpha);
 
 private:
     [[nodiscard]] std::size_t indexOf(int x, int y) const;

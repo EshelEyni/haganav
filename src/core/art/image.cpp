@@ -65,6 +65,10 @@ void ImageRgba::blend(int x, int y, Rgba color, float coverage) {
     pixel.b = mixChannel(pixel.b, color.b, amount);
 }
 
+void ImageRgba::setAlpha(int x, int y, std::uint8_t alpha) {
+    pixels_[indexOf(x, y)].a = alpha;
+}
+
 std::size_t ImageRgba::indexOf(int x, int y) const {
     // In C++, -1 % 128 is -1, not 127. Adding the size once more and taking
     // % again turns any int into 0 .. size - 1.

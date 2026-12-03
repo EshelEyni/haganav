@@ -1,5 +1,6 @@
 # haganav_core: pure game logic. No raylib here, so tests run without a window.
 add_library(haganav_core STATIC
+    core/art/canopy_textures.cpp
     core/art/image.cpp
     core/art/surface_textures.cpp
     core/camera_rig.cpp
@@ -10,6 +11,7 @@ add_library(haganav_core STATIC
     core/map/building_shape.cpp
     core/map/city_mesh.cpp
     core/map/city_map.cpp
+    core/map/plants.cpp
     core/map/street_details.cpp
     core/map/street_index.cpp
     core/map/street_labels.cpp

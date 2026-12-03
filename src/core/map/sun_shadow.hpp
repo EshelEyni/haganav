@@ -11,6 +11,7 @@
 #include "core/map/city_mesh.hpp"
 #include "core/math.hpp"
 
+#include <cstdint>
 #include <span>
 #include <vector>
 
@@ -27,6 +28,19 @@ inline constexpr Rgba kShadowColor{22, 20, 24, 133};
 // The mask only needs coverage: a pixel is in shadow or it is not. So every
 // shadow triangle has this one color.
 inline constexpr Rgba kShadowCoverage{255, 255, 255, 255};
+
+// The shadow mask is drawn at 2x the window's width and height, for smooth
+// edges (see game/shadow_mask.cpp). That is 4 times the pixels, and each one
+// needs color and depth: about 33 MB at 1280 x 800, but about 265 MB on a
+// 4K screen. A window bigger than this many pixels has small pixels anyway,
+// so its mask is drawn at 1x. 1920 x 1200 (and so 1080p) still gets 2x.
+inline constexpr std::int64_t kMaxSupersampledWindowPixels = std::int64_t{1920} * 1200;
+
+// How many mask pixels the shadow mask has per window pixel, along each side.
+[[nodiscard]] constexpr int shadowMaskScale(int width, int height) {
+    const std::int64_t pixels = std::int64_t{width} * std::int64_t{height};
+    return pixels <= kMaxSupersampledWindowPixels ? 2 : 1;
+}
 
 // Where the shadow of a point `height` meters above `ground` lands.
 [[nodiscard]] constexpr Vec2 shadowPoint(Vec2 ground, float height) {

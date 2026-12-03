@@ -9,6 +9,7 @@
 #include <raylib.h>
 
 #include <map>
+#include <optional>
 #include <vector>
 
 namespace haganav::game {
@@ -62,7 +63,7 @@ private:
 };
 
 // Draws a loaded city: the ground, land use, sidewalks, curbs, roads, sun
-// shadows, and buildings.
+// shadows, buildings, and plants (trees, palms, bushes and bougainvillea).
 //
 // The constructor builds every mesh once and uploads it to the GPU, one
 // model per material. Drawing a frame then only sends a few dozen draw
@@ -91,13 +92,30 @@ private:
     const GpuTexture* textureFor(core::Material material);
     // Uploads one mesh, with its material's texture, to the end of `models`.
     void addModel(std::vector<GpuModel>& models, const core::MaterialMesh& part);
+    // Uploads one mesh, drawn with `texture` (null: none), to the end of `models`.
+    static void addModel(std::vector<GpuModel>& models, const core::MeshData& mesh,
+                         const GpuTexture* texture);
+    // Places the plants and uploads their meshes and textures.
+    void addPlants(const core::CityMap& map);
+
+    // The models of one plant tile (see core::PlantTile). Each list holds one
+    // model, or none when the tile has nothing of that sort.
+    struct PlantTileModels {
+        core::GroundBox bounds;
+        std::vector<GpuModel> trunks;
+        std::vector<GpuModel> canopies;
+        std::vector<GpuModel> shadows;
+    };
 
     // C++ destroys members in reverse order. The textures are declared first,
     // so they are freed last, after every model that borrows them.
     std::map<core::SurfaceTexture, GpuTexture> textures_;
+    std::optional<GpuTexture> canopyTexture_;       // the canopy atlas
+    std::optional<GpuTexture> canopyShadowTexture_; // its white silhouette, for the mask
     std::vector<GpuModel> flatModels_;   // ground, land use, sidewalks, roads: bottom to top
     std::vector<GpuModel> solidModels_;  // buildings
     std::vector<GpuModel> shadowModels_; // shadow shapes, drawn only into the mask
+    std::vector<PlantTileModels> plantTiles_;
     ShadowMask shadowMask_;
 };
 

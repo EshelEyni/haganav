@@ -4,6 +4,7 @@ add_executable(haganav_tests
     test_bidi.cpp
     test_building_shape.cpp
     test_camera_rig.cpp
+    test_canopy_textures.cpp
     test_city_map.cpp
     test_city_mesh.cpp
     test_color_grade.cpp
@@ -12,6 +13,7 @@ add_executable(haganav_tests
     test_minimap.cpp
     test_options.cpp
     test_physics_world.cpp
+    test_plants.cpp
     test_street_details.cpp
     test_street_index.cpp
     test_street_labels.cpp

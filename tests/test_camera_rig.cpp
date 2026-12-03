@@ -173,3 +173,13 @@ TEST_CASE("zoom moves closer, farther, and stays in range") {
     CHECK(applyZoom(100.0F, 1000.0F) == doctest::Approx(kCameraMinDistance));
     CHECK(applyZoom(100.0F, -1000.0F) == doctest::Approx(kCameraMaxDistance));
 }
+
+TEST_CASE("the ground in view is a box of the view size around the camera") {
+    const GroundBox view =
+        groundInView({100.0F, 50.0F}, kCameraDefaultDistance, kCameraFovyDegrees, 1280.0F / 800.0F);
+    const Vec2 size = groundViewSize(kCameraDefaultDistance, kCameraFovyDegrees, 1280.0F / 800.0F);
+    CHECK(view.min.x == doctest::Approx(100.0F - (size.x / 2.0F)));
+    CHECK(view.max.x == doctest::Approx(100.0F + (size.x / 2.0F)));
+    CHECK(view.min.y == doctest::Approx(50.0F - (size.y / 2.0F)));
+    CHECK(view.max.y == doctest::Approx(50.0F + (size.y / 2.0F)));
+}
