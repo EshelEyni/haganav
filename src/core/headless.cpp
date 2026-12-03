@@ -1,0 +1,93 @@
+#include "core/headless.hpp"
+
+#include "core/fixed_timestep.hpp"
+
+#include <format>
+#include <string_view>
+
+namespace haganav::core {
+
+namespace {
+
+// Escapes text for a JSON string. Our messages are plain ASCII, but quotes
+// and backslashes must still be escaped.
+std::string jsonEscape(std::string_view text) {
+    std::string out;
+    out.reserve(text.size());
+    for (const char c : text) {
+        if (c == '"' || c == '\\') {
+            out.push_back('\\');
+        }
+        out.push_back(c);
+    }
+    return out;
+}
+
+} // namespace
+
+InputState scriptedInput(std::uint64_t frame) {
+    constexpr std::uint64_t kLegFrames =
+        std::uint64_t{2} * kSimHz; // two seconds per side of the square
+    InputState input;
+    switch ((frame / kLegFrames) % 4) {
+    case 0:
+        input.panX = 1.0F;
+        break;
+    case 1:
+        input.panY = 1.0F;
+        break;
+    case 2:
+        input.panX = -1.0F;
+        break;
+    default:
+        input.panY = -1.0F;
+        break;
+    }
+    // Zoom in, then out, once every few seconds.
+    constexpr std::uint64_t kZoomPeriod = std::uint64_t{5} * kSimHz;
+    if (frame % kZoomPeriod == 0) {
+        input.zoom = ((frame / kZoomPeriod) % 2 == 0) ? 2.0F : -2.0F;
+    }
+    return input;
+}
+
+HeadlessReport runHeadless(World& world, std::uint64_t frames) {
+    HeadlessReport report;
+    report.framesRequested = frames;
+    for (std::uint64_t frame = 0; frame < frames; ++frame) {
+        world.update(scriptedInput(frame));
+        ++report.framesRun;
+        auto broken = world.checkInvariants();
+        if (!broken.empty()) {
+            report.ok = false;
+            for (auto& message : broken) {
+                report.violations.push_back(std::format("frame {}: {}", frame, message));
+            }
+            break;
+        }
+    }
+    if (report.ok && world.tick() != frames) {
+        report.ok = false;
+        report.violations.emplace_back("tick count does not match frames run");
+    }
+    report.finalCameraFocus = world.cameraFocus();
+    report.finalCratePosition = world.cratePosition();
+    return report;
+}
+
+std::string toJson(const HeadlessReport& report) {
+    std::string violations;
+    for (const auto& v : report.violations) {
+        if (!violations.empty()) {
+            violations += ",";
+        }
+        violations += "\"" + jsonEscape(v) + "\"";
+    }
+    return std::format(R"({{"ok":{},"frames_requested":{},"frames_run":{},)"
+                       R"("camera":[{:.3f},{:.3f}],"crate":[{:.3f},{:.3f}],"violations":[{}]}})",
+                       report.ok, report.framesRequested, report.framesRun,
+                       report.finalCameraFocus.x, report.finalCameraFocus.y,
+                       report.finalCratePosition.x, report.finalCratePosition.y, violations);
+}
+
+} // namespace haganav::core
