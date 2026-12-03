@@ -5,9 +5,11 @@ add_library(haganav_core STATIC
     core/headless.cpp
     core/map/city_mesh.cpp
     core/map/city_map.cpp
+    core/map/street_labels.cpp
     core/map/triangulate.cpp
     core/options.cpp
     core/physics_world.cpp
+    core/text/bidi.cpp
     core/world.cpp
 )
 target_include_directories(haganav_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -21,10 +23,14 @@ if(HAGANAV_BUILD_GAME)
     add_executable(haganav
         main.cpp
         game/city_renderer.cpp
+        game/street_names.cpp
         game/window_app.cpp
     )
     target_link_libraries(haganav PRIVATE haganav_core raylib)
     # Where to find data/rosh-haayin.json when no --map is given.
-    target_compile_definitions(haganav PRIVATE HAGANAV_DATA_DIR="${PROJECT_SOURCE_DIR}/data")
+    # Where to find data/ and assets/ when the game runs from another folder.
+    target_compile_definitions(haganav PRIVATE
+        HAGANAV_DATA_DIR="${PROJECT_SOURCE_DIR}/data"
+        HAGANAV_ASSETS_DIR="${PROJECT_SOURCE_DIR}/assets")
     haganav_set_warnings(haganav)
 endif()
