@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <fstream>
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
@@ -64,6 +65,9 @@ std::vector<PaletteSpec> paletteSpecs() {
           over(tile, 30, 25, 20, 0.22), over(tile, 110, 110, 90, 0.2)}},
         {SurfaceTexture::FlatRoof,
          {hex(0x9d988e), hex(0x938e84), hex(0xa8a398), hex(0x8a857b), hex(0xb8b2a6)}},
+        // The doc gives footpaths one color. So nearly every pixel must stay
+        // close to it: a light path, with grit in nearby shades.
+        {SurfaceTexture::Footpath, {hex(0xd8c9a8)}},
     };
 }
 
@@ -134,6 +138,23 @@ bool tilesWithoutSeam(const ImageRgba& image) {
     return seamX <= 1.25 * biggestColumnJump && seamY <= 1.25 * biggestRowJump;
 }
 
+// The texture for `surface`, painted from seed 1. A 512-pixel ground texture
+// takes a moment to paint in a debug build, and most test cases look at the
+// same seed-1 textures. So each one is painted once and kept.
+//
+// A static local variable is made the first time the function runs, and it
+// lives until the program ends. The lambda right after `=` fills it.
+const ImageRgba& seedOneTexture(SurfaceTexture surface) {
+    static const std::map<SurfaceTexture, ImageRgba> painted = [] {
+        std::map<SurfaceTexture, ImageRgba> all;
+        for (const SurfaceTexture each : kAllSurfaceTextures) {
+            all.emplace(each, makeSurfaceTexture(each, 1U));
+        }
+        return all;
+    }();
+    return painted.at(surface);
+}
+
 } // namespace
 
 TEST_CASE("every surface texture is an opaque square of the right size") {
@@ -142,9 +163,9 @@ TEST_CASE("every surface texture is an opaque square of the right size") {
         const std::string name(surfaceTextureName(surface));
         INFO("surface: " << name);
         names.insert(name);
-        const ImageRgba image = makeSurfaceTexture(surface, 1U);
-        CHECK(image.width() == kSurfaceTextureSize);
-        CHECK(image.height() == kSurfaceTextureSize);
+        const ImageRgba& image = seedOneTexture(surface);
+        CHECK(image.width() == surfaceTextureSize(surface));
+        CHECK(image.height() == surfaceTextureSize(surface));
         CHECK(std::ranges::all_of(image.pixels(), [](Rgba p) { return p.a == 255; }));
     }
     CHECK(names.size() == kAllSurfaceTextures.size()); // every name is different
@@ -164,7 +185,7 @@ TEST_CASE("the same seed always gives the same pixels") {
 TEST_CASE("texture colors stay near the art doc palette") {
     for (const PaletteSpec& spec : paletteSpecs()) {
         INFO("surface: " << std::string(surfaceTextureName(spec.surface)));
-        const ImageRgba image = makeSurfaceTexture(spec.surface, 1U);
+        const ImageRgba& image = seedOneTexture(spec.surface);
 
         // The overall tone is a doc color.
         CHECK(distanceToPalette(averageColor(image), spec.colors) <= 12.0);
@@ -180,7 +201,7 @@ TEST_CASE("texture colors stay near the art doc palette") {
 TEST_CASE("textures are muted: no candy colors and no white") {
     for (const SurfaceTexture surface : kAllSurfaceTextures) {
         INFO("surface: " << std::string(surfaceTextureName(surface)));
-        const ImageRgba image = makeSurfaceTexture(surface, 1U);
+        const ImageRgba& image = seedOneTexture(surface);
         int biggestSpread = 0;
         int brightest = 0;
         for (const Rgba& p : image.pixels()) {
@@ -193,14 +214,55 @@ TEST_CASE("textures are muted: no candy colors and no white") {
         // how colorful it is. The most colorful doc color here is the roof
         // tile #97563e, with a spread of 89.
         CHECK(biggestSpread <= 100);
-        CHECK(brightest <= 200);
+        // The footpath is the lightest ground in the doc: #d8c9a8 has a
+        // red channel of 216. Its grit may go a little lighter. Every other
+        // texture stays at 200 or darker. Nothing comes near white (255).
+        const int brightLimit = surface == SurfaceTexture::Footpath ? 230 : 200;
+        CHECK(brightest <= brightLimit);
     }
 }
 
 TEST_CASE("textures tile with no visible seam") {
     for (const SurfaceTexture surface : kAllSurfaceTextures) {
         INFO("surface: " << std::string(surfaceTextureName(surface)));
-        CHECK(tilesWithoutSeam(makeSurfaceTexture(surface, 1U)));
+        CHECK(tilesWithoutSeam(seedOneTexture(surface)));
+    }
+}
+
+TEST_CASE("only roof tiles keep the small size; the rest use ground UVs (#61)") {
+    // groundUv() spreads one texture over 48 m. A 128-pixel texture drawn
+    // that way would look 4 times too coarse. The flat roof slab uses
+    // groundUv() too, so its texture has the ground size.
+    for (const SurfaceTexture surface : kAllSurfaceTextures) {
+        INFO("surface: " << std::string(surfaceTextureName(surface)));
+        const int expected =
+            surface == SurfaceTexture::RoofTiles ? kSurfaceTextureSize : kGroundTextureSize;
+        CHECK(surfaceTextureSize(surface) == expected);
+    }
+    CHECK(static_cast<float>(kGroundTextureSize) / kTexelsPerMeter == doctest::Approx(48.0F));
+}
+
+TEST_CASE("big textures do not repeat every 12 m inside (#61)") {
+    // A 512-pixel texture covers 48 m. If it were only a 12 m texture copied
+    // 4 x 4 times, every pixel would match the one 128 pixels (12 m) away,
+    // and the old grid would be back. Random dots and patches make
+    // neighbors 12 m apart differ. A copied texture would score 0 here.
+    constexpr int kOldSize = 128;
+    for (const SurfaceTexture surface : kAllSurfaceTextures) {
+        if (surfaceTextureSize(surface) != kGroundTextureSize) {
+            continue; // roof tiles stay at 12 m
+        }
+        INFO("surface: " << std::string(surfaceTextureName(surface)));
+        const ImageRgba& image = seedOneTexture(surface);
+        double sum = 0.0;
+        for (int y = 0; y < image.height(); ++y) {
+            for (int x = 0; x < image.width(); ++x) {
+                sum += distance(image.at(x, y), image.at(x + kOldSize, y));
+                sum += distance(image.at(x, y), image.at(x, y + kOldSize));
+            }
+        }
+        const double average = sum / (2.0 * static_cast<double>(image.pixels().size()));
+        CHECK(average > 3.0);
     }
 }
 

@@ -47,10 +47,11 @@ struct MeshData {
     [[nodiscard]] std::size_t triangleCount() const { return positions.size() / 3; }
 };
 
-// The texture coordinate of a ground point, in world space. One surface
-// texture covers 12 m (see kTexelsPerMeter). Every flat piece uses this one
-// rule, so a texture runs on from one piece to the next with no seam.
-// v grows toward the south, so the top of a texture faces north.
+// The texture coordinate of a ground point, in world space. One ground
+// texture covers 48 m (kGroundTextureSize pixels at kTexelsPerMeter). Every
+// flat piece uses this one rule, so a texture runs on from one piece to the
+// next with no seam. v grows toward the south, so the top of a texture faces
+// north.
 [[nodiscard]] Vec2 groundUv(Vec2 ground);
 
 // What a triangle is drawn with. Each material has one texture, or none.
@@ -63,6 +64,7 @@ enum class Material : std::uint8_t {
     Lawn,
     YardGround,
     BareEarth,
+    Footpath, // dirt paths and tracks
 };
 
 // The texture a material draws with. Plain has none.
