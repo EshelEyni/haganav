@@ -1,6 +1,7 @@
 # haganav_core: pure game logic. No raylib here, so tests run without a window.
 add_library(haganav_core STATIC
     core/camera_rig.cpp
+    core/color_grade.cpp
     core/fixed_timestep.cpp
     core/headless.cpp
     core/map/city_mesh.cpp
@@ -23,6 +24,7 @@ if(HAGANAV_BUILD_GAME)
     add_executable(haganav
         main.cpp
         game/city_renderer.cpp
+        game/grade_pass.cpp
         game/street_names.cpp
         game/window_app.cpp
     )

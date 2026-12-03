@@ -3,6 +3,7 @@
 #include "core/camera_rig.hpp"
 #include "core/fixed_timestep.hpp"
 #include "game/city_renderer.hpp"
+#include "game/grade_pass.hpp"
 #include "game/street_names.hpp"
 
 #include <raylib.h>
@@ -119,6 +120,9 @@ int runWindowed(core::World& world, const core::CityMap* map, const std::string&
     // whole city stays visible, and the near plane out a little so the
     // flat road and land use layers do not flicker at a distance.
     rlSetClipPlanes(2.0, 12000.0);
+    // The color grade needs the GPU, so it is made after the window opens.
+    // Declared after the window, it is destroyed before the window closes.
+    GradePass grade;
     // Built after the window opens: uploading meshes needs the GPU context.
     std::optional<CityRenderer> city;
     // The label font is declared before the label layer, so it is destroyed
@@ -144,6 +148,9 @@ int runWindowed(core::World& world, const core::CityMap* map, const std::string&
         // 1. Input: sample once per rendered frame.
         core::InputState input = readKeyboard();
         pendingZoom += GetMouseWheelMove();
+        if (IsKeyPressed(KEY_F2)) {
+            grade.toggle();
+        }
 
         // 2. Simulation: zero or more fixed 60 Hz steps.
         const int steps = timestep.advance(static_cast<double>(GetFrameTime()));
@@ -180,6 +187,8 @@ int runWindowed(core::World& world, const core::CityMap* map, const std::string&
             drawWorld(world, alpha);
         }
         EndMode3D();
+        // Grade the world image. Everything drawn after this stays crisp.
+        grade.apply();
         if (streetNames) {
             streetNames->draw(camera, distance);
         }
