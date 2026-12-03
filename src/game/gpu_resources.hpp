@@ -75,8 +75,13 @@ public:
         : texture_(std::exchange(other.texture_, Texture2D{})) {}
     UniqueTexture& operator=(UniqueTexture&& other) noexcept {
         if (this != &other) { // moving into itself must not free the texture
+            // Take the new texture first, then free the old one. The other
+            // order (unload(), then std::exchange) is correct C++ too, but
+            // MSVC 19.52 with /O2 compiled it wrong when `other` was a
+            // temporary: texture_ ended up empty, and the texture leaked (#64).
+            const Texture2D incoming = std::exchange(other.texture_, Texture2D{});
             unload();
-            texture_ = std::exchange(other.texture_, Texture2D{});
+            texture_ = incoming;
         }
         return *this;
     }
