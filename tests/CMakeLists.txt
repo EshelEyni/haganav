@@ -15,6 +15,7 @@ add_executable(haganav_tests
     test_street_index.cpp
     test_street_labels.cpp
     test_surface_textures.cpp
+    test_sun_shadow.cpp
     test_triangulate.cpp
     test_world.cpp
 )

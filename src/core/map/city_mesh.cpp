@@ -1,6 +1,7 @@
 #include "core/map/city_mesh.hpp"
 
 #include "core/map/building_shape.hpp"
+#include "core/map/sun_shadow.hpp"
 #include "core/map/triangulate.hpp"
 
 #include <algorithm>
@@ -41,8 +42,8 @@ constexpr std::uint32_t kWallColorSalt = 101;
 constexpr std::uint32_t kTileColorSalt = 102;
 
 // The sun is in the south-west. This points along the ground toward it.
-// Shadows fall the other way: 0.50 m east and 0.36 m north per meter of height.
-constexpr Vec2 kTowardSun{-0.50F, -0.36F};
+// Shadows fall the other way (see kShadowPerMeter).
+constexpr Vec2 kTowardSun{-kShadowPerMeter.x, -kShadowPerMeter.y};
 // A wall or roof face turned fully away from the sun is this much darker.
 constexpr float kMaxSunDarkening = 0.28F;
 
