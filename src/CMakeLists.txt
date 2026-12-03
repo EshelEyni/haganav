@@ -6,9 +6,11 @@ add_library(haganav_core STATIC
     core/color_grade.cpp
     core/fixed_timestep.cpp
     core/headless.cpp
+    core/hud/minimap.cpp
     core/map/building_shape.cpp
     core/map/city_mesh.cpp
     core/map/city_map.cpp
+    core/map/street_index.cpp
     core/map/street_labels.cpp
     core/map/triangulate.cpp
     core/options.cpp
@@ -28,6 +30,7 @@ if(HAGANAV_BUILD_GAME)
         main.cpp
         game/city_renderer.cpp
         game/grade_pass.cpp
+        game/hud.cpp
         game/street_names.cpp
         game/window_app.cpp
     )

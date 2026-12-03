@@ -1,0 +1,158 @@
+#include "core/hud/minimap.hpp"
+
+#include <doctest/doctest.h>
+
+#include <cmath>
+#include <numbers>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+using namespace haganav::core;
+
+namespace {
+
+Road road(std::string kind, bool drivable, std::vector<Vec2> points = {{0, 0}, {10, 0}}) {
+    Road r;
+    r.kind = std::move(kind);
+    r.width = 6.0F;
+    r.drivable = drivable;
+    r.points = std::move(points);
+    return r;
+}
+
+std::vector<Vec2> square(float x0, float y0, float x1, float y1) {
+    return {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}}; // counter-clockwise
+}
+
+} // namespace
+
+TEST_CASE("main roads are thick, other car roads thin, the rest hidden") {
+    CHECK(minimapRoadClass(road("tertiary", true)) == MinimapRoadClass::Main);
+    CHECK(minimapRoadClass(road("primary", true)) == MinimapRoadClass::Main);
+    CHECK(minimapRoadClass(road("motorway", true)) == MinimapRoadClass::Main);
+    CHECK(minimapRoadClass(road("tertiary_link", true)) == MinimapRoadClass::Minor);
+    CHECK(minimapRoadClass(road("residential", true)) == MinimapRoadClass::Minor);
+    CHECK(minimapRoadClass(road("service", true)) == MinimapRoadClass::Minor);
+    CHECK(minimapRoadClass(road("footway", false)) == MinimapRoadClass::Hidden);
+    CHECK(minimapRoadClass(road("pedestrian", false)) == MinimapRoadClass::Hidden);
+}
+
+TEST_CASE("the minimap image covers the city with north up") {
+    CityMap map;
+    map.city.boundsMin = {-500, -200};
+    map.city.boundsMax = {500, 300};
+    const MinimapImage image = fitMinimapImage(map, 0.5F, 4096);
+    CHECK(image.pixelsPerMeter == doctest::Approx(0.5));
+    CHECK(image.width == 500 + (2 * kMinimapImageMargin));
+    CHECK(image.height == 250 + (2 * kMinimapImageMargin));
+
+    // The north-west corner is at the top left, inside the margin.
+    const Vec2 northWest = image.toPixel({-500, 300});
+    CHECK(northWest.x == doctest::Approx(kMinimapImageMargin));
+    CHECK(northWest.y == doctest::Approx(kMinimapImageMargin));
+    // The south-east corner is at the bottom right.
+    const Vec2 southEast = image.toPixel({500, -200});
+    CHECK(southEast.x == doctest::Approx(500 + kMinimapImageMargin));
+    CHECK(southEast.y == doctest::Approx(250 + kMinimapImageMargin));
+}
+
+TEST_CASE("a big city shrinks to fit the largest image size") {
+    CityMap map;
+    map.city.boundsMin = {0, 0};
+    map.city.boundsMax = {10000, 5000};
+    const MinimapImage image = fitMinimapImage(map, 0.5F, 1024);
+    CHECK(image.width <= 1024);
+    CHECK(image.height <= 1024);
+    CHECK(image.width == 1024);
+    CHECK(image.pixelsPerMeter == doctest::Approx((1024.0 - (2 * kMinimapImageMargin)) / 10000.0));
+}
+
+TEST_CASE("car roads outside the city bounds grow the image; footways do not") {
+    CityMap map;
+    map.city.boundsMin = {0, 0};
+    map.city.boundsMax = {100, 100};
+    map.roads.push_back(road("residential", true, {{50, 50}, {300, 50}}));
+    map.roads.push_back(road("footway", false, {{50, 50}, {50, 900}}));
+    const MinimapImage image = fitMinimapImage(map, 1.0F, 4096);
+    CHECK(image.width == 300 + (2 * kMinimapImageMargin));
+    CHECK(image.height == 100 + (2 * kMinimapImageMargin));
+}
+
+TEST_CASE("signed area is positive for counter-clockwise points") {
+    const std::vector<Vec2> ccw = square(0, 0, 4, 3);
+    CHECK(signedArea(ccw) == doctest::Approx(12.0));
+    const std::vector<Vec2> cw(ccw.rbegin(), ccw.rend());
+    CHECK(signedArea(cw) == doctest::Approx(-12.0));
+    CHECK(signedArea(std::vector<Vec2>{}) == 0.0F);
+}
+
+TEST_CASE("a circle polygon is counter-clockwise, with every corner on the circle") {
+    const Vec2 center{10, -5};
+    const std::vector<Vec2> circle = circlePolygon(center, 3.0F, 64);
+    REQUIRE(circle.size() == 64);
+    for (const Vec2& p : circle) {
+        CHECK(std::hypot(p.x - center.x, p.y - center.y) == doctest::Approx(3.0));
+    }
+    CHECK(signedArea(circle) == doctest::Approx(std::numbers::pi * 9.0).epsilon(0.01));
+    CHECK(circlePolygon(center, 3.0F, 2).empty());
+}
+
+TEST_CASE("clipping keeps the part of a polygon inside the clip polygon") {
+    const std::vector<Vec2> clip = square(-1, -1, 1, 1);
+
+    SUBCASE("fully inside: unchanged") {
+        const std::vector<Vec2> inside = square(-0.5F, -0.5F, 0.5F, 0.5F);
+        CHECK(signedArea(clipConvexPolygon(inside, clip)) == doctest::Approx(1.0));
+    }
+    SUBCASE("half outside: cut in half") {
+        const std::vector<Vec2> half = square(0, -1, 2, 1);
+        const std::vector<Vec2> cut = clipConvexPolygon(half, clip);
+        CHECK(signedArea(cut) == doctest::Approx(2.0));
+        for (const Vec2& p : cut) {
+            CHECK(p.x <= 1.0F);
+        }
+    }
+    SUBCASE("covering the clip polygon: becomes the clip polygon") {
+        const std::vector<Vec2> big = square(-10, -10, 10, 10);
+        CHECK(signedArea(clipConvexPolygon(big, clip)) == doctest::Approx(4.0));
+    }
+    SUBCASE("no overlap: empty") {
+        CHECK(clipConvexPolygon(square(5, 5, 6, 6), clip).empty());
+    }
+    SUBCASE("a clockwise polygon comes out counter-clockwise") {
+        const std::vector<Vec2> ccw = square(0, 0, 3, 3);
+        const std::vector<Vec2> cw(ccw.rbegin(), ccw.rend());
+        CHECK(signedArea(clipConvexPolygon(cw, clip)) == doctest::Approx(1.0));
+    }
+}
+
+TEST_CASE("the screen view box is cut down to the round minimap") {
+    // A view box far bigger than the minimap, as when the camera zooms out.
+    const std::vector<Vec2> view = square(-1000, -600, 1000, 600);
+    const std::vector<Vec2> circle = circlePolygon({0, 0}, kMinimapRadiusMeters, 64);
+    const std::vector<Vec2> cut = clipConvexPolygon(view, circle);
+    CHECK(signedArea(cut) == doctest::Approx(signedArea(circle)));
+    for (const Vec2& p : cut) {
+        CHECK(std::hypot(p.x, p.y) <= kMinimapRadiusMeters + 0.01F);
+    }
+}
+
+TEST_CASE("a ray that points down hits the ground; others miss") {
+    // From 70 m up, straight down: lands right below. Render z = -north.
+    const std::optional<Vec2> below = rayGroundHit({5, 70, -8}, {0, -1, 0});
+    REQUIRE(below);
+    CHECK(below->x == doctest::Approx(5.0));
+    CHECK(below->y == doctest::Approx(8.0));
+
+    // 45 degrees down and toward the north (render -z).
+    const std::optional<Vec2> slanted = rayGroundHit({0, 10, 0}, {0, -1, -1});
+    REQUIRE(slanted);
+    CHECK(slanted->x == doctest::Approx(0.0));
+    CHECK(slanted->y == doctest::Approx(10.0));
+
+    CHECK_FALSE(rayGroundHit({0, 10, 0}, {0, 1, 0}));  // points up
+    CHECK_FALSE(rayGroundHit({0, 10, 0}, {1, 0, 0}));  // flat
+    CHECK_FALSE(rayGroundHit({0, -1, 0}, {0, -1, 0})); // starts below ground
+}

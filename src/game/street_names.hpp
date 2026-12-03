@@ -56,7 +56,7 @@ private:
     std::vector<Vector2> sizes_; // text size in pixels, one per label
 };
 
-// Draws the OpenStreetMap credit at the bottom-left of the screen.
+// Draws the OpenStreetMap credit at the bottom center of the screen.
 // `font` may be null: then raylib's built-in font is used, which has no
 // "©" sign, so the sign is spelled "(c)". `fromMap` is the credit text from
 // the map file; when it is empty, the standard OSM line is shown.

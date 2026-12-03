@@ -1,0 +1,402 @@
+#include "game/hud.hpp"
+
+#include "core/text/bidi.hpp"
+#include "game/grade_pass.hpp"
+#include "game/hud_scale.hpp"
+
+#include <rlgl.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <numbers>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace haganav::game {
+
+namespace {
+
+// Colors from the "HUD colors" table in docs/art-direction.md. Sizes below
+// are pixels on an 800 pixel tall window; hudScale() fits them to the window.
+constexpr Color kPanelFill{18, 20, 30, 184};     // rgba(18, 20, 30, 0.72)
+constexpr Color kPanelBorder{255, 255, 255, 31}; // rgba(255, 255, 255, 0.12)
+constexpr Color kPlateFill{0x24, 0x46, 0x7a, 255};
+constexpr Color kPlateBorder{0xf4, 0xf1, 0xea, 255};
+constexpr Color kStreetText{255, 255, 255, 255};
+constexpr Color kAreaText{0xd8, 0xdb, 0xe6, 255};
+constexpr Color kMinimapBack{150, 140, 120, 235}; // rgba(150, 140, 120, 0.92); roads are opaque
+constexpr Color kMainRoad{0x3b, 0x3f, 0x47, 255};
+constexpr Color kMinorRoad{0x6b, 0x6f, 0x78, 255};
+constexpr Color kViewBox{255, 255, 255, 64}; // rgba(255, 255, 255, 0.25)
+constexpr Color kRingDark{0x14, 0x10, 0x18, 255};
+constexpr Color kRingGold{0xc9, 0xa6, 0x45, 255};
+constexpr Color kPlayer{0xc8, 0x64, 0x1c, 255};
+constexpr Color kOutline{0x14, 0x10, 0x18, 255};
+constexpr Color kNorth{255, 255, 255, 255};
+
+// The street-name plate (top left).
+constexpr float kPanelX = 20.0F;
+constexpr float kPanelY = 18.0F;
+constexpr float kPanelPadding = 10.0F; // between the panel edge and the blue plate
+constexpr float kPanelRadius = 10.0F;
+constexpr float kPanelBorderWidth = 1.5F;
+constexpr float kPlateMinWidth = 280.0F;
+constexpr float kPlateHeight = 38.0F;
+constexpr float kPlateRadius = 6.0F;
+constexpr float kPlateTextPadding = 18.0F; // room beside a long street name
+constexpr float kPlateBorderInset = 3.0F;  // the white line sits this far inside the plate
+constexpr float kPlateBorderWidth = 2.0F;
+constexpr float kPlateBorderRadius = 4.0F;
+constexpr float kAreaBand = 26.0F; // the strip under the plate that holds the area name
+constexpr float kStreetFontSize = 24.0F;
+constexpr float kAreaFontSize = 14.0F;
+constexpr float kTextSpacing = 1.0F;
+constexpr int kCornerSegments = 8;
+
+// The minimap (bottom right).
+constexpr float kMinimapRadius = 88.0F;
+constexpr float kMinimapInset = 108.0F; // from the right and bottom edges to its center
+constexpr float kMainRoadWidth = 4.0F;
+constexpr float kMinorRoadWidth = 2.2F;
+constexpr float kRingDarkWidth = 5.0F;
+constexpr float kRingGoldWidth = 2.0F;
+constexpr float kNorthFontSize = 14.0F;
+constexpr float kNorthDrop = 11.0F;   // from the top of the ring to the middle of the N
+constexpr float kNorthOutline = 2.0F; // dark edge around the N
+constexpr int kCircleSegments = 72;
+
+// The baked street map. 0.4 pixels per meter is about 1.5 times the detail
+// the minimap shows on an 800 pixel tall window, so it stays sharp on bigger
+// windows too. A whole city must fit in one texture, so the side is capped.
+constexpr float kStreetMapPixelsPerMeter = 0.4F;
+constexpr int kStreetMapMaxSize = 4096;
+constexpr int kRoadDotSegments = 8; // a dot a few pixels wide needs few corners
+
+Vector2 toVector(core::Vec2 v) {
+    return Vector2{v.x, v.y};
+}
+
+// raylib sets corner size as "roundness": 0 is square, 1 is fully round on
+// the short side. This turns a radius in pixels into a roundness.
+float roundness(Rectangle box, float radius) {
+    const float shortSide = std::min(box.width, box.height);
+    return shortSide > 0.0F ? std::min(1.0F, (2.0F * radius) / shortSide) : 0.0F;
+}
+
+void drawRoundedBox(Rectangle box, float radius, Color color) {
+    DrawRectangleRounded(box, roundness(box, radius), kCornerSegments, color);
+}
+
+// raylib draws an outline inside the box. Growing the box by half the line
+// width centers the line on the box edge instead, like the art doc mockup.
+void drawRoundedLine(Rectangle box, float radius, float width, Color color) {
+    const float half = width / 2.0F;
+    const Rectangle outer{box.x - half, box.y - half, box.width + width, box.height + width};
+    DrawRectangleRoundedLinesEx(outer, roundness(outer, radius + half), kCornerSegments, width,
+                                color);
+}
+
+// The bundled font has no bold style. Drawing the text twice, a pixel
+// apart, makes every stroke a little thicker.
+void drawBoldText(const Font& font, const std::string& text, Vector2 at, float size, Color color) {
+    DrawTextEx(font, text.c_str(), at, size, kTextSpacing, color);
+    DrawTextEx(font, text.c_str(), Vector2{at.x + (size / kStreetFontSize), at.y}, size,
+               kTextSpacing, color);
+}
+
+// Text with a dark edge: the text in the edge color, moved a little in
+// eight directions, then the text itself on top.
+void drawOutlinedText(const Font& font, const char* text, Vector2 at, float size, float edge,
+                      Color fill, Color edgeColor) {
+    for (int i = 0; i < 8; ++i) {
+        const float angle = std::numbers::pi_v<float> / 4.0F * static_cast<float>(i);
+        DrawTextEx(font, text,
+                   Vector2{at.x + (edge * std::cos(angle)), at.y + (edge * std::sin(angle))}, size,
+                   kTextSpacing, edgeColor);
+    }
+    DrawTextEx(font, text, at, size, kTextSpacing, fill);
+}
+
+// Draws the part of the baked street map around `focus`, inside a circle.
+// raylib has no call for a textured circle, so this builds one from thin
+// triangles with rlgl, raylib's lower drawing layer. Each corner gets a
+// texture coordinate: the spot in the street map that lies under it.
+void drawStreetCircle(const Texture2D& texture, const core::MinimapImage& image, core::Vec2 focus,
+                      Vector2 center, float radius, float pixelsPerMeter) {
+    // One corner of a triangle, (dx, dy) screen pixels from the center.
+    const auto corner = [&](float dx, float dy) {
+        const core::Vec2 ground{focus.x + (dx / pixelsPerMeter), focus.y - (dy / pixelsPerMeter)};
+        const core::Vec2 pixel = image.toPixel(ground);
+        // Texture coordinates run from 0 to 1 across the image. The street
+        // map was drawn as a render texture, and OpenGL stores those upside
+        // down. The copy kept that order, so v counts up from the bottom.
+        rlTexCoord2f(pixel.x / static_cast<float>(image.width),
+                     1.0F - (pixel.y / static_cast<float>(image.height)));
+        rlVertex2f(center.x + dx, center.y + dy);
+    };
+    rlSetTexture(texture.id);
+    // rlgl puts textures on quads. Each triangle is a quad whose last corner repeats.
+    rlBegin(RL_QUADS);
+    // White leaves the colors as they are. The see-through background is
+    // already in the street map's pixels.
+    rlColor4ub(255, 255, 255, 255);
+    const float step = 2.0F * std::numbers::pi_v<float> / static_cast<float>(kCircleSegments);
+    for (int i = 0; i < kCircleSegments; ++i) {
+        const float a0 = step * static_cast<float>(i);
+        const float a1 = step * static_cast<float>(i + 1);
+        // The corners go counter-clockwise on screen. raylib skips triangles
+        // that face the other way (this is called back-face culling).
+        corner(0.0F, 0.0F);
+        corner(radius * std::cos(a0), -radius * std::sin(a0));
+        corner(radius * std::cos(a1), -radius * std::sin(a1));
+        corner(radius * std::cos(a1), -radius * std::sin(a1));
+    }
+    rlEnd();
+    rlSetTexture(0);
+}
+
+// The ground the camera sees, as a polygon: where the rays through the four
+// screen corners hit the ground. Empty if a corner shows sky.
+std::vector<core::Vec2> visibleGround(const Camera3D& camera) {
+    const auto w = static_cast<float>(GetScreenWidth());
+    const auto h = static_cast<float>(GetScreenHeight());
+    // Counter-clockwise as seen on screen: top left, bottom left, bottom right, top right.
+    const std::array<Vector2, 4> corners{{{0.0F, 0.0F}, {0.0F, h}, {w, h}, {w, 0.0F}}};
+    std::vector<core::Vec2> ground;
+    for (const Vector2 corner : corners) {
+        const Ray ray = GetScreenToWorldRay(corner, camera);
+        const std::optional<core::Vec2> hit =
+            core::rayGroundHit({ray.position.x, ray.position.y, ray.position.z},
+                               {ray.direction.x, ray.direction.y, ray.direction.z});
+        if (!hit) {
+            return {};
+        }
+        ground.push_back(*hit);
+    }
+    return ground;
+}
+
+// The player marker: an arrow pointing north. There is no player yet, so it
+// marks the camera focus. Its two triangles go counter-clockwise on screen.
+void drawPlayerArrow(Vector2 center, float scale) {
+    const auto at = [&](float x, float y) {
+        return Vector2{center.x + (x * scale), center.y + (y * scale)};
+    };
+    const Vector2 tip = at(0.0F, -9.0F);
+    const Vector2 left = at(-7.0F, 7.0F);
+    const Vector2 notch = at(0.0F, 3.0F);
+    const Vector2 right = at(7.0F, 7.0F);
+    DrawTriangle(tip, left, notch, kPlayer);
+    DrawTriangle(tip, notch, right, kPlayer);
+    const float line = 1.5F * scale;
+    DrawLineEx(tip, left, line, kOutline);
+    DrawLineEx(left, notch, line, kOutline);
+    DrawLineEx(notch, right, line, kOutline);
+    DrawLineEx(right, tip, line, kOutline);
+}
+
+// Draws one road into the street map. raylib draws each thick segment as a
+// plain rectangle, which leaves notches at the bends. Round dots fill them.
+void drawRoad(const core::Road& road, const core::MinimapImage& image, float width, Color color) {
+    for (std::size_t i = 0; i + 1 < road.points.size(); ++i) {
+        DrawLineEx(toVector(image.toPixel(road.points[i])),
+                   toVector(image.toPixel(road.points[i + 1])), width, color);
+    }
+    for (const core::Vec2& point : road.points) {
+        DrawCircleSector(toVector(image.toPixel(point)), width / 2.0F, 0.0F, 360.0F,
+                         kRoadDotSegments, color);
+    }
+}
+
+// Owns a raylib Image (pixels in CPU memory) until the end of the scope.
+// RAII: the destructor frees the pixels on every way out. Image is a plain
+// C struct with a pointer, so a copy would free the same memory twice.
+// Copies and moves are deleted.
+class ScopedImage {
+public:
+    explicit ScopedImage(Image image) : image_(image) {}
+    ~ScopedImage() { UnloadImage(image_); } // safe when the load failed: data is null
+
+    ScopedImage(const ScopedImage&) = delete;
+    ScopedImage& operator=(const ScopedImage&) = delete;
+    ScopedImage(ScopedImage&&) = delete;
+    ScopedImage& operator=(ScopedImage&&) = delete;
+
+    [[nodiscard]] const Image& get() const { return image_; }
+
+private:
+    Image image_;
+};
+
+// Draws every car road of the city into one texture, north up, laid out as
+// `image` says. The caller owns the returned texture and must unload it.
+// On failure the texture has id 0.
+//
+// It draws into a render texture: a texture you can draw into. That also
+// carries a depth buffer as big as itself, which a flat map does not need.
+// So the finished pixels are copied into a plain texture. The render
+// texture and the copy in CPU memory are scoped objects, so they are freed
+// when this function ends, however it ends.
+Texture2D bakeStreetMap(const core::CityMap& map, const core::MinimapImage& image) {
+    RenderTarget target;
+    if (!target.resize(image.width, image.height)) {
+        TraceLog(LOG_WARNING, "minimap: cannot make a %dx%d texture", image.width, image.height);
+        return Texture2D{};
+    }
+    // The art doc gives line widths in screen pixels on an 800 pixel tall
+    // window. The street map has more pixels per meter, so lines get wider.
+    const float widthScale = image.pixelsPerMeter / (kMinimapRadius / core::kMinimapRadiusMeters);
+    BeginTextureMode(target.get());
+    // The background is 92% opaque, as the doc asks. ClearBackground writes
+    // that alpha straight into the pixels. The roads drawn on top are opaque.
+    ClearBackground(kMinimapBack);
+    // Thin roads first, so the main roads run on top of them at junctions.
+    for (const core::MinimapRoadClass roadClass :
+         {core::MinimapRoadClass::Minor, core::MinimapRoadClass::Main}) {
+        const bool main = roadClass == core::MinimapRoadClass::Main;
+        const float width = (main ? kMainRoadWidth : kMinorRoadWidth) * widthScale;
+        for (const core::Road& road : map.roads) {
+            if (core::minimapRoadClass(road) == roadClass) {
+                drawRoad(road, image, width, main ? kMainRoad : kMinorRoad);
+            }
+        }
+    }
+    EndTextureMode();
+    const ScopedImage pixels(LoadImageFromTexture(target.get().texture));
+    return LoadTextureFromImage(pixels.get());
+}
+
+} // namespace
+
+Hud::Hud(const core::CityMap& map, const TextFont* font)
+    : font_(font), streets_(map),
+      image_(core::fitMinimapImage(map, kStreetMapPixelsPerMeter, kStreetMapMaxSize)) {
+    streetNames_.reserve(map.roads.size());
+    for (const core::Road& road : map.roads) {
+        streetNames_.push_back(core::toVisualOrderRtl(std::string_view(road.nameHe)));
+    }
+    // The Hebrew city name, or the English one if the map has no Hebrew name.
+    areaName_ = map.city.nameHe.empty() ? map.city.name
+                                        : core::toVisualOrderRtl(std::string_view(map.city.nameHe));
+
+    // Bake the street map once. Each frame then only cuts a circle out of it.
+    streetMap_ = bakeStreetMap(map, image_);
+    if (IsTextureValid(streetMap_)) {
+        // The map is scaled when drawn, so blend between pixels. Clamp: past
+        // the edge, repeat the plain background border instead of wrapping.
+        SetTextureFilter(streetMap_, TEXTURE_FILTER_BILINEAR);
+        SetTextureWrap(streetMap_, TEXTURE_WRAP_CLAMP);
+    }
+}
+
+Hud::~Hud() {
+    // Safe even if loading failed: raylib skips a texture it never made.
+    UnloadTexture(streetMap_);
+}
+
+void Hud::draw(const Camera3D& camera, core::Vec2 focus) const {
+    const float scale = hudScale();
+    drawPlate(focus, scale);
+    drawMinimap(camera, focus, scale);
+}
+
+void Hud::drawPlate(core::Vec2 focus, float scale) const {
+    if (font_ == nullptr || !font_->valid()) {
+        return;
+    }
+    const Font& font = font_->font();
+    const std::optional<core::NearestStreet> street =
+        streets_.nearest(focus, core::kStreetNearbyDistance);
+    // Away from named streets (in a park or a field) the plate shows the
+    // area name alone.
+    const std::string& title = street ? streetNames_[street->road] : areaName_;
+    const bool showArea = street.has_value();
+
+    const float titleSize = kStreetFontSize * scale;
+    const Vector2 titleExtent = MeasureTextEx(font, title.c_str(), titleSize, kTextSpacing);
+    const float padding = kPanelPadding * scale;
+    // A long street name makes the plate wider, so the name never spills out.
+    const float plateWidth =
+        std::max(kPlateMinWidth * scale, titleExtent.x + (2.0F * kPlateTextPadding * scale));
+    const Rectangle plate{(kPanelX * scale) + padding, (kPanelY * scale) + padding, plateWidth,
+                          kPlateHeight * scale};
+    const float bottomBand = (showArea ? kAreaBand : kPanelPadding) * scale;
+    const Rectangle panel{kPanelX * scale, kPanelY * scale, plate.width + (2.0F * padding),
+                          padding + plate.height + bottomBand};
+
+    drawRoundedBox(panel, kPanelRadius * scale, kPanelFill);
+    drawRoundedLine(panel, kPanelRadius * scale, kPanelBorderWidth * scale, kPanelBorder);
+    drawRoundedBox(plate, kPlateRadius * scale, kPlateFill);
+    const float inset = kPlateBorderInset * scale;
+    const Rectangle border{plate.x + inset, plate.y + inset, plate.width - (2.0F * inset),
+                           plate.height - (2.0F * inset)};
+    drawRoundedLine(border, kPlateBorderRadius * scale, kPlateBorderWidth * scale, kPlateBorder);
+
+    const float centerX = plate.x + (plate.width / 2.0F);
+    drawBoldText(font, title,
+                 Vector2{centerX - (titleExtent.x / 2.0F),
+                         plate.y + ((plate.height - titleExtent.y) / 2.0F)},
+                 titleSize, kStreetText);
+    if (showArea) {
+        const float areaSize = kAreaFontSize * scale;
+        const Vector2 areaExtent = MeasureTextEx(font, areaName_.c_str(), areaSize, kTextSpacing);
+        const float bandTop = plate.y + plate.height;
+        DrawTextEx(font, areaName_.c_str(),
+                   Vector2{centerX - (areaExtent.x / 2.0F),
+                           bandTop + ((bottomBand - areaExtent.y) / 2.0F)},
+                   areaSize, kTextSpacing, kAreaText);
+    }
+}
+
+void Hud::drawMinimap(const Camera3D& camera, core::Vec2 focus, float scale) const {
+    const Vector2 center{static_cast<float>(GetScreenWidth()) - (kMinimapInset * scale),
+                         static_cast<float>(GetScreenHeight()) - (kMinimapInset * scale)};
+    const float radius = kMinimapRadius * scale;
+    const float pixelsPerMeter = radius / core::kMinimapRadiusMeters;
+
+    // 1. The streets around the focus, north up.
+    if (IsTextureValid(streetMap_)) {
+        drawStreetCircle(streetMap_, image_, focus, center, radius, pixelsPerMeter);
+    } else {
+        DrawCircleV(center, radius, kMinimapBack);
+    }
+
+    // 2. The ground that is on screen, cut to the round edge of the minimap.
+    const std::vector<core::Vec2> view = core::clipConvexPolygon(
+        visibleGround(camera),
+        core::circlePolygon(focus, core::kMinimapRadiusMeters, kCircleSegments));
+    if (view.size() >= 3) {
+        // Ground to minimap: north is up, and the focus is in the middle.
+        std::vector<Vector2> points;
+        points.reserve(view.size());
+        for (const core::Vec2& p : view) {
+            points.push_back(Vector2{center.x + ((p.x - focus.x) * pixelsPerMeter),
+                                     center.y - ((p.y - focus.y) * pixelsPerMeter)});
+        }
+        DrawTriangleFan(points.data(), static_cast<int>(points.size()), kViewBox);
+    }
+
+    // 3. The ring: a dark line under a gold one, both centered on the edge.
+    const float dark = kRingDarkWidth * scale / 2.0F;
+    const float gold = kRingGoldWidth * scale / 2.0F;
+    DrawRing(center, radius - dark, radius + dark, 0.0F, 360.0F, kCircleSegments, kRingDark);
+    DrawRing(center, radius - gold, radius + gold, 0.0F, 360.0F, kCircleSegments, kRingGold);
+
+    // 4. The player marker in the middle.
+    drawPlayerArrow(center, scale);
+
+    // 5. N for north, at the top of the ring.
+    const Font& font = (font_ != nullptr && font_->valid()) ? font_->font() : GetFontDefault();
+    const float northSize = kNorthFontSize * scale;
+    const Vector2 northExtent = MeasureTextEx(font, "N", northSize, kTextSpacing);
+    drawOutlinedText(font, "N",
+                     Vector2{center.x - (northExtent.x / 2.0F),
+                             center.y - radius + (kNorthDrop * scale) - (northExtent.y / 2.0F)},
+                     northSize, kNorthOutline * scale, kNorth, kOutline);
+}
+
+} // namespace haganav::game

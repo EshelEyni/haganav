@@ -1,9 +1,12 @@
 #include "game/street_names.hpp"
 
 #include "core/math.hpp"
+#include "game/hud_scale.hpp"
 
 #include <raymath.h>
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <string>
 #include <system_error>
@@ -51,8 +54,12 @@ TextFont::TextFont(const std::filesystem::path& file, int pixelSize) {
     // On failure raylib hands back its built-in font. That one has no Hebrew.
     loaded_ = IsFontValid(font_) && font_.texture.id != GetFontDefault().texture.id;
     if (loaded_) {
-        // Smooth scaling: labels are drawn a little smaller than the atlas.
-        SetTextureFilter(font_.texture, TEXTURE_FILTER_BILINEAR);
+        // Smooth scaling. Text is drawn smaller than the atlas: labels a
+        // little, the map credit about a third. Mipmaps are smaller copies of
+        // the atlas, made in advance. The GPU reads the copy nearest in size,
+        // so small text stays smooth instead of grainy.
+        GenTextureMipmaps(&font_.texture);
+        SetTextureFilter(font_.texture, TEXTURE_FILTER_TRILINEAR);
     }
 }
 
@@ -134,20 +141,38 @@ void drawAttribution(const std::string& fromMap, const TextFont* font) {
     // if it is missing, so the credit is always on screen.
     const std::string attribution =
         fromMap.empty() ? std::string("Map data © OpenStreetMap contributors, ODbL") : fromMap;
-    constexpr float kSize = 18.0F;
-    constexpr float kMargin = 12.0F;
+    // The art doc's HUD: 12 px text on an 800 pixel tall window, centered at
+    // the bottom. Like the rest of the HUD, it scales with the window height.
+    constexpr Color kCreditText{255, 255, 255, 191}; // rgba(255, 255, 255, 0.75)
+    // A thin dark edge keeps the light text readable on light ground. It is
+    // the text drawn dark, one pixel off in four directions, under the text.
+    constexpr Color kCreditEdge{20, 16, 24, 150};
+    constexpr std::array<Vector2, 4> kEdgeOffsets{{{-1, 0}, {1, 0}, {0, -1}, {0, 1}}};
+    const auto screenW = static_cast<float>(GetScreenWidth());
     const auto screenH = static_cast<float>(GetScreenHeight());
+    const float scale = hudScale();
+    const float size = 12.0F * scale;
+    const float bottom = 7.0F * scale; // from the window bottom to the text box
     if (font != nullptr && font->valid()) {
-        const Vector2 size = MeasureTextEx(font->font(), attribution.c_str(), kSize, 1.0F);
-        const Vector2 at{kMargin, screenH - kMargin - size.y};
-        DrawRectangleRec(Rectangle{at.x - 6.0F, at.y - 3.0F, size.x + 12.0F, size.y + 6.0F},
-                         kLabelBack);
-        DrawTextEx(font->font(), attribution.c_str(), at, kSize, 1.0F, kLabelText);
+        const Vector2 extent = MeasureTextEx(font->font(), attribution.c_str(), size, 1.0F);
+        const Vector2 at{(screenW - extent.x) / 2.0F, screenH - bottom - extent.y};
+        for (const Vector2 offset : kEdgeOffsets) {
+            DrawTextEx(font->font(), attribution.c_str(), Vector2{at.x + offset.x, at.y + offset.y},
+                       size, 1.0F, kCreditEdge);
+        }
+        DrawTextEx(font->font(), attribution.c_str(), at, size, 1.0F, kCreditText);
         return;
     }
-    // The built-in font is ASCII only.
-    DrawText("Map data (c) OpenStreetMap contributors, ODbL", static_cast<int>(kMargin),
-             static_cast<int>(screenH - kMargin - kSize), static_cast<int>(kSize), kLabelText);
+    // The built-in font is ASCII only, and too blurry below 10 px.
+    const char* ascii = "Map data (c) OpenStreetMap contributors, ODbL";
+    const int pixels = std::max(10, static_cast<int>(size));
+    const int x = (static_cast<int>(screenW) - MeasureText(ascii, pixels)) / 2;
+    const int y = static_cast<int>(screenH - bottom) - pixels;
+    for (const Vector2 offset : kEdgeOffsets) {
+        DrawText(ascii, x + static_cast<int>(offset.x), y + static_cast<int>(offset.y), pixels,
+                 kCreditEdge);
+    }
+    DrawText(ascii, x, y, pixels, kCreditText);
 }
 
 } // namespace haganav::game
