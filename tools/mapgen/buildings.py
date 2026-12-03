@@ -8,6 +8,8 @@ from .projection import LocalProjection
 from .roads import parse_meters
 
 LEVEL_HEIGHT = 3.0  # meters per floor
+# The game reads exactly this height as "unknown" and picks its own
+# (src/core/map/building_shape.cpp). Change both together.
 DEFAULT_HEIGHT = 6.0
 MIN_HEIGHT = 2.5
 MAX_HEIGHT = 200.0

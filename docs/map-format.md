@@ -70,7 +70,7 @@ The game (`src/core/map/`) reads it.
 | --- | --- | --- |
 | `osm_id` | int | OSM way or relation id. |
 | `kind` | string | OSM `building` value, for example `"yes"`, `"house"`, `"apartments"`. |
-| `height` | number | Meters (> 0). |
+| `height` | number | Meters (> 0). The pipeline writes `6.0` when it has no better guess. The game reads `6.0` as "unknown" and picks its own height from the footprint size. |
 | `footprint` | `[[x, y], ...]` | Outer ring, counter-clockwise, no repeated last point. Holes are dropped in v1. |
 
 ## `landuse[]`
