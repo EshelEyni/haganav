@@ -36,9 +36,9 @@ LandUse makeArea(LandUseKind kind, Vec2 min, Vec2 max) {
 }
 
 // A flat vertex's UV must come from its world position: one texture per
-// 12 m. Render z is minus north, so v = -north / 12 = z / 12.
+// 48 m. Render z is minus north, so v = -north / 48 = z / 48.
 void checkWorldUv(Vec3 position, Vec2 uv) {
-    const float meters = static_cast<float>(kSurfaceTextureSize) / kTexelsPerMeter;
+    const float meters = static_cast<float>(kGroundTextureSize) / kTexelsPerMeter;
     CHECK(uv.x == doctest::Approx(position.x / meters));
     CHECK(uv.y == doctest::Approx(position.z / meters));
 }
@@ -214,9 +214,9 @@ TEST_CASE("roads get their material by kind, and bigger roads are drawn later") 
         makeRoad("path", false, {{5, 5}, {10, 10}}),
     };
     const std::vector<MaterialMesh> parts = buildRoadMeshes(roads);
-    // Paths (plain packed earth, then pavers), shared street, road, big road.
+    // Paths (packed earth, then pavers), shared street, road, big road.
     REQUIRE(parts.size() == 5);
-    CHECK(parts[0].material == Material::Plain);
+    CHECK(parts[0].material == Material::Footpath);
     CHECK(parts[1].material == Material::SidewalkPavers);
     CHECK(parts[2].material == Material::SharedStreetPavers);
     CHECK(parts[3].material == Material::Asphalt);
@@ -226,6 +226,31 @@ TEST_CASE("roads get their material by kind, and bigger roads are drawn later") 
     CHECK(parts[4].mesh.positions.at(1).x == doctest::Approx(10.0F));
     CHECK(parts[0].mesh.positions.front().y == doctest::Approx(kPathLayerHeight));
     CHECK(parts[4].mesh.positions.front().y == doctest::Approx(kRoadLayerHeight));
+}
+
+TEST_CASE("dirt paths are textured and drawn first, so paved ways cover them") {
+    // Listed paved first, so the draw order cannot just be the file order.
+    const std::vector<Road> roads{
+        makeRoad("footway", false, {{0, -10}, {0, 10}}),
+        makeRoad("cycleway", false, {{-10, 0}, {10, 0}}),
+        makeRoad("path", false, {{-10, -10}, {10, 10}}),
+        makeRoad("track", false, {{-10, 10}, {10, -10}}),
+    };
+    const std::vector<MaterialMesh> parts = buildRoadMeshes(roads);
+    // Path and track share one mesh: one draw call for all dirt paths.
+    REQUIRE(parts.size() == 3);
+    CHECK(parts[0].material == Material::Footpath);
+    CHECK(parts[1].material == Material::Asphalt);
+    CHECK(parts[2].material == Material::SidewalkPavers);
+    const MeshData& dirt = parts[0].mesh;
+    CHECK(dirt.triangleCount() == 2 * ((1 * 2) + (2 * 8))); // 2 roads: 1 segment, 2 discs
+    for (std::size_t i = 0; i < dirt.positions.size(); ++i) {
+        // The texture carries the footpath color, so the tint is white:
+        // the GPU then shows the texture's own colors.
+        CHECK(dirt.colors.at(i) == Rgba{255, 255, 255, 255});
+        CHECK(dirt.positions[i].y == doctest::Approx(kPathLayerHeight));
+        checkWorldUv(dirt.positions[i], dirt.uvs.at(i));
+    }
 }
 
 TEST_CASE("road pieces share one texture position where they meet, so no seam shows") {
@@ -325,18 +350,21 @@ TEST_CASE("the land use order rule holds for many random overlapping areas (#32)
     CHECK(checkedPairs > 100); // the test really has overlaps to check
 }
 
-TEST_CASE("ground UVs are in world space: one texture covers 12 m, north at the top") {
-    const float meters = static_cast<float>(kSurfaceTextureSize) / kTexelsPerMeter;
-    CHECK(meters == doctest::Approx(12.0F));
+TEST_CASE("ground UVs are in world space: one texture covers 48 m, north at the top") {
+    const float meters = static_cast<float>(kGroundTextureSize) / kTexelsPerMeter;
+    CHECK(meters == doctest::Approx(48.0F));
+    // The default view is 120 x 75 m. It shows only 2.5 x about 1.6
+    // repeats of a ground texture, too few for the eye to see a grid (#61).
+    CHECK(120.0F / meters <= 2.5F);
     const Vec2 origin = groundUv({0.0F, 0.0F});
     CHECK(origin.x == doctest::Approx(0.0F));
     CHECK(origin.y == doctest::Approx(0.0F));
-    const Vec2 east = groundUv({12.0F, 0.0F});
+    const Vec2 east = groundUv({48.0F, 0.0F});
     CHECK(east.x == doctest::Approx(1.0F)); // one whole texture to the east
     CHECK(east.y == doctest::Approx(0.0F));
     // North is the top of the screen. The top of a texture is v = 0, so v
     // must shrink going north.
-    const Vec2 north = groundUv({0.0F, 6.0F});
+    const Vec2 north = groundUv({0.0F, 24.0F});
     CHECK(north.x == doctest::Approx(0.0F));
     CHECK(north.y == doctest::Approx(-0.5F));
 }
@@ -372,9 +400,14 @@ TEST_CASE("each material but Plain draws with its own surface texture") {
         {Material::Lawn, SurfaceTexture::Lawn},
         {Material::YardGround, SurfaceTexture::YardGround},
         {Material::BareEarth, SurfaceTexture::BareEarth},
+        {Material::Footpath, SurfaceTexture::Footpath},
     };
     for (const auto& [material, texture] : expected) {
         CHECK(materialTexture(material) == texture);
+        // These materials all lie flat on the ground and use groundUv(). Its
+        // 48 m rule only fits a texture of kGroundTextureSize pixels. A
+        // smaller one would look stretched.
+        CHECK(surfaceTextureSize(texture) == kGroundTextureSize);
     }
 }
 

@@ -21,9 +21,9 @@ namespace haganav::core {
 
 namespace {
 
-// Meters of ground that one surface texture covers: 128 pixels at
-// kTexelsPerMeter is 12 m.
-constexpr float kTextureMeters = static_cast<float>(kSurfaceTextureSize) / kTexelsPerMeter;
+// Meters of ground that one ground texture covers: 512 pixels at
+// kTexelsPerMeter is 48 m.
+constexpr float kGroundTextureMeters = static_cast<float>(kGroundTextureSize) / kTexelsPerMeter;
 
 // Building colors from docs/art-direction.md. Each building picks one
 // wall color and one tile color by its OSM id, so it never changes.
@@ -83,7 +83,6 @@ Rgba pickColor(const std::array<Rgba, N>& palette, std::int64_t osmId, std::uint
 // The GPU multiplies a texture by the vertex color. White keeps the
 // texture's own colors. Any other tint can only make it darker.
 constexpr Rgba kNoTint{255, 255, 255, 255};
-constexpr Rgba kFootpath{0xd8, 0xc9, 0xa8, 255}; // unpaved paths, from docs/art-direction.md
 
 // How a flat surface looks: a material and a tint.
 struct SurfaceLook {
@@ -110,17 +109,19 @@ SurfaceLook roadLook(const Road& road) {
     if (road.kind == "footway" || road.kind == "pedestrian" || road.kind == "steps") {
         return {Material::SidewalkPavers, kNoTint};
     }
-    return {Material::Plain, kFootpath}; // path, track: packed earth
+    return {Material::Footpath, kNoTint}; // path, track: packed earth and fine gravel
 }
 
 // When a road is drawn. Bigger roads come later, so they cover smaller roads
-// where they meet. Paths, cycleways and footways share step 0. Inside one
-// step the meshes are drawn in Material order (Plain, Asphalt,
-// SidewalkPavers), so that enum order decides which of them wins where they
-// cross: footway pavers cover cycleway asphalt, which covers dirt paths.
+// where they meet. Dirt paths come first of all, at step -1, so paved ways
+// cover them where they cross. (A step is only a sort key, so it may be
+// negative. This way the other steps keep their numbers.) Cycleways and
+// footways share step 0. Inside one step the meshes are drawn in Material
+// order (Asphalt, then SidewalkPavers), so footway pavers cover cycleway
+// asphalt.
 int roadStep(const Road& road) {
     if (!road.drivable) {
-        return 0;
+        return roadLook(road).material == Material::Footpath ? -1 : 0;
     }
     if (road.kind == "living_street") {
         return 1;
@@ -326,7 +327,7 @@ void MeshData::addGroundTriangle(Vec2 a, Vec2 b, Vec2 c, float height, Rgba colo
 Vec2 groundUv(Vec2 ground) {
     // Image row 0 is the top of a texture, and v = 0 is row 0. So v must
     // shrink toward the north for the top of the texture to face north.
-    return {ground.x / kTextureMeters, -ground.y / kTextureMeters};
+    return {ground.x / kGroundTextureMeters, -ground.y / kGroundTextureMeters};
 }
 
 std::optional<SurfaceTexture> materialTexture(Material material) {
@@ -345,6 +346,8 @@ std::optional<SurfaceTexture> materialTexture(Material material) {
         return SurfaceTexture::YardGround;
     case Material::BareEarth:
         return SurfaceTexture::BareEarth;
+    case Material::Footpath:
+        return SurfaceTexture::Footpath;
     }
     return std::nullopt;
 }
