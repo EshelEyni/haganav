@@ -1,6 +1,6 @@
 #pragma once
 
-#include "game/grade_pass.hpp"
+#include "game/gpu_resources.hpp"
 
 #include <raylib.h>
 

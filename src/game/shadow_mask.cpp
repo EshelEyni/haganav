@@ -26,8 +26,10 @@ void ShadowMask::render(const Camera3D& camera, const std::function<void()>& dra
     ready_ = false;
     const int width = GetRenderWidth();
     const int height = GetRenderHeight();
+    // A safety check. If the size is not positive, or the GPU cannot make
+    // the texture, this frame is drawn without shadows.
     if (width <= 0 || height <= 0 || !target_.resize(width * kSupersample, height * kSupersample)) {
-        return; // for example, the window is minimized
+        return;
     }
     const RenderTexture2D& mask = target_.get();
     // A new texture starts with the "point" filter, which does no averaging.

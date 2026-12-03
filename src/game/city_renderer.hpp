@@ -3,6 +3,7 @@
 #include "core/art/surface_textures.hpp"
 #include "core/map/city_map.hpp"
 #include "core/map/city_mesh.hpp"
+#include "game/gpu_resources.hpp"
 #include "game/shadow_mask.hpp"
 
 #include <raylib.h>
@@ -12,27 +13,27 @@
 
 namespace haganav::game {
 
-// One texture in GPU memory. RAII: the constructor uploads it and the
-// destructor frees it. A raylib Texture2D is a plain C struct that holds a
-// GPU id. Two copies would free the same texture twice, so copies are
-// deleted. It cannot move either, so it is built where it lives (in a map).
+// One surface texture in GPU memory. The constructor uploads it, and the
+// UniqueTexture member frees it (RAII). Models keep a pointer to their
+// GpuTexture, so it must never move: its moves are deleted, and it is built
+// where it lives (in a map).
 class GpuTexture {
 public:
     // Uploads `image` with mipmaps: smaller copies that the GPU uses when the
     // camera is far away, so the texture does not shimmer. The texture
     // repeats past its edges and is filtered smoothly.
     explicit GpuTexture(const core::ImageRgba& image);
-    ~GpuTexture();
+    ~GpuTexture() = default;
 
     GpuTexture(const GpuTexture&) = delete;
     GpuTexture& operator=(const GpuTexture&) = delete;
     GpuTexture(GpuTexture&&) = delete;
     GpuTexture& operator=(GpuTexture&&) = delete;
 
-    [[nodiscard]] const Texture2D& texture() const { return texture_; }
+    [[nodiscard]] const Texture2D& texture() const { return texture_.get(); }
 
 private:
-    Texture2D texture_{}; // id 0 means "no texture"
+    UniqueTexture texture_; // id 0 means "no texture"
 };
 
 // One mesh in GPU memory, as a raylib Model. RAII like GpuTexture, but it

@@ -34,28 +34,24 @@ GpuTexture::GpuTexture(const core::ImageRgba& image) {
     // core::Rgba is 4 bytes in R, G, B, A order, like raylib's R8G8B8A8
     // format, so the pixels go to the GPU as they are.
     const std::span<const core::Rgba> pixels = image.pixels();
-    texture_.id = rlLoadTexture(pixels.data(), image.width(), image.height(),
-                                PIXELFORMAT_UNCOMPRESSED_R8G8B8A8, 1);
-    if (texture_.id == 0) {
+    Texture2D texture{};
+    texture.id = rlLoadTexture(pixels.data(), image.width(), image.height(),
+                               PIXELFORMAT_UNCOMPRESSED_R8G8B8A8, 1);
+    if (texture.id == 0) {
         TraceLog(LOG_WARNING, "TEXTURE: upload failed, the surface draws untextured");
         return;
     }
-    texture_.width = image.width();
-    texture_.height = image.height();
-    texture_.mipmaps = 1;
-    texture_.format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8;
-    GenTextureMipmaps(&texture_);
+    texture.width = image.width();
+    texture.height = image.height();
+    texture.mipmaps = 1;
+    texture.format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8;
+    GenTextureMipmaps(&texture);
     // Trilinear filtering blends between pixels and between mipmap sizes.
-    SetTextureFilter(texture_, TEXTURE_FILTER_TRILINEAR);
+    SetTextureFilter(texture, TEXTURE_FILTER_TRILINEAR);
     // Repeat: a UV of 3.25 reads the same pixel as 0.25. World-space UVs
     // run far past 1, so this is what tiles the texture across the city.
-    SetTextureWrap(texture_, TEXTURE_WRAP_REPEAT);
-}
-
-GpuTexture::~GpuTexture() {
-    if (texture_.id != 0) {
-        UnloadTexture(texture_);
-    }
+    SetTextureWrap(texture, TEXTURE_WRAP_REPEAT);
+    texture_ = UniqueTexture(texture); // from here on, texture_ frees it
 }
 
 // raylib frees mesh arrays with its own allocator in UnloadModel(), so the
