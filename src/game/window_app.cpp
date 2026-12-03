@@ -1,0 +1,156 @@
+#include "game/window_app.hpp"
+
+#include "core/camera_rig.hpp"
+#include "core/fixed_timestep.hpp"
+
+#include <raylib.h>
+
+#include <array>
+#include <format>
+#include <string>
+
+namespace haganav::game {
+
+namespace {
+
+// Haganav's own palette: a warm dusk over pale limestone streets.
+constexpr Color kSky{34, 40, 58, 255};
+constexpr Color kGround{205, 192, 164, 255};
+constexpr Color kWall{120, 104, 86, 255};
+constexpr Color kCrate{232, 120, 52, 255};
+constexpr Color kOutline{40, 36, 44, 255};
+constexpr Color kHudText{240, 232, 214, 255};
+constexpr std::array<Color, 4> kBuildingPalette{{
+    {94, 140, 136, 255},  // weathered teal
+    {196, 120, 92, 255},  // terracotta
+    {226, 214, 186, 255}, // cream stone
+    {136, 150, 108, 255}, // sage
+}};
+
+constexpr int kWindowWidth = 1280;
+constexpr int kWindowHeight = 720;
+
+Vector3 toRaylib(core::Vec3 v) {
+    return Vector3{v.x, v.y, v.z};
+}
+
+// RAII guard for the raylib window. The constructor opens it and the
+// destructor closes it, so every way out of runWindowed() closes the window.
+class WindowGuard {
+public:
+    WindowGuard(int width, int height, const char* title) {
+        SetConfigFlags(FLAG_VSYNC_HINT | FLAG_MSAA_4X_HINT | FLAG_WINDOW_RESIZABLE);
+        InitWindow(width, height, title);
+    }
+    ~WindowGuard() { CloseWindow(); }
+
+    WindowGuard(const WindowGuard&) = delete;
+    WindowGuard& operator=(const WindowGuard&) = delete;
+    WindowGuard(WindowGuard&&) = delete;
+    WindowGuard& operator=(WindowGuard&&) = delete;
+};
+
+// Reads the keyboard into an InputState. -1, 0, or +1 on each axis.
+core::InputState readKeyboard() {
+    core::InputState input;
+    const auto axis = [](int negA, int negB, int posA, int posB) {
+        float value = 0.0F;
+        if (IsKeyDown(negA) || IsKeyDown(negB)) {
+            value -= 1.0F;
+        }
+        if (IsKeyDown(posA) || IsKeyDown(posB)) {
+            value += 1.0F;
+        }
+        return value;
+    };
+    input.panX = axis(KEY_A, KEY_LEFT, KEY_D, KEY_RIGHT);
+    input.panY = axis(KEY_S, KEY_DOWN, KEY_W, KEY_UP);
+    return input;
+}
+
+void drawWorld(const core::World& world, float alpha) {
+    DrawPlane(Vector3{0.0F, 0.0F, 0.0F},
+              Vector2{2.0F * core::kTestAreaHalfSize, 2.0F * core::kTestAreaHalfSize}, kGround);
+    DrawGrid(24, 10.0F);
+
+    for (const core::Building& b : world.buildings()) {
+        const Vector3 center = toRaylib(core::groundToRender(b.center, b.height / 2.0F));
+        const Color color =
+            kBuildingPalette.at(static_cast<std::size_t>(b.paletteIndex) % kBuildingPalette.size());
+        // Ground size.x is east-west (render x); size.y is north-south (render z).
+        DrawCube(center, b.size.x, b.height, b.size.y, color);
+        DrawCubeWires(center, b.size.x, b.height, b.size.y, kOutline);
+    }
+
+    // Low walls around the test area.
+    // Same geometry as the physics walls in core::World.
+    constexpr float kWallHeight = 1.5F;
+    constexpr float kThick = core::kTestWallThickness;
+    constexpr float kEdge = core::kTestAreaHalfSize + (kThick / 2.0F);
+    constexpr float kLong = 2.0F * (core::kTestAreaHalfSize + kThick);
+    constexpr float kY = kWallHeight / 2.0F;
+    DrawCube(Vector3{0.0F, kY, -kEdge}, kLong, kWallHeight, kThick, kWall);
+    DrawCube(Vector3{0.0F, kY, kEdge}, kLong, kWallHeight, kThick, kWall);
+    DrawCube(Vector3{-kEdge, kY, 0.0F}, kThick, kWallHeight, kLong, kWall);
+    DrawCube(Vector3{kEdge, kY, 0.0F}, kThick, kWallHeight, kLong, kWall);
+
+    const core::Vec2 crate =
+        core::lerp(world.previousCratePosition(), world.cratePosition(), alpha);
+    const core::Vec2 half = core::World::crateHalfSize();
+    const Vector3 crateCenter = toRaylib(core::groundToRender(crate, half.x));
+    DrawCube(crateCenter, 2.0F * half.x, 2.0F * half.x, 2.0F * half.y, kCrate);
+    DrawCubeWires(crateCenter, 2.0F * half.x, 2.0F * half.x, 2.0F * half.y, kOutline);
+}
+
+} // namespace
+
+int runWindowed(core::World& world) {
+    const WindowGuard window(kWindowWidth, kWindowHeight, "Haganav");
+    core::FixedTimestep timestep;
+    float pendingZoom = 0.0F;
+
+    while (!WindowShouldClose()) {
+        // 1. Input: sample once per rendered frame.
+        core::InputState input = readKeyboard();
+        pendingZoom += GetMouseWheelMove();
+
+        // 2. Simulation: zero or more fixed 60 Hz steps.
+        const int steps = timestep.advance(static_cast<double>(GetFrameTime()));
+        for (int i = 0; i < steps; ++i) {
+            input.zoom = pendingZoom; // the wheel is applied once, in the first step
+            pendingZoom = 0.0F;
+            world.update(input);
+        }
+
+        // 3. Render: interpolate between the last two sim states.
+        const auto alpha = static_cast<float>(timestep.alpha());
+        const core::Vec2 focus =
+            core::lerp(world.previousCameraFocus(), world.cameraFocus(), alpha);
+        const float distance =
+            core::lerp(world.previousCameraDistance(), world.cameraDistance(), alpha);
+        const core::CameraPose pose =
+            core::computeCameraPose(focus, distance, core::kCameraPitchDegrees);
+
+        Camera3D camera{};
+        camera.position = toRaylib(pose.position);
+        camera.target = toRaylib(pose.target);
+        camera.up = Vector3{0.0F, 1.0F, 0.0F};
+        camera.fovy = 45.0F;
+        camera.projection = CAMERA_PERSPECTIVE;
+
+        BeginDrawing();
+        ClearBackground(kSky);
+        BeginMode3D(camera);
+        drawWorld(world, alpha);
+        EndMode3D();
+
+        const std::string hud =
+            std::format("Haganav - test scene   tick {}   WASD pan, wheel zoom", world.tick());
+        DrawText(hud.c_str(), 12, 12, 20, kHudText);
+        DrawFPS(GetScreenWidth() - 100, 12);
+        EndDrawing();
+    }
+    return 0;
+}
+
+} // namespace haganav::game

@@ -175,7 +175,7 @@ A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` ru
 
 ### Branches and PRs
 
-- Never push directly to `main`. Branch protection blocks it.
+- Never push directly to `main`. A hook blocks it (see [Merging](#merging)).
 - One issue → one branch → one PR.
 - Branch name: `<issue-number>-<short-slug>`, for example `12-fixed-timestep`.
 - Use a git worktree per issue so agents can work in parallel: `git worktree add ../haganav-12 -b 12-fixed-timestep`.
@@ -200,6 +200,17 @@ The user does not review. A PR is merged when **both** hold:
 
 All agents share one GitHub account, so GitHub's own "Approve" button does not work for self-made PRs.
 The reviewer instead posts a PR comment that starts with `REVIEW: APPROVED` or `REVIEW: CHANGES REQUESTED`.
+
+The repo is private on a free GitHub plan, so GitHub branch protection is not available.
+Instead, a Claude Code `PreToolUse` hook (`tools/hooks/guard_git.py`) enforces the rules for every agent:
+
+- It blocks `git push` to `main`.
+- It blocks `gh pr merge` unless the `build-test`, `asan`, and `lint` checks all passed
+  and the newest `REVIEW:` comment is `REVIEW: APPROVED`.
+- It blocks `gh pr merge --admin`.
+
+Never work around this hook. If the repo later gets GitHub Pro or becomes public,
+turn on branch protection for `main` with the same three required checks.
 
 Merge with a squash merge and delete the branch:
 

@@ -1,0 +1,60 @@
+#include "core/options.hpp"
+
+#include <doctest/doctest.h>
+
+#include <string_view>
+#include <vector>
+
+using haganav::core::parseOptions;
+
+namespace {
+haganav::core::ParseResult parse(std::vector<std::string_view> args) {
+    return parseOptions(args);
+}
+} // namespace
+
+TEST_CASE("no arguments means windowed mode") {
+    const auto result = parse({});
+    REQUIRE(result.options);
+    CHECK_FALSE(result.options->headless);
+    CHECK(result.error.empty());
+}
+
+TEST_CASE("--headless --frames N is parsed") {
+    const auto result = parse({"--headless", "--frames", "1234"});
+    REQUIRE(result.options);
+    CHECK(result.options->headless);
+    CHECK(result.options->frames == 1234);
+}
+
+TEST_CASE("--headless alone uses the default frame count") {
+    const auto result = parse({"--headless"});
+    REQUIRE(result.options);
+    CHECK(result.options->frames == 600);
+}
+
+TEST_CASE("bad frame counts are rejected") {
+    CHECK_FALSE(parse({"--headless", "--frames"}).options);
+    CHECK_FALSE(parse({"--headless", "--frames", "0"}).options);
+    CHECK_FALSE(parse({"--headless", "--frames", "-5"}).options);
+    CHECK_FALSE(parse({"--headless", "--frames", "12abc"}).options);
+    CHECK_FALSE(parse({"--headless", "--frames", ""}).options);
+}
+
+TEST_CASE("--frames without --headless is an error") {
+    const auto result = parse({"--frames", "10"});
+    CHECK_FALSE(result.options);
+    CHECK_FALSE(result.error.empty());
+}
+
+TEST_CASE("unknown options are rejected with a message") {
+    const auto result = parse({"--fly"});
+    CHECK_FALSE(result.options);
+    CHECK(result.error.find("--fly") != std::string::npos);
+}
+
+TEST_CASE("--help is recognized") {
+    const auto result = parse({"--help"});
+    REQUIRE(result.options);
+    CHECK(result.options->showHelp);
+}
