@@ -4,23 +4,48 @@
 
 namespace haganav::core {
 
-// Limits for the top-down 2.5D camera.
-inline constexpr float kCameraPitchDegrees = 55.0F; // angle above the ground; 90 is straight down
-inline constexpr float kCameraMinDistance = 15.0F;
-inline constexpr float kCameraMaxDistance = 1500.0F; // far enough to see a whole city
-inline constexpr float kCameraDefaultDistance = 90.0F;
-inline constexpr float kCameraCityStartDistance = 350.0F;
+// The camera from docs/art-direction.md: a perspective camera that looks
+// straight down from 70 m. On a 1280 x 800 window it sees about 120 x 75 m
+// of ground. Tall things then lean away from the screen center by
+// themselves, because of the perspective. Nothing fakes that lean.
+inline constexpr float kCameraPitchDegrees = 90.0F; // angle above the ground; 90 is straight down
+inline constexpr float kCameraDefaultDistance = 70.0F;   // meters; straight down, it is the height
+inline constexpr float kCameraDefaultViewHeight = 75.0F; // meters of ground, screen top to bottom
 
-// Where the camera sits and what it looks at, in render space (y up).
+// Vertical field of view: 2 * atan((75 / 2) / 70), about 56.36 degrees.
+// std::atan is not constexpr in C++20, so the value is written out here.
+// A test checks that it matches the formula.
+inline constexpr float kCameraFovyDegrees = 56.36F;
+
+// Zoom limits. Play stays near the default view. The far end is only for
+// looking around the city.
+inline constexpr float kCameraMinViewHeight = 40.0F; // meters of ground at the closest zoom
+// Looking straight down, the view height grows in step with the distance.
+// So the closest distance is the default distance scaled by 40 / 75.
+inline constexpr float kCameraMinDistance =
+    kCameraDefaultDistance * kCameraMinViewHeight / kCameraDefaultViewHeight;
+inline constexpr float kCameraMaxDistance = 1500.0F; // far enough to see a whole city
+
+// Where the camera sits, what it looks at, and which way is up on the
+// screen, in render space (y up).
 struct CameraPose {
     Vec3 position;
     Vec3 target;
+    Vec3 up; // a unit vector at a right angle to the view direction
 };
 
 // Places the camera `distance` meters from the ground point `focus`.
-// The camera sits to the south of the focus and looks north and down at
-// `pitchDegrees` above the horizon. This tilt lets you see building sides.
+// The camera looks down at `pitchDegrees` below the horizon, with north at
+// the top of the screen. At 90 degrees it sits right above the focus.
+// Below 90 degrees it moves south and tilts to look north.
 [[nodiscard]] CameraPose computeCameraPose(Vec2 focus, float distance, float pitchDegrees);
+
+// How much ground a straight-down camera sees, in meters.
+// `height` is the camera height above the ground. `fovyDegrees` is the
+// vertical field of view. `aspect` is the window width divided by its height.
+// The result's x is the east-west size (screen width) and y is the
+// north-south size (screen height).
+[[nodiscard]] Vec2 groundViewSize(float height, float fovyDegrees, float aspect);
 
 // Applies a zoom input (positive zooms in) and keeps the distance in range.
 // Each unit of zoom changes the distance by a fixed fraction, so zoom feels
