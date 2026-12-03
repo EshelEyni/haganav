@@ -1,12 +1,17 @@
 #include "game/city_renderer.hpp"
 
+#include "core/art/canopy_textures.hpp"
 #include "core/art/surface_textures.hpp"
+#include "core/camera_rig.hpp"
 #include "core/map/city_mesh.hpp"
+#include "core/map/plants.hpp"
 #include "core/map/street_details.hpp"
 #include "core/map/sun_shadow.hpp"
 
 #include <rlgl.h>
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -22,11 +27,22 @@ namespace {
 // Every surface texture is painted from this seed, so the city looks the
 // same on every run.
 constexpr std::uint32_t kTextureSeed = 1;
+// The plants grow from this seed, so they stand in the same spots every run.
+constexpr std::uint32_t kPlantSeed = 1;
 
 void drawModels(const std::vector<GpuModel>& models) {
     for (const GpuModel& model : models) {
         model.draw();
     }
+}
+
+// The ground the camera sees. The camera looks straight down
+// (core::kCameraPitchDegrees is 90), so it sits right above its target.
+core::GroundBox groundInView(const Camera3D& camera) {
+    const float aspect =
+        static_cast<float>(GetScreenWidth()) / static_cast<float>(std::max(GetScreenHeight(), 1));
+    return core::groundInView({camera.target.x, -camera.target.z},
+                              camera.position.y - camera.target.y, camera.fovy, aspect);
 }
 
 // Uploads `image` to the GPU and returns the raylib texture. If the upload
@@ -151,10 +167,42 @@ CityRenderer::CityRenderer(const core::CityMap& map) {
     }
     // The shadow shapes only need coverage, so they have no texture.
     addModel(shadowModels_, {core::Material::Plain, core::buildShadowMesh(map.buildings)});
+    addPlants(map);
     // One draw call per model. Weak GPUs (such as Intel UHD 630) need this to stay small.
+    // Plant tiles add up to 3 more each, but only for the few tiles in view.
+    // The texture count includes the canopy atlas and its silhouette.
     TraceLog(LOG_INFO, "CITY: %d models (draw calls), %d textures",
              static_cast<int>(flatModels_.size() + solidModels_.size() + shadowModels_.size()),
-             static_cast<int>(textures_.size()));
+             static_cast<int>(textures_.size()) + 2);
+}
+
+void CityRenderer::addPlants(const core::CityMap& map) {
+    const double start = GetTime();
+    const std::vector<core::Plant> plants = core::placePlants(map, kPlantSeed);
+    const double placed = GetTime();
+    const core::ImageRgba atlas = core::makeCanopyAtlas(kTextureSeed);
+    canopyTexture_.emplace(atlas);
+    canopyShadowTexture_.emplace(core::canopySilhouette(atlas));
+    std::size_t triangles = 0;
+    for (const core::PlantTile& tile : core::buildPlantTiles(plants)) {
+        PlantTileModels& models = plantTiles_.emplace_back();
+        models.bounds = tile.bounds;
+        addModel(models.trunks, tile.meshes.trunks, nullptr);
+        addModel(models.canopies, tile.meshes.canopies, &*canopyTexture_);
+        addModel(models.shadows, tile.meshes.shadows, &*canopyShadowTexture_);
+        triangles += tile.meshes.trunks.triangleCount() + tile.meshes.canopies.triangleCount() +
+                     tile.meshes.shadows.triangleCount();
+    }
+    std::array<int, core::kPlantKindCount> kinds{};
+    for (const core::Plant& plant : plants) {
+        ++kinds.at(static_cast<std::size_t>(plant.kind));
+    }
+    TraceLog(LOG_INFO,
+             "PLANTS: %d (%d trees, %d palms, %d bushes, %d bougainvillea) placed in %.0f ms, "
+             "%d triangles in %d tiles",
+             static_cast<int>(plants.size()), kinds[0], kinds[1], kinds[2], kinds[3],
+             (placed - start) * 1000.0, static_cast<int>(triangles),
+             static_cast<int>(plantTiles_.size()));
 }
 
 const GpuTexture* CityRenderer::textureFor(core::Material material) {
@@ -173,20 +221,38 @@ const GpuTexture* CityRenderer::textureFor(core::Material material) {
 }
 
 void CityRenderer::addModel(std::vector<GpuModel>& models, const core::MaterialMesh& part) {
+    addModel(models, part.mesh, textureFor(part.material));
+}
+
+void CityRenderer::addModel(std::vector<GpuModel>& models, const core::MeshData& mesh,
+                            const GpuTexture* texture) {
     // A local RAII object: if push_back below throws, the destructor still
     // frees the GPU memory.
-    GpuModel model(part.mesh, textureFor(part.material));
+    GpuModel model(mesh, texture);
     if (model.valid()) {
         models.push_back(std::move(model));
     }
 }
 
 void CityRenderer::draw(const Camera3D& camera) {
-    // 1. Every building shadow goes into one mask, as plain coverage. A map
-    // with no buildings casts no shadow, so it skips the mask altogether.
-    const bool hasShadows = !shadowModels_.empty();
+    // Plants are drawn only for the tiles the camera can see.
+    const core::GroundBox view = groundInView(camera);
+    const auto forTilesInView = [&](const auto& drawTile) {
+        for (const PlantTileModels& tile : plantTiles_) {
+            if (core::overlaps(tile.bounds, view)) {
+                drawTile(tile);
+            }
+        }
+    };
+
+    // 1. Every building and plant shadow goes into one mask, as plain
+    // coverage. A map with nothing that casts a shadow skips the mask.
+    const bool hasShadows = !shadowModels_.empty() || !plantTiles_.empty();
     if (hasShadows) {
-        shadowMask_.render(camera, [this] { drawModels(shadowModels_); });
+        shadowMask_.render(camera, [&] {
+            drawModels(shadowModels_);
+            forTilesInView([](const PlantTileModels& tile) { drawModels(tile.shadows); });
+        });
     }
 
     // 2. The ground, land use, sidewalks, curbs and roads. These flat layers lie a few
@@ -209,10 +275,19 @@ void CityRenderer::draw(const Camera3D& camera) {
         shadowMask_.blend();
     }
 
-    // 4. The buildings cover the mask where they stand. So shadows fall on
-    // the ground only, never on walls or roofs.
+    // 4. The buildings and trunks cover the mask where they stand. So shadows
+    // fall on the ground only, never on walls or roofs.
     BeginMode3D(camera);
     drawModels(solidModels_);
+    forTilesInView([](const PlantTileModels& tile) { drawModels(tile.trunks); });
+    // 5. The canopies come after the mask, so their own shadow never darkens
+    // them. Their edges are see-through, so they write no depth: a clear
+    // corner must not hide a lower canopy drawn after it. Core sorts each
+    // tile's canopies lowest first, so a higher canopy still covers a lower
+    // one. They do test depth, so a higher roof still hides a canopy below it.
+    rlDisableDepthMask();
+    forTilesInView([](const PlantTileModels& tile) { drawModels(tile.canopies); });
+    rlEnableDepthMask();
     EndMode3D();
 }
 
