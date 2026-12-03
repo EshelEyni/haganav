@@ -288,6 +288,27 @@ TEST_CASE("roads are flat ribbons that face up, at their layer height") {
     }
 }
 
+TEST_CASE("a road end at a junction stays square, and a dead end is round") {
+    // A 10 m wide road from (0, 0) east to (100, 0). Its end at (0, 0) is a
+    // junction. A round end there would reach 5 m west, past the far side of
+    // a narrower crossing road, and cut its curb.
+    const std::vector<Road> roads{makeRoad("primary", true, {{0, 0}, {100, 0}}, 10.0F)};
+    const std::vector<Vec2> junctions{{0.0F, 0.0F}};
+    const std::vector<MaterialMesh> parts = buildRoadMeshes(roads, junctions);
+    REQUIRE(parts.size() == 1);
+    const MeshData& mesh = parts[0].mesh;
+    // 1 segment x 2 triangles + 1 disc x 8 triangles, at the dead end only.
+    CHECK(mesh.triangleCount() == 2 + 8);
+    float west = 0.0F;
+    float east = 0.0F;
+    for (const Vec3& p : mesh.positions) {
+        west = std::min(west, p.x);
+        east = std::max(east, p.x);
+    }
+    CHECK(west == doctest::Approx(0.0F));   // square
+    CHECK(east == doctest::Approx(105.0F)); // round
+}
+
 TEST_CASE("roads get their material by kind, and bigger roads are drawn later") {
     CHECK(kLandUseLayerHeight < kPathLayerHeight);
     CHECK(kPathLayerHeight < kRoadLayerHeight);

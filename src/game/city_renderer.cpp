@@ -175,7 +175,14 @@ CityRenderer::CityRenderer(const core::CityMap& map) {
     for (const core::MaterialMesh& part : core::buildSidewalkAndCurbMeshes(map)) {
         addModel(flatModels_, part);
     }
-    for (const core::MaterialMesh& part : core::buildRoadMeshes(map.roads)) {
+    // A road end at a junction stays square, like the sidewalks and curbs.
+    const std::vector<core::Junction> junctions = core::findJunctions(map.graph, map.roads);
+    std::vector<core::Vec2> squareEnds;
+    squareEnds.reserve(junctions.size());
+    for (const core::Junction& junction : junctions) {
+        squareEnds.push_back(junction.position);
+    }
+    for (const core::MaterialMesh& part : core::buildRoadMeshes(map.roads, squareEnds)) {
         addModel(flatModels_, part);
     }
     for (const core::MaterialMesh& part : core::buildBuildingMeshes(map.buildings)) {
