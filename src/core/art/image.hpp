@@ -1,0 +1,76 @@
+#pragma once
+
+// A small RGBA picture in memory, and the painters that draw on it.
+// Procedural textures (surface_textures.hpp) are painted with these.
+
+#include "core/art/mulberry32.hpp"
+// Only for Rgba, which lives in city_mesh.hpp for now. #54 moves it to its own header.
+#include "core/map/city_mesh.hpp"
+#include "core/math.hpp"
+
+#include <cstddef>
+#include <span>
+#include <vector>
+
+namespace haganav::core {
+
+// The raylib layer hands pixels() straight to the GPU, so Rgba must be
+// exactly 4 bytes with no padding.
+static_assert(sizeof(Rgba) == 4);
+
+// A width x height picture. Row 0 is the top row, and pixel (x, y) is at
+// index y * width + x. raylib's Image uses the same layout.
+//
+// The image is always opaque. blend() mixes colors and keeps alpha at 255.
+class ImageRgba {
+public:
+    // A picture filled with one color. A size below 1 becomes 1, so the
+    // image is never empty.
+    ImageRgba(int width, int height, Rgba fill);
+
+    [[nodiscard]] int width() const { return width_; }
+    [[nodiscard]] int height() const { return height_; }
+    [[nodiscard]] std::span<const Rgba> pixels() const { return pixels_; }
+
+    // The pixel at (x, y). Coordinates wrap around the edges, so x = -1 is
+    // the last column and x = width is the first one again.
+    [[nodiscard]] Rgba at(int x, int y) const;
+
+    // Paint `color` over pixel (x, y). The color's alpha says how see-through
+    // the paint is. `coverage` (0 to 1) says how much of the pixel the shape
+    // covers. Coordinates wrap like at().
+    //
+    // Every painter below goes through here. A shape that runs off the right
+    // edge comes back in on the left. That is why the textures tile with no seam.
+    void blend(int x, int y, Rgba color, float coverage = 1.0F);
+
+private:
+    [[nodiscard]] std::size_t indexOf(int x, int y) const;
+
+    int width_;
+    int height_;
+    std::vector<Rgba> pixels_;
+};
+
+// The painters. Positions and sizes are in pixels, and fractions are fine:
+// a pixel that a shape only partly covers gets a lighter coat of paint
+// (anti-aliasing). Here Vec2 holds pixel coordinates, with y pointing down.
+//
+// A shape that is larger than the image is cut to the image size, so no
+// painter ever paints the same pixel twice.
+
+// A rectangle with its top-left corner at `topLeft`.
+void fillRect(ImageRgba& image, Vec2 topLeft, Vec2 size, Rgba color);
+
+// An ellipse with half-axes `radii`, turned by `angle` radians.
+void fillEllipse(ImageRgba& image, Vec2 center, Vec2 radii, float angle, Rgba color);
+
+// A line `width` pixels wide through all `points`, in order.
+void strokePolyline(ImageRgba& image, std::span<const Vec2> points, float width, Rgba color);
+
+// `count` small square dots at random places. Each dot gets a random color
+// from `colors` and a random size from minSize to maxSize.
+void speckle(ImageRgba& image, Mulberry32& rng, int count, std::span<const Rgba> colors,
+             float minSize, float maxSize);
+
+} // namespace haganav::core
