@@ -168,12 +168,16 @@ const houses = buildings.map(b => {
   return { p, A, flat, h: flat ? 7 + rnd() * 3 : 5.6 + rnd() * 2.2, wall: pick(WALLS), tile: Math.floor(rnd() * tilePats.length), c: centroid(p) };
 });
 
-// Shadows first, as one soft layer.
-ctx.fillStyle = 'rgba(22,20,24,0.52)';
-houses.forEach(b => { ctx.beginPath(); const s = [SUN.x * b.h, SUN.y * b.h];
+// Shadows go into one mask first. The mask is blended over the ground once (below, after the trees),
+// so overlapping shadows never get darker.
+const shadowMask = document.createElement('canvas'); shadowMask.width = W; shadowMask.height = H;
+const sctx = shadowMask.getContext('2d'); sctx.fillStyle = '#000';
+// Every piece must wind the same way. With mixed windings the 'nonzero' fill cancels out and nothing shows.
+function orient(pts) { let A = 0; for (let i = 0; i < pts.length; i++) { const u = pts[i], v = pts[(i + 1) % pts.length]; A += u[0] * v[1] - v[0] * u[1]; } return A < 0 ? pts.slice().reverse() : pts; }
+houses.forEach(b => { sctx.beginPath(); const s = [SUN.x * b.h, SUN.y * b.h];
   for (let i = 0; i < b.p.length; i++) { const a = b.p[i], c = b.p[(i + 1) % b.p.length];
-    [a, c, add(c, s), add(a, s)].forEach((q, k) => { const z = scr(q); k ? ctx.lineTo(z[0], z[1]) : ctx.moveTo(z[0], z[1]); }); ctx.closePath(); }
-  b.p.forEach((q, k) => { const z = scr(add(q, s)); k ? ctx.lineTo(z[0], z[1]) : ctx.moveTo(z[0], z[1]); }); ctx.closePath(); ctx.fill('nonzero'); });
+    orient([a, c, add(c, s), add(a, s)]).forEach((q, k) => { const z = scr(q); k ? sctx.lineTo(z[0], z[1]) : sctx.moveTo(z[0], z[1]); }); sctx.closePath(); }
+  orient(b.p.map(q => add(q, s))).forEach((q, k) => { const z = scr(q); k ? sctx.lineTo(z[0], z[1]) : sctx.moveTo(z[0], z[1]); }); sctx.closePath(); sctx.fill('nonzero'); });
 
 // Trees and bushes: placed in free space (not on roads, not inside houses).
 const trees = [];
@@ -186,7 +190,10 @@ for (let x = -70; x < 70; x += 6.5) for (let y = -46; y < 46; y += 6.5) {
   trees.push({ p, kind: near && rnd() < 0.5 ? 'palm' : pick(['tree', 'tree', 'bush', 'bougainvillea']), h: 3 + rnd() * 4 });
 }
 trees.forEach(t => { const s = [SUN.x * t.h, SUN.y * t.h]; const q = scr(add(t.p, s));
-  const rr = t.kind === 'palm' ? 2.4 : t.kind === 'tree' ? 2.0 : 1.0; ctx.fillStyle = 'rgba(22,20,24,0.45)'; ctx.beginPath(); ctx.ellipse(q[0], q[1], rr * S, rr * 0.8 * S, 0.5, 0, 7); ctx.fill(); });
+  const rr = t.kind === 'palm' ? 2.4 : t.kind === 'tree' ? 2.0 : 1.0; sctx.beginPath(); sctx.ellipse(q[0], q[1], rr * S, rr * 0.8 * S, 0.5, 0, 7); sctx.fill(); });
+// Blend the whole mask once, in the shadow color.
+sctx.globalCompositeOperation = 'source-in'; sctx.fillStyle = 'rgb(22,20,24)'; sctx.fillRect(0, 0, W, H);
+ctx.globalAlpha = 0.52; ctx.drawImage(shadowMask, 0, 0); ctx.globalAlpha = 1;
 
 // Draw houses far-from-center first, so nearer roofs overlap correctly.
 houses.sort((a, b) => len(b.c) - len(a.c));
@@ -406,7 +413,7 @@ bar(34, H - 36, 0.33, '#8fb4d6', '#3d6390', 'שריון');
 { const cx = W - 108, cy = H - 108, R = 88, k = R / 330;
   ctx.save(); ctx.beginPath(); ctx.arc(cx, cy, R, 0, 7); ctx.fillStyle = 'rgba(150,140,120,0.92)'; ctx.fill(); ctx.clip();
   MINIMAP.forEach(r => { ctx.beginPath(); r.p.forEach((p, i) => { const x = cx + p[0] * k, y = cy - p[1] * k; i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
-    ctx.strokeStyle = r.k === 'tertiary' || r.k === 'secondary' || r.k === 'primary' ? '#3b3f47' : '#6b6f78'; ctx.lineWidth = r.k === 'tertiary' || r.k === 'secondary' ? 4 : 2.2; ctx.stroke(); });
+    ctx.strokeStyle = r.k === 'tertiary' || r.k === 'secondary' || r.k === 'primary' ? '#3b3f47' : '#6b6f78'; ctx.lineWidth = r.k === 'tertiary' || r.k === 'secondary' || r.k === 'primary' ? 4 : 2.2; ctx.stroke(); });
   ctx.fillStyle = 'rgba(255,255,255,0.25)'; ctx.fillRect(cx - 120 * k / 2 * 1, cy - 75 * k / 2, 120 * k, 75 * k);
   ctx.restore();
   ctx.strokeStyle = '#141018'; ctx.lineWidth = 5; ctx.beginPath(); ctx.arc(cx, cy, R, 0, 7); ctx.stroke();

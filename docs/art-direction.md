@@ -29,6 +29,8 @@ with a few strong colors that matter for play.
 
 - Perspective camera that looks **straight down** (pitch 90°).
 - Default view: about **120 × 75 m** of ground on a 1280 × 800 window (about 10–11 pixels per meter).
+- Camera height: **70 m** above the ground. For a 75 m tall view, that is a vertical field of view of about 56°
+  (`2·atan(37.5 / 70)`). A point `h` m high then shows `70 / (70 − h)` times as far from the screen center as its foot.
 - Because the camera looks straight down with perspective, tall things lean away from the screen center.
   As the camera moves, roofs slide and walls swing into view. This is what makes the city feel 3D. Do not fake it.
 - Zoom stays close. Zooming far out is for looking around, not for play.

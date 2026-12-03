@@ -25,4 +25,5 @@ Open `mock.html` in a browser. Or make a PNG with headless Microsoft Edge (Git B
 
 - The mockup uses the system font (Segoe UI). The game uses its own bundled font (see `assets/CREDITS.md`).
 - Where the mockup and `docs/art-direction.md` differ, the doc wins.
-  For example, the mockup lets overlapping shadows get a little darker. The game must not.
+  For example, the mockup draws car and lamp-pole shadows on their own, a little lighter.
+  The game puts every shadow into one mask.
