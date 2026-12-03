@@ -14,9 +14,9 @@
 namespace haganav::game {
 
 // One surface texture in GPU memory. The constructor uploads it, and the
-// UniqueTexture member frees it (RAII). Models keep a pointer to their
-// GpuTexture, so it must never move: its moves are deleted, and it is built
-// where it lives (in a map).
+// UniqueTexture member frees it (RAII). Models borrow its GPU id, and
+// CityRenderer hands out pointers to it. So it stays where it is made: its
+// moves are deleted, and it is built in place (in a map).
 class GpuTexture {
 public:
     // Uploads `image` with mipmaps: smaller copies that the GPU uses when the
