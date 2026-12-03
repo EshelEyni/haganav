@@ -33,6 +33,11 @@ constexpr float kMinHipFill = 0.85F;      // footprint area / box area; less is 
 constexpr float kRoofSlope = 0.6F;        // meters up per meter inward (about 31 degrees)
 constexpr float kMaxRoofRise = 2.4F;      // meters from the eaves to the ridge
 
+// drawnHeight never squeezes a house that can get a hip roof. So a hip roof
+// keeps its real shape, and its ridge stays below kMaxDrawnHeight. The
+// compiler checks this, so a change to the numbers cannot break it quietly.
+static_assert(kMaxHipWallHeight + kMaxRoofRise <= kFullHeightLimit);
+
 // Salts for buildingNoise, one per decision.
 constexpr std::uint32_t kHeightSalt = 1;
 constexpr std::uint32_t kRoofSalt = 2;
@@ -113,6 +118,22 @@ float estimateHeight(float footprintArea, std::int64_t osmId) {
     return 8.0F + (4.0F * growth) + (3.0F * t); // 8 to 15 m
 }
 
+float drawnHeight(float height) {
+    if (height <= kFullHeightLimit) {
+        return height;
+    }
+    // Squeeze only the part above the limit, with
+    //     squeezed = room * (1 - e^(-extra / room)).
+    // Near the limit this grows just like `extra` (its slope is 1), so there
+    // is no sudden kink. Further up it bends over. It comes closer and closer
+    // to `room` but never passes it. A bigger `extra` always gives a bigger
+    // (or, once float runs out of digits, equal) result, so the order of
+    // heights is kept.
+    constexpr float kRoom = kMaxDrawnHeight - kFullHeightLimit;
+    const float extra = height - kFullHeightLimit;
+    return kFullHeightLimit + (kRoom * (1.0F - std::exp(-extra / kRoom)));
+}
+
 std::optional<OrientedBox> orientedBox(std::span<const Vec2> ring) {
     std::optional<OrientedBox> best;
     float bestArea = std::numeric_limits<float>::infinity();
@@ -159,9 +180,12 @@ std::optional<OrientedBox> orientedBox(std::span<const Vec2> ring) {
 
 BuildingShape shapeBuilding(const MapBuilding& building) {
     const float area = std::abs(signedArea2(building.footprint)) / 2.0F;
-    BuildingShape flat;
-    flat.wallHeight =
+    const float height =
         hasGuessedHeight(building) ? estimateHeight(area, building.osmId) : building.height;
+    // Squeeze the height first, and build everything else on top of it. Then
+    // a hip roof always starts at the top of the walls that are drawn.
+    BuildingShape flat;
+    flat.wallHeight = drawnHeight(height);
     flat.topHeight = flat.wallHeight;
     if (chooseRoof(building, area, flat.wallHeight) == RoofShape::Flat) {
         return flat;

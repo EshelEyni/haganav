@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <numbers>
 #include <optional>
 #include <string>
@@ -105,14 +106,110 @@ TEST_CASE("height rules: sheds, houses, and taller big footprints") {
     CHECK(highest - lowest > 2.0F); // houses vary, they are not all one height
 }
 
-TEST_CASE("a building keeps a real height from OSM") {
+TEST_CASE("drawn height: low buildings keep their real height") {
+    // A plain loop, because doctest here has no GENERATE.
+    for (int tenths = 0; tenths <= 120; ++tenths) {
+        const float height = static_cast<float>(tenths) / 10.0F;
+        CAPTURE(height);
+        CHECK(drawnHeight(height) == height);
+    }
+    CHECK(drawnHeight(kFullHeightLimit) == kFullHeightLimit);
+}
+
+TEST_CASE("drawn height: tall buildings are squeezed and stay under the cap") {
+    for (int meters = 13; meters <= 2000; ++meters) {
+        const float height = static_cast<float>(meters);
+        CAPTURE(height);
+        CHECK(drawnHeight(height) < height);
+        CHECK(drawnHeight(height) > kFullHeightLimit);
+        CHECK(drawnHeight(height) <= kMaxDrawnHeight);
+    }
+    CHECK(drawnHeight(std::numeric_limits<float>::max()) <= kMaxDrawnHeight);
+    CHECK(drawnHeight(std::numeric_limits<float>::infinity()) <= kMaxDrawnHeight);
+
+    // The heights in the Rosh HaAyin map, and what gets drawn for them.
+    CHECK(drawnHeight(15.0F) == doctest::Approx(14.8F).epsilon(0.01));
+    CHECK(drawnHeight(30.0F) == doctest::Approx(23.4F).epsilon(0.01));
+    CHECK(drawnHeight(48.0F) == doctest::Approx(27.6F).epsilon(0.01));
+    CHECK(drawnHeight(66.0F) == doctest::Approx(29.1F).epsilon(0.01));
+
+    // Just above the limit the curve has no kink: it still grows almost
+    // meter for meter.
+    CHECK(drawnHeight(kFullHeightLimit + 0.5F) ==
+          doctest::Approx(kFullHeightLimit + 0.5F).epsilon(0.001));
+}
+
+TEST_CASE("drawn height keeps the order of heights") {
+    // Every step up in real height is a step up in drawn height, across all
+    // heights a real building can have.
+    float previous = drawnHeight(0.0F);
+    for (int tenths = 1; tenths <= 1500; ++tenths) {
+        const float height = static_cast<float>(tenths) / 10.0F;
+        CAPTURE(height);
+        const float drawn = drawnHeight(height);
+        CHECK(drawn > previous);
+        previous = drawn;
+    }
+    // Far above any real building, float runs out of digits. The order can
+    // then tie, but it never flips.
+    for (int meters = 150; meters <= 10000; ++meters) {
+        const float drawn = drawnHeight(static_cast<float>(meters));
+        CHECK(drawn >= previous);
+        previous = drawn;
+    }
+    // The towers stay clearly taller than the 30 m blocks near them.
+    CHECK(drawnHeight(66.0F) - drawnHeight(30.0F) > 5.0F);
+}
+
+TEST_CASE("a building keeps a real height from OSM, squeezed when it is tall") {
     MapBuilding block = house(rectangle(30, 15, 0, {}));
     block.kind = "apartments";
-    block.height = 27.0F;
-    const BuildingShape shape = shapeBuilding(block);
-    CHECK(shape.wallHeight == 27.0F);
-    CHECK(shape.topHeight == 27.0F);
+    block.height = 11.0F;
+    BuildingShape shape = shapeBuilding(block);
+    CHECK(shape.wallHeight == 11.0F);
+    CHECK(shape.topHeight == 11.0F);
     CHECK(shape.roof == RoofShape::Flat);
+
+    block.height = 66.0F;
+    shape = shapeBuilding(block);
+    CHECK(shape.wallHeight == drawnHeight(66.0F));
+    CHECK(shape.topHeight == shape.wallHeight);
+    CHECK(shape.roof == RoofShape::Flat);
+}
+
+TEST_CASE("no building shape goes above the cap, and hip roofs sit on their walls") {
+    const std::vector<float> heights{3.0F, 6.0F, 8.0F, 9.0F, 12.0F, 15.0F, 30.0F, 66.0F, 500.0F};
+    const std::vector<std::string> kinds{"yes", "house", "apartments", "commercial"};
+    for (const float height : heights) {
+        for (const std::string& kind : kinds) {
+            for (std::int64_t id = 0; id < 40; ++id) {
+                // Small, medium and big footprints, so every height rule runs.
+                for (const float length : {6.0F, 14.0F, 60.0F}) {
+                    MapBuilding b = house(rectangle(length, length * 0.7F, 0.2F, {}), id);
+                    b.kind = kind;
+                    b.height = height;
+                    const BuildingShape shape = shapeBuilding(b);
+                    CHECK(shape.wallHeight > 0.0F);
+                    CHECK(shape.wallHeight <= shape.topHeight);
+                    CHECK(shape.topHeight <= kMaxDrawnHeight);
+                    if (shape.roof != RoofShape::Hip) {
+                        continue;
+                    }
+                    // A hip house is low, so it is never squeezed. And the
+                    // lowest edge of its roof is exactly the top of its walls.
+                    CHECK(shape.wallHeight <= kFullHeightLimit);
+                    if (!hasGuessedHeight(b)) {
+                        CHECK(shape.wallHeight == height);
+                    }
+                    float lowest = shape.topHeight;
+                    for (const Triangle3& t : hipRoofTriangles(b.footprint, shape)) {
+                        lowest = std::min({lowest, t.a.y, t.b.y, t.c.y});
+                    }
+                    CHECK(lowest == doctest::Approx(shape.wallHeight));
+                }
+            }
+        }
+    }
 }
 
 TEST_CASE("roof choice: most small houses get a hip roof, the rest are flat") {

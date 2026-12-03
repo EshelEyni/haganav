@@ -33,7 +33,18 @@ with a few strong colors that matter for play.
   (`2·atan(37.5 / 70)`). A point `h` m high then shows `70 / (70 − h)` times as far from the screen center as its foot.
 - Because the camera looks straight down with perspective, tall things lean away from the screen center.
   As the camera moves, roofs slide and walls swing into view. This is what makes the city feel 3D. Do not fake it.
+- **Drawn building heights.** The camera is only 70 m up, and real towers in Rosh HaAyin are 66 m tall.
+  So buildings are drawn with a squeezed height:
+  - Up to **12 m**, a building is drawn at its real height. That covers houses and low blocks.
+  - Above 12 m, the extra height `x` (the meters above 12 m) is squeezed to `18·(1 − e^(−x/18))`.
+    The curve starts at the real slope, so there is no kink at 12 m. It bends over and never passes **30 m**.
+  - A taller building is always drawn taller, so towers still stand out. For example, 15 m is drawn as 14.8 m,
+    30 m as 23.4 m, 48 m as 27.6 m and 66 m as 29.1 m.
+  - Shadows and everything else that needs a building's height use the drawn height, never the real one.
+    The rule is `drawnHeight()` in `src/core/map/building_shape.hpp`.
 - Zoom stays close. Zooming far out is for looking around, not for play.
+- The closest zoom keeps the camera at least **15 m** above the highest drawn roof. That puts it 45 m up,
+  where it sees about 48 m of ground from top to bottom.
 
 ## Light and shadow
 
