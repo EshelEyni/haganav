@@ -31,8 +31,17 @@ The user does not review PRs. You are the only quality gate besides CI. Be stric
 4. You may check out the branch in a separate worktree and build or run it to confirm a suspicion.
 5. Post your verdict as one PR comment with `gh pr comment <PR> --body-file <file>`.
    The first line must be exactly one of:
-   - `REVIEW: APPROVED`
+   - `REVIEW: APPROVED <head-sha>`
    - `REVIEW: CHANGES REQUESTED`
+
+   `<head-sha>` is the commit you reviewed. Get it right before you post:
+   ```
+   gh pr view <PR> --json headRefOid --jq .headRefOid
+   ```
+   Example first line: `REVIEW: APPROVED 3f9c2a1b7d...` (the full 40-character SHA is best).
+   The merge hook accepts the approval only if this SHA matches the PR's current head.
+   A plain `REVIEW: APPROVED` with no SHA does not count.
+   If the head changed while you reviewed, review the new commits first.
 
    Then list findings. For each: file and line, the problem, and a suggested fix.
    Mark each as **blocking** or **nit**. Only blocking findings stop approval.
