@@ -1,5 +1,6 @@
 #include "core/map/city_mesh.hpp"
 
+#include "core/map/building_shape.hpp"
 #include "core/map/triangulate.hpp"
 
 #include <algorithm>
@@ -9,26 +10,41 @@
 #include <numbers>
 #include <span>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace haganav::core {
 
 namespace {
 
-// Haganav's city palette: warm limestone, sun-bleached plaster, and dusty greens.
-constexpr std::array<Rgba, 6> kBuildingPalette{{
-    {226, 214, 190, 255}, // limestone
-    {236, 228, 212, 255}, // white plaster
-    {204, 184, 156, 255}, // sand
-    {184, 196, 190, 255}, // pale sage
-    {214, 170, 140, 255}, // clay
-    {190, 196, 210, 255}, // concrete blue-grey
+// Building colors from docs/art-direction.md. Each building picks one
+// wall color and one tile color by its OSM id, so it never changes.
+constexpr std::array<Rgba, 6> kWallPalette{{
+    {0xb9, 0xb0, 0x9c, 255}, // stone and plaster
+    {0xad, 0xa1, 0x8a, 255},
+    {0xc0, 0xba, 0xae, 255},
+    {0xa8, 0x9b, 0x84, 255},
+    {0xb3, 0xab, 0x98, 255},
+    {0x9f, 0x98, 0x8a, 255},
 }};
-constexpr Rgba kRoofTint{250, 244, 232, 255};
+constexpr std::array<Rgba, 4> kTilePalette{{
+    {0x8e, 0x4a, 0x36, 255}, // weathered red roof tiles
+    {0x84, 0x43, 0x2f, 255},
+    {0x97, 0x56, 0x3e, 255},
+    {0x7a, 0x42, 0x32, 255},
+}};
+constexpr Rgba kConcrete{0x9d, 0x98, 0x8e, 255}; // flat roof slab
+constexpr Rgba kParapet{0xb8, 0xb2, 0xa6, 255};  // the low wall around a flat roof
 
-// Direction of the sun, used to shade walls. It comes from the south-west,
-// and points from the ground toward the sun (render space, y up).
-constexpr Vec3 kSun{-0.45F, 0.80F, 0.40F};
+// Salts for buildingNoise, so the wall color and the tile color are unrelated.
+constexpr std::uint32_t kWallColorSalt = 101;
+constexpr std::uint32_t kTileColorSalt = 102;
+
+// The sun is in the south-west. This points along the ground toward it.
+// Shadows fall the other way: 0.50 m east and 0.36 m north per meter of height.
+constexpr Vec2 kTowardSun{-0.50F, -0.36F};
+// A wall or roof face turned fully away from the sun is this much darker.
+constexpr float kMaxSunDarkening = 0.28F;
 
 Rgba scale(Rgba c, float factor) {
     const auto channel = [factor](std::uint8_t v) {
@@ -37,26 +53,23 @@ Rgba scale(Rgba c, float factor) {
     return {channel(c.r), channel(c.g), channel(c.b), c.a};
 }
 
-Rgba multiply(Rgba c, Rgba tint) {
-    const auto channel = [](std::uint8_t a, std::uint8_t b) {
-        return static_cast<std::uint8_t>((static_cast<unsigned>(a) * b) / 255U);
-    };
-    return {channel(c.r, tint.r), channel(c.g, tint.g), channel(c.b, tint.b), c.a};
+// Brightness of a wall or a roof face whose outward direction on the ground
+// is `facing`. It is 1 when the face looks at the sun, and it falls smoothly
+// to 1 - kMaxSunDarkening when the face looks away.
+float sunShade(Vec2 facing) {
+    const float length = std::hypot(facing.x, facing.y) * std::hypot(kTowardSun.x, kTowardSun.y);
+    if (length <= 0.0F) {
+        return 1.0F;
+    }
+    const float cosine = ((facing.x * kTowardSun.x) + (facing.y * kTowardSun.y)) / length;
+    return 1.0F - (kMaxSunDarkening * (1.0F - cosine) / 2.0F);
 }
 
-// Brightness of a surface with the given unit normal.
-float shade(Vec3 normal) {
-    const float len = std::sqrt((kSun.x * kSun.x) + (kSun.y * kSun.y) + (kSun.z * kSun.z));
-    const float dot = ((normal.x * kSun.x) + (normal.y * kSun.y) + (normal.z * kSun.z)) / len;
-    return 0.62F + (0.38F * std::max(0.0F, dot));
-}
-
-Rgba buildingColor(const MapBuilding& b) {
-    // The same building always gets the same color: pick by OSM id.
-    // Converting to unsigned is always defined (it wraps), while -osmId would
-    // overflow, which is undefined behavior, for the smallest int64 value.
-    const auto index = static_cast<std::uint64_t>(b.osmId) % kBuildingPalette.size();
-    return kBuildingPalette.at(static_cast<std::size_t>(index));
+// One color from a palette, picked by the building's OSM id.
+template <std::size_t N>
+Rgba pickColor(const std::array<Rgba, N>& palette, std::int64_t osmId, std::uint32_t salt) {
+    const auto index = static_cast<std::size_t>(buildingNoise(osmId, salt) * static_cast<float>(N));
+    return palette.at(std::min(index, N - 1));
 }
 
 bool isMajorRoad(std::string_view kind) {
@@ -140,6 +153,102 @@ void addDisc(MeshData& mesh, Vec2 center, float radius, float height, Rgba color
     }
 }
 
+// Adds one wall quad per edge of a counter-clockwise ring, from `bottom` up
+// to `top`. Outer walls face out of the ring. The inner side of a parapet
+// faces in, toward the middle of the roof.
+void addWalls(MeshData& mesh, std::span<const Vec2> ring, float bottom, float top, Rgba color,
+              bool facingOut) {
+    for (std::size_t i = 0; i < ring.size(); ++i) {
+        Vec2 a = ring[i];
+        Vec2 c = ring[(i + 1) % ring.size()];
+        if (!facingOut) {
+            std::swap(a, c); // now the inside of the ring is on the right
+        }
+        const float dx = c.x - a.x;
+        const float dy = c.y - a.y;
+        if (dx == 0.0F && dy == 0.0F) {
+            continue;
+        }
+        // The wall faces the right side of the edge a -> c: the ground
+        // direction (dy, -dx). Listing the quad as a0, c0, c1, a1 makes the
+        // triangles face that way.
+        const Rgba shaded = scale(color, sunShade({dy, -dx}));
+        const Vec3 a0 = groundToRender(a, bottom);
+        const Vec3 c0 = groundToRender(c, bottom);
+        const Vec3 c1 = groundToRender(c, top);
+        const Vec3 a1 = groundToRender(a, top);
+        mesh.addTriangle(a0, c0, c1, shaded);
+        mesh.addTriangle(a0, c1, a1, shaded);
+    }
+}
+
+// The left (inner) normal of the edge a -> b, or zero for an empty edge.
+Vec2 innerNormal(Vec2 a, Vec2 b) {
+    const float length = std::hypot(b.x - a.x, b.y - a.y);
+    if (length <= 0.0F) {
+        return {};
+    }
+    return {-(b.y - a.y) / length, (b.x - a.x) / length};
+}
+
+// The counter-clockwise ring moved `inset` meters inward. Each corner moves
+// along the middle direction of its two edges, so the band between the two
+// rings is equally wide everywhere. Very sharp corners would shoot far
+// away, so a corner never moves more than twice the inset.
+std::vector<Vec2> insetRing(std::span<const Vec2> ring, float inset) {
+    const std::size_t n = ring.size();
+    std::vector<Vec2> inner;
+    inner.reserve(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        const Vec2 p = ring[i];
+        const Vec2 n1 = innerNormal(ring[(i + n - 1) % n], p);
+        const Vec2 n2 = innerNormal(p, ring[(i + 1) % n]);
+        const Vec2 sum{n1.x + n2.x, n1.y + n2.y};
+        const float length = std::hypot(sum.x, sum.y);
+        if (length <= 0.0F) {
+            inner.push_back(p); // the ring turns right back: leave the corner
+            continue;
+        }
+        const Vec2 middle{sum.x / length, sum.y / length};
+        const float cosine = std::max(
+            {(middle.x * n1.x) + (middle.y * n1.y), (middle.x * n2.x) + (middle.y * n2.y), 0.5F});
+        inner.push_back({p.x + (middle.x * inset / cosine), p.y + (middle.y * inset / cosine)});
+    }
+    return inner;
+}
+
+// A flat concrete roof a little below the wall tops, and a parapet around it.
+void addFlatRoof(MeshData& mesh, std::span<const Vec2> ring, float top) {
+    // A very low building keeps its slab well above the ground.
+    const float slab = std::max(top - kParapetHeight, top / 2.0F);
+    addFlatPolygon(mesh, ring, slab, kConcrete);
+
+    const std::vector<Vec2> inner = insetRing(ring, kParapetWidth);
+    for (std::size_t i = 0; i < ring.size(); ++i) {
+        const std::size_t j = (i + 1) % ring.size();
+        // a, c, c', a' turns left at every corner, so the band faces up.
+        const Vec3 a = groundToRender(ring[i], top);
+        const Vec3 c = groundToRender(ring[j], top);
+        const Vec3 cInner = groundToRender(inner[j], top);
+        const Vec3 aInner = groundToRender(inner[i], top);
+        mesh.addTriangle(a, c, cInner, kParapet);
+        mesh.addTriangle(a, cInner, aInner, kParapet);
+    }
+    addWalls(mesh, inner, slab, top, kParapet, false);
+}
+
+// The sloped faces of a hip roof, each shaded by the way it faces the sun.
+void addHipRoof(MeshData& mesh, std::span<const Vec2> ring, const BuildingShape& shape, Rgba tile) {
+    for (const Triangle3& t : hipRoofTriangles(ring, shape)) {
+        // The face normal is the cross product (b - a) x (c - a). Its x and z
+        // parts tell which way the face looks along the ground (z = -north).
+        const Vec3 u{t.b.x - t.a.x, t.b.y - t.a.y, t.b.z - t.a.z};
+        const Vec3 v{t.c.x - t.a.x, t.c.y - t.a.y, t.c.z - t.a.z};
+        const Vec2 facing{(u.y * v.z) - (u.z * v.y), -((u.x * v.y) - (u.y * v.x))};
+        mesh.addTriangle(t.a, t.b, t.c, scale(tile, sunShade(facing)));
+    }
+}
+
 } // namespace
 
 void MeshData::addTriangle(Vec3 a, Vec3 b, Vec3 c, Rgba color) {
@@ -155,32 +264,14 @@ MeshData buildBuildingMesh(std::span<const MapBuilding> buildings) {
         if (ring.size() < 3 || b.height <= 0.0F) {
             continue;
         }
-        const Rgba base = buildingColor(b);
-
-        // Walls. The footprint is counter-clockwise, so the outside of each
-        // edge a -> b is on its right. Listing the quad as a0, b0, b1, a1
-        // makes it face outward.
-        for (std::size_t i = 0; i < ring.size(); ++i) {
-            const Vec2 a = ring[i];
-            const Vec2 c = ring[(i + 1) % ring.size()];
-            const float dx = c.x - a.x;
-            const float dy = c.y - a.y;
-            const float len = std::sqrt((dx * dx) + (dy * dy));
-            if (len <= 0.0F) {
-                continue;
-            }
-            // Outward normal on the ground is (dy, -dx); in render space y -> -z.
-            const Vec3 normal{dy / len, 0.0F, dx / len};
-            const Rgba wall = scale(base, shade(normal));
-            const Vec3 a0 = groundToRender(a, 0.0F);
-            const Vec3 b0 = groundToRender(c, 0.0F);
-            const Vec3 b1 = groundToRender(c, b.height);
-            const Vec3 a1 = groundToRender(a, b.height);
-            mesh.addTriangle(a0, b0, b1, wall);
-            mesh.addTriangle(a0, b1, a1, wall);
+        const BuildingShape shape = shapeBuilding(b);
+        addWalls(mesh, ring, 0.0F, shape.wallHeight,
+                 pickColor(kWallPalette, b.osmId, kWallColorSalt), true);
+        if (shape.roof == RoofShape::Hip) {
+            addHipRoof(mesh, ring, shape, pickColor(kTilePalette, b.osmId, kTileColorSalt));
+        } else {
+            addFlatRoof(mesh, ring, shape.wallHeight);
         }
-
-        addFlatPolygon(mesh, ring, b.height, multiply(scale(base, shade({0, 1, 0})), kRoofTint));
     }
     return mesh;
 }

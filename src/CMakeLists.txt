@@ -3,6 +3,7 @@ add_library(haganav_core STATIC
     core/camera_rig.cpp
     core/fixed_timestep.cpp
     core/headless.cpp
+    core/map/building_shape.cpp
     core/map/city_mesh.cpp
     core/map/city_map.cpp
     core/map/street_labels.cpp

@@ -40,7 +40,10 @@ inline constexpr float kPathLayerHeight = 0.12F;
 inline constexpr float kRoadLayerHeight = 0.18F;
 inline constexpr float kMajorRoadLayerHeight = 0.24F;
 
-// Extruded buildings: one wall quad per footprint edge, and a flat roof.
+// Extruded buildings: one wall quad per footprint edge, and a roof. Each
+// building gets the height and roof that shapeBuilding() picks: a red-tile
+// hip roof, or a flat concrete roof with a parapet. Walls and tiled roof
+// faces are darker when they face away from the sun.
 [[nodiscard]] MeshData buildBuildingMesh(std::span<const MapBuilding> buildings);
 
 // Flat road ribbons with round joints, colored by road kind.
