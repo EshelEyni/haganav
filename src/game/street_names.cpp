@@ -69,18 +69,6 @@ TextFont::~TextFont() {
     }
 }
 
-std::optional<std::filesystem::path> findLabelFont() {
-    const std::filesystem::path name = std::filesystem::path("fonts") / "DejaVuSans.ttf";
-    std::error_code ec;
-    for (const std::filesystem::path& dir :
-         {std::filesystem::path("assets"), std::filesystem::path(HAGANAV_ASSETS_DIR)}) {
-        if (std::filesystem::exists(dir / name, ec)) {
-            return dir / name;
-        }
-    }
-    return std::nullopt;
-}
-
 StreetNameLayer::StreetNameLayer(const core::CityMap& map, const TextFont& font)
     : font_(&font), labels_(core::buildStreetLabels(map)) {
     sizes_.reserve(labels_.size());

@@ -2,6 +2,7 @@
 
 #include "core/camera_rig.hpp"
 #include "core/fixed_timestep.hpp"
+#include "game/asset_finder.hpp"
 #include "game/city_renderer.hpp"
 #include "game/grade_pass.hpp"
 #include "game/hud.hpp"
@@ -133,7 +134,7 @@ int runWindowed(core::World& world, const core::CityMap* map, const std::string&
     std::optional<Hud> cityHud; // the street plate and the minimap
     if (map != nullptr) {
         city.emplace(*map);
-        if (const auto fontPath = findLabelFont()) {
+        if (const auto fontPath = findAsset("fonts/DejaVuSans.ttf")) {
             constexpr int kFontAtlasSize = 32; // pixels; drawn smaller, so it stays sharp
             font.emplace(*fontPath, kFontAtlasSize);
         }

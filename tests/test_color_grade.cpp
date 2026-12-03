@@ -20,8 +20,9 @@ void checkColor(Rgb actual, Rgb expected) {
 
 constexpr ScreenSize kScreen{1280, 800};
 
-// The pixel closest to the center of kScreen. Its center is half a pixel
-// away from the true center, so the vignette there is zero.
+// One of the four pixels that meet at the center of kScreen. Its own center
+// is half a pixel right of and half a pixel above the true center, so the
+// vignette there is zero.
 constexpr Pixel kCenter{640, 400};
 
 } // namespace
@@ -158,7 +159,12 @@ TEST_CASE("neighboring pixels get unrelated grain") {
 }
 
 TEST_CASE("distance from the center is measured in screen heights") {
-    CHECK(distanceFromCenter(kCenter, kScreen) == doctest::Approx(0.0).epsilon(0.001));
+    // kCenter is half a pixel off on each axis: sqrt(0.5^2 + 0.5^2) = 0.707
+    // pixels out. Approx allows a difference of epsilon * (scale + value).
+    // The default scale is 1, which suits values near 1. This value is tiny,
+    // so scale(0.0) makes the allowed difference a tiny part of the value.
+    const float centerOffset = std::sqrt((0.5F * 0.5F) + (0.5F * 0.5F)) / 800.0F;
+    CHECK(distanceFromCenter(kCenter, kScreen) == doctest::Approx(centerOffset).scale(0.0));
     // Half a screen height straight up from the center.
     CHECK(distanceFromCenter(Pixel{640, 800}, kScreen) ==
           doctest::Approx(400.5F / 800.0F).epsilon(0.0001));
