@@ -3,8 +3,31 @@
 #include <doctest/doctest.h>
 
 #include <cmath>
+#include <numbers>
 
 using namespace haganav::core;
+
+namespace {
+
+constexpr float kDegreesPerRadian = 180.0F / std::numbers::pi_v<float>;
+
+float dot(Vec3 a, Vec3 b) {
+    return (a.x * b.x) + (a.y * b.y) + (a.z * b.z);
+}
+
+float length(Vec3 v) {
+    return std::sqrt(dot(v, v));
+}
+
+// The unit vector from the camera toward what it looks at.
+Vec3 viewDirection(const CameraPose& pose) {
+    const Vec3 d{pose.target.x - pose.position.x, pose.target.y - pose.position.y,
+                 pose.target.z - pose.position.z};
+    const float len = length(d);
+    return {d.x / len, d.y / len, d.z / len};
+}
+
+} // namespace
 
 TEST_CASE("ground to render maps north to -z and keeps east as +x") {
     const Vec3 r = groundToRender({10.0F, 20.0F}, 5.0F);
@@ -13,7 +36,7 @@ TEST_CASE("ground to render maps north to -z and keeps east as +x") {
     CHECK(r.z == doctest::Approx(-20.0F));
 }
 
-TEST_CASE("camera sits above and south of its focus at the right distance") {
+TEST_CASE("a tilted camera sits above and south of its focus at the right distance") {
     const Vec2 focus{30.0F, -40.0F};
     const float distance = 100.0F;
     const CameraPose pose = computeCameraPose(focus, distance, 55.0F);
@@ -31,13 +54,65 @@ TEST_CASE("camera sits above and south of its focus at the right distance") {
     const float dz = pose.position.z - pose.target.z;
     CHECK(std::sqrt((dy * dy) + (dz * dz)) == doctest::Approx(distance));
     // tan(pitch) = height / horizontal offset
-    CHECK(std::atan2(dy, dz) * 180.0F / 3.14159265F == doctest::Approx(55.0F).epsilon(0.001));
+    CHECK(std::atan2(dy, dz) * kDegreesPerRadian == doctest::Approx(55.0F).epsilon(0.001));
 }
 
-TEST_CASE("a 90 degree pitch looks straight down") {
-    const CameraPose pose = computeCameraPose({0.0F, 0.0F}, 50.0F, 90.0F);
-    CHECK(pose.position.y == doctest::Approx(50.0F));
-    CHECK(pose.position.z == doctest::Approx(0.0F).epsilon(1e-4));
+TEST_CASE("a 90 degree pitch looks straight down with north at the top") {
+    const CameraPose pose = computeCameraPose({12.0F, 34.0F}, kCameraDefaultDistance, 90.0F);
+    CHECK(pose.position.x == doctest::Approx(pose.target.x));
+    CHECK(pose.position.y == doctest::Approx(kCameraDefaultDistance));
+    CHECK(pose.position.z == doctest::Approx(pose.target.z).epsilon(1e-4));
+
+    // The up vector must not point along the view. If it did, the camera
+    // could not tell which way the top of the screen is.
+    const Vec3 forward = viewDirection(pose);
+    CHECK(forward.y == doctest::Approx(-1.0F));
+    CHECK(std::isfinite(pose.up.x));
+    CHECK(std::isfinite(pose.up.y));
+    CHECK(std::isfinite(pose.up.z));
+    CHECK(length(pose.up) == doctest::Approx(1.0F));
+    CHECK(dot(pose.up, forward) == doctest::Approx(0.0F));
+    // North is -z in render space, so the top of the screen faces north.
+    CHECK(pose.up.x == doctest::Approx(0.0F));
+    CHECK(pose.up.y == doctest::Approx(0.0F));
+    CHECK(pose.up.z == doctest::Approx(-1.0F));
+}
+
+TEST_CASE("the up vector is a unit vector at a right angle to the view at every pitch") {
+    // doctest here has no GENERATE, so a plain loop walks the pitches.
+    for (int degrees = 10; degrees <= 90; degrees += 5) {
+        CAPTURE(degrees);
+        const CameraPose pose =
+            computeCameraPose({0.0F, 0.0F}, 100.0F, static_cast<float>(degrees));
+        CHECK(length(pose.up) == doctest::Approx(1.0F));
+        CHECK(dot(pose.up, viewDirection(pose)) == doctest::Approx(0.0F));
+        // The top of the screen always leans north (-z), never south.
+        CHECK(pose.up.z < 0.0F);
+    }
+}
+
+TEST_CASE("the field of view matches the art direction formula") {
+    // 2 * atan((75 / 2) / 70), in degrees.
+    const float expected = 2.0F * std::atan(37.5F / 70.0F) * kDegreesPerRadian;
+    CHECK(kCameraFovyDegrees == doctest::Approx(expected).epsilon(0.001));
+    CHECK(kCameraPitchDegrees == doctest::Approx(90.0F));
+}
+
+TEST_CASE("the default camera sees about 120 x 75 m on a 1280 x 800 window") {
+    constexpr float kAspect = 1280.0F / 800.0F;
+    const Vec2 view = groundViewSize(kCameraDefaultDistance, kCameraFovyDegrees, kAspect);
+    CHECK(kCameraDefaultDistance == doctest::Approx(70.0F));
+    CHECK(view.y == doctest::Approx(kCameraDefaultViewHeight).epsilon(0.01));
+    CHECK(view.y == doctest::Approx(75.0F).epsilon(0.01));
+    CHECK(view.x == doctest::Approx(120.0F).epsilon(0.01));
+}
+
+TEST_CASE("the closest zoom sees about 40 m of ground") {
+    const Vec2 view = groundViewSize(kCameraMinDistance, kCameraFovyDegrees, 1.0F);
+    CHECK(view.y == doctest::Approx(40.0F).epsilon(0.01));
+    // The default view sits inside the zoom range.
+    CHECK(kCameraMinDistance < kCameraDefaultDistance);
+    CHECK(kCameraDefaultDistance < kCameraMaxDistance);
 }
 
 TEST_CASE("zoom moves closer, farther, and stays in range") {

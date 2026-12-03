@@ -46,6 +46,31 @@ TEST_CASE("the camera cannot leave the test area") {
     CHECK(world.checkInvariants().empty());
 }
 
+TEST_CASE("pan speed scales with zoom") {
+    // Zoom all the way in on one world and all the way out on the other,
+    // then pan both east for one step.
+    World close;
+    World far;
+    InputState zoomIn;
+    zoomIn.zoom = 1000.0F;
+    InputState zoomOut;
+    zoomOut.zoom = -1000.0F;
+    close.update(zoomIn);
+    far.update(zoomOut);
+
+    InputState east;
+    east.panX = 1.0F;
+    close.update(east);
+    far.update(east);
+
+    const float closeStep = close.cameraFocus().x - close.previousCameraFocus().x;
+    const float farStep = far.cameraFocus().x - far.previousCameraFocus().x;
+    CHECK(closeStep > 0.0F);
+    // Twice the distance gives twice the speed, so the screen scrolls at
+    // the same rate at every zoom.
+    CHECK(farStep / closeStep == doctest::Approx(far.cameraDistance() / close.cameraDistance()));
+}
+
 TEST_CASE("the crate moves") {
     World world;
     const Vec2 start = world.cratePosition().value();
@@ -80,7 +105,9 @@ TEST_CASE("a city world starts at the city center with no crate") {
     const World world(smallCity());
     CHECK(world.cameraFocus().x == doctest::Approx(0.0F));
     CHECK(world.cameraFocus().y == doctest::Approx(0.0F));
-    CHECK(world.cameraDistance() == doctest::Approx(kCameraCityStartDistance));
+    // The city opens at the default straight-down view.
+    CHECK(world.cameraDistance() == doctest::Approx(kCameraDefaultDistance));
+    CHECK(world.previousCameraDistance() == doctest::Approx(kCameraDefaultDistance));
     CHECK_FALSE(world.cratePosition().has_value());
     CHECK(world.buildings().empty());
     CHECK(world.checkInvariants().empty());
@@ -91,7 +118,8 @@ TEST_CASE("the camera can roam the whole city but not leave it") {
     InputState northEast;
     northEast.panX = 1.0F;
     northEast.panY = 1.0F;
-    for (int i = 0; i < 600; ++i) {
+    // 20 seconds: enough to cross 800 m at the default zoom's pan speed.
+    for (int i = 0; i < 1200; ++i) {
         world.update(northEast);
     }
     CHECK(world.cameraFocus().x == doctest::Approx(800.0F));

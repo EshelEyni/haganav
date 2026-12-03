@@ -31,8 +31,9 @@ constexpr std::array<Color, 4> kBuildingPalette{{
     {136, 150, 108, 255}, // sage
 }};
 
+// The art direction sizes the camera view and the HUD for a 1280 x 800 window.
 constexpr int kWindowWidth = 1280;
-constexpr int kWindowHeight = 720;
+constexpr int kWindowHeight = 800;
 
 Vector3 toRaylib(core::Vec3 v) {
     return Vector3{v.x, v.y, v.z};
@@ -164,8 +165,10 @@ int runWindowed(core::World& world, const core::CityMap* map, const std::string&
         Camera3D camera{};
         camera.position = toRaylib(pose.position);
         camera.target = toRaylib(pose.target);
-        camera.up = Vector3{0.0F, 1.0F, 0.0F};
-        camera.fovy = 45.0F;
+        // The camera looks straight down, so (0, 1, 0) would point along the
+        // view. The pose gives an up vector that puts north at the top.
+        camera.up = toRaylib(pose.up);
+        camera.fovy = core::kCameraFovyDegrees;
         camera.projection = CAMERA_PERSPECTIVE;
 
         BeginDrawing();

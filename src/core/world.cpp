@@ -65,8 +65,9 @@ World::World(const CityMap& map)
       // Start at the city center (the map origin), or as close as the bounds allow.
       cameraFocus_{std::clamp(0.0F, map.city.boundsMin.x, map.city.boundsMax.x),
                    std::clamp(0.0F, map.city.boundsMin.y, map.city.boundsMax.y)},
-      previousCameraFocus_(cameraFocus_), cameraDistance_(kCameraCityStartDistance),
-      previousCameraDistance_(kCameraCityStartDistance) {
+      previousCameraFocus_(cameraFocus_) {
+    // The camera distance is not set here, so it keeps its default from
+    // world.hpp. The city opens at the same close, straight-down view as play.
 }
 
 void World::update(const InputState& input) {
