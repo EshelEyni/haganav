@@ -1,5 +1,7 @@
 # haganav_core: pure game logic. No raylib here, so tests run without a window.
 add_library(haganav_core STATIC
+    core/art/image.cpp
+    core/art/surface_textures.cpp
     core/camera_rig.cpp
     core/fixed_timestep.cpp
     core/headless.cpp

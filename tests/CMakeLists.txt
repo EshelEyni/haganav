@@ -1,5 +1,6 @@
 add_executable(haganav_tests
     test_main.cpp
+    test_art_image.cpp
     test_bidi.cpp
     test_camera_rig.cpp
     test_city_map.cpp
@@ -9,6 +10,7 @@ add_executable(haganav_tests
     test_options.cpp
     test_physics_world.cpp
     test_street_labels.cpp
+    test_surface_textures.cpp
     test_triangulate.cpp
     test_world.cpp
 )

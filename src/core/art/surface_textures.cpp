@@ -1,0 +1,305 @@
+#include "core/art/surface_textures.hpp"
+
+#include "core/art/mulberry32.hpp"
+
+#include <array>
+#include <numbers>
+#include <span>
+
+// A note on random numbers and order.
+//
+// A texture is only the same every time if its random numbers are drawn in
+// the same order every time. C++ does not fix the order in which it works out
+// the arguments of a function call. So f(rng.nextFloat(), rng.nextFloat())
+// may give its two arguments swapped values on another compiler.
+//
+// Inside braces the order IS fixed: in Vec2{rng.range(..), rng.range(..)}
+// the x part is drawn first. So this file draws random numbers either into
+// named variables, one per line, or inside braces. Never as two arguments of
+// one call.
+
+namespace haganav::core {
+
+namespace {
+
+constexpr int kSize = kSurfaceTextureSize;
+constexpr auto kSizeF = static_cast<float>(kSurfaceTextureSize);
+
+// An opaque color written like the art doc, for example hex(0x4d4c4b).
+constexpr Rgba hex(std::uint32_t rgb) {
+    return {static_cast<std::uint8_t>((rgb >> 16U) & 0xFFU),
+            static_cast<std::uint8_t>((rgb >> 8U) & 0xFFU), static_cast<std::uint8_t>(rgb & 0xFFU),
+            255};
+}
+
+// Round a number that is never negative to the nearest whole number.
+// (std::lround cannot run at compile time in C++20, and this must.)
+constexpr int roundPositive(float value) {
+    const auto whole = static_cast<int>(value); // drops the fraction
+    return (value - static_cast<float>(whole)) >= 0.5F ? whole + 1 : whole;
+}
+
+// A see-through color written like the art doc, for example rgba(20, 18, 16, 0.35).
+constexpr Rgba rgba(int r, int g, int b, float alpha) {
+    return {static_cast<std::uint8_t>(r), static_cast<std::uint8_t>(g),
+            static_cast<std::uint8_t>(b), static_cast<std::uint8_t>(roundPositive(alpha * 255.0F))};
+}
+
+// The palette from docs/art-direction.md. A few extra nearby shades (marked)
+// come from the mockup. They add variety without adding a new hue.
+
+constexpr Rgba kAsphalt = hex(0x4d4c4b);
+constexpr std::array kAsphaltSpeckle{hex(0x44433f), hex(0x575551), hex(0x5e5c58),
+                                     hex(0x3c3b39), hex(0x51504c), hex(0x686661)}; // last 2: extra
+constexpr Rgba kAsphaltRepair = rgba(105, 102, 96, 0.35F);
+constexpr Rgba kAsphaltOil = rgba(20, 18, 16, 0.35F);
+constexpr Rgba kAsphaltCrack = rgba(25, 24, 22, 0.5F);
+
+constexpr Rgba kSidewalkJoint = hex(0x6f6c66);
+constexpr std::array kSidewalkPavers{hex(0x8b8780), hex(0x827e77), hex(0x7a766f), hex(0x918c84),
+                                     hex(0x857a70)};
+constexpr Rgba kSharedJoint = hex(0x6e645a);
+constexpr std::array kSharedPavers{hex(0x857a6e), hex(0x7b7064), hex(0x8a7f72), hex(0x776b5f)};
+constexpr std::array kPaverGrime{rgba(40, 38, 34, 0.4F)};
+constexpr Rgba kPaverStain = rgba(40, 36, 30, 0.18F);
+
+constexpr Rgba kLawn = hex(0x5f6a3e);
+constexpr std::array kLawnSpeckle{hex(0x556037), hex(0x6b7547), hex(0x757c4c), hex(0x4b5531),
+                                  hex(0x7d7a50), hex(0x686448), hex(0x59613c)}; // last 2: extra
+constexpr Rgba kLawnDryPatch = rgba(140, 125, 90, 0.3F);
+
+constexpr Rgba kYard = hex(0x958a76);
+constexpr std::array kYardSpeckle{hex(0x8a7f6b), hex(0x9e9380), hex(0x837864),
+                                  hex(0xa59a86), hex(0x7a705e), hex(0x8f8471)};
+constexpr Rgba kYardStain = rgba(40, 34, 26, 0.2F); // extra, from the mockup
+constexpr Rgba kYardOlivePatch = rgba(90, 96, 60, 0.3F);
+
+constexpr Rgba kEarth = hex(0x8f8471);
+constexpr std::array kEarthSpeckle{hex(0x857a67), hex(0x9a8f7b), hex(0x7d725f), hex(0xa29681),
+                                   hex(0x746a59)};               // last: extra
+constexpr std::array kEarthClumps{hex(0x746a59), hex(0x6a6248)}; // extra: darker clods
+
+constexpr std::array kRoofTiles{hex(0x8e4a36), hex(0x84432f), hex(0x97563e), hex(0x7a4232)};
+constexpr Rgba kTileLight = rgba(230, 200, 170, 0.10F); // sunlit side of a rounded tile
+constexpr Rgba kTileShade = rgba(0, 0, 0, 0.12F);       // the side that turns away
+constexpr Rgba kTileShadow = rgba(0, 0, 0, 0.3F);       // thin shadow where tile rows overlap
+constexpr Rgba kTileChannel = rgba(0, 0, 0, 0.22F);     // dark channel between two tiles
+constexpr Rgba kTileSoot = rgba(30, 25, 20, 0.22F);     // dark stains
+constexpr Rgba kTileLichen = rgba(110, 110, 90, 0.2F);  // dusty, gray-green stains
+constexpr std::array kTileSpots{rgba(30, 25, 20, 0.35F), rgba(120, 120, 100, 0.3F)};
+
+constexpr Rgba kConcrete = hex(0x9d988e);
+constexpr std::array kConcreteSpeckle{hex(0x938e84), hex(0xa8a398), hex(0x8a857b),
+                                      hex(0x7f7a70)}; // last: extra
+constexpr Rgba kConcreteJoint = rgba(0, 0, 0, 0.12F);
+constexpr Rgba kConcreteStain = rgba(40, 36, 30, 0.18F);
+
+// Paver and tile layouts must repeat an exact number of times across the
+// texture. Otherwise the last paver would be cut off and a seam would show.
+// static_assert checks this when the code compiles.
+constexpr int kPaverW = 16; // sidewalk paver with its joint: 1.5 x 0.75 m
+constexpr int kPaverH = 8;
+static_assert(kSize % kPaverW == 0 && kSize % (2 * kPaverH) == 0);
+constexpr int kBrickUnit = 8; // shared-street brick: 2 x 1 units
+static_assert(kSize % (4 * kBrickUnit) == 0);
+constexpr int kTileW = 8; // one roof tile
+constexpr int kTileH = 8;
+static_assert(kSize % kTileW == 0 && kSize % kTileH == 0);
+constexpr int kSlab = 64; // flat-roof concrete slab, 6 m
+static_assert(kSize % kSlab == 0);
+
+Vec2 randomPoint(Mulberry32& rng) {
+    return {rng.range(0.0F, kSizeF), rng.range(0.0F, kSizeF)}; // braces: x is drawn first
+}
+
+Rgba pick(Mulberry32& rng, std::span<const Rgba> colors) {
+    return colors[rng.below(colors.size())];
+}
+
+// `count` soft, turned ellipses: stains, dry patches, oil.
+void blobs(ImageRgba& image, Mulberry32& rng, int count, Vec2 minRadii, Vec2 maxRadii, Rgba color) {
+    for (int i = 0; i < count; ++i) {
+        const Vec2 center = randomPoint(rng);
+        const Vec2 radii{rng.range(minRadii.x, maxRadii.x), rng.range(minRadii.y, maxRadii.y)};
+        const float angle = rng.range(0.0F, std::numbers::pi_v<float>);
+        fillEllipse(image, center, radii, angle, color);
+    }
+}
+
+// Paint one paver of the given size, leaving a 1-pixel joint on every side.
+// Two neighbors together leave a 2-pixel joint of the base color.
+void paver(ImageRgba& image, int x, int y, int width, int height, Rgba color) {
+    fillRect(image, {static_cast<float>(x + 1), static_cast<float>(y + 1)},
+             {static_cast<float>(width - 2), static_cast<float>(height - 2)}, color);
+}
+
+ImageRgba asphalt(Mulberry32& rng) {
+    ImageRgba image(kSize, kSize, kAsphalt);
+    speckle(image, rng, 1800, kAsphaltSpeckle, 1.0F, 2.0F);
+    for (int i = 0; i < 3; ++i) { // repair patches: newer, lighter asphalt
+        const Vec2 corner = randomPoint(rng);
+        const Vec2 size{rng.range(14.0F, 34.0F), rng.range(8.0F, 22.0F)};
+        fillRect(image, corner, size, kAsphaltRepair);
+    }
+    blobs(image, rng, 6, {3.0F, 2.0F}, {11.0F, 7.0F}, kAsphaltOil);
+    for (int i = 0; i < 3; ++i) { // cracks: short random zigzags
+        std::array<Vec2, 5> points{};
+        points[0] = randomPoint(rng);
+        for (std::size_t k = 1; k < points.size(); ++k) {
+            const Vec2 step{rng.range(-12.0F, 12.0F), rng.range(-12.0F, 12.0F)};
+            points[k] = {points[k - 1].x + step.x, points[k - 1].y + step.y};
+        }
+        strokePolyline(image, points, 1.0F, kAsphaltCrack);
+    }
+    return image;
+}
+
+// Sidewalk: rectangular pavers in a running bond. Each row is shifted by half
+// a paver, like bricks in a wall.
+ImageRgba sidewalkPavers(Mulberry32& rng) {
+    ImageRgba image(kSize, kSize, kSidewalkJoint);
+    for (int row = 0; row < kSize / kPaverH; ++row) {
+        const int shift = (row % 2) * (kPaverW / 2);
+        for (int col = 0; col < kSize / kPaverW; ++col) {
+            paver(image, (col * kPaverW) + shift, row * kPaverH, kPaverW, kPaverH,
+                  pick(rng, kSidewalkPavers));
+        }
+    }
+    speckle(image, rng, 500, kSidewalkPavers, 1.0F, 1.5F); // worn spots and sand
+    speckle(image, rng, 400, kPaverGrime, 1.0F, 2.0F);
+    blobs(image, rng, 5, {4.0F, 3.0F}, {10.0F, 6.0F}, kPaverStain);
+    return image;
+}
+
+// Shared street: bricks in a herringbone, which holds up under car traffic.
+// A lying brick (2 x 1 units) has a standing brick (1 x 2 units) under its
+// left half. Each pair sits one unit right and one unit down from the last,
+// which makes the zigzag. The pattern repeats every 4 units.
+ImageRgba sharedStreetPavers(Mulberry32& rng) {
+    ImageRgba image(kSize, kSize, kSharedJoint);
+    constexpr int kUnit = kBrickUnit;
+    constexpr int kUnits = kSize / kUnit;
+    for (int k = 0; k < kUnits; ++k) {
+        for (int band = 0; band < kUnits; band += 4) {
+            const int x = (k + band) * kUnit;
+            const int y = k * kUnit;
+            paver(image, x, y, 2 * kUnit, kUnit, pick(rng, kSharedPavers));
+            paver(image, x, y + kUnit, kUnit, 2 * kUnit, pick(rng, kSharedPavers));
+        }
+    }
+    speckle(image, rng, 500, kSharedPavers, 1.0F, 1.5F);
+    speckle(image, rng, 400, kPaverGrime, 1.0F, 2.0F);
+    blobs(image, rng, 5, {4.0F, 3.0F}, {10.0F, 6.0F}, kPaverStain);
+    return image;
+}
+
+ImageRgba lawn(Mulberry32& rng) {
+    ImageRgba image(kSize, kSize, kLawn);
+    speckle(image, rng, 3900, kLawnSpeckle, 1.0F, 2.0F);
+    blobs(image, rng, 14, {4.0F, 3.0F}, {12.0F, 8.0F}, kLawnDryPatch);
+    return image;
+}
+
+ImageRgba yardGround(Mulberry32& rng) {
+    ImageRgba image(kSize, kSize, kYard);
+    speckle(image, rng, 2200, kYardSpeckle, 1.0F, 2.0F);
+    blobs(image, rng, 8, {5.0F, 3.0F}, {17.0F, 9.0F}, kYardStain);
+    blobs(image, rng, 10, {6.0F, 4.0F}, {16.0F, 10.0F}, kYardOlivePatch);
+    return image;
+}
+
+ImageRgba bareEarth(Mulberry32& rng) {
+    ImageRgba image(kSize, kSize, kEarth);
+    speckle(image, rng, 2850, kEarthSpeckle, 1.0F, 2.0F);
+    speckle(image, rng, 90, kEarthClumps, 2.0F, 4.0F);
+    return image;
+}
+
+// Weathered terracotta. Interlocking roof tiles sit in straight columns down
+// the slope (a staggered layout would look like a brick wall). Each tile is
+// rounded: its left side catches the sun, its right side turns away, and a
+// dark channel runs along its right edge. A thin shadow line marks where the
+// next row overlaps it. Each tile gets one of the four weathered colors.
+ImageRgba roofTiles(Mulberry32& rng) {
+    constexpr auto kTileWF = static_cast<float>(kTileW);
+    constexpr auto kTileHF = static_cast<float>(kTileH);
+    ImageRgba image(kSize, kSize, kRoofTiles[0]);
+    for (int row = 0; row < kSize / kTileH; ++row) {
+        const auto y = static_cast<float>(row * kTileH);
+        for (int col = 0; col < kSize / kTileW; ++col) {
+            const auto x = static_cast<float>(col * kTileW);
+            fillRect(image, {x, y}, {kTileWF, kTileHF}, pick(rng, kRoofTiles));
+            fillRect(image, {x + 1.0F, y}, {3.0F, kTileHF - 1.0F}, kTileLight);
+            fillRect(image, {x + 5.0F, y}, {2.0F, kTileHF - 1.0F}, kTileShade);
+            fillRect(image, {x + kTileWF - 1.0F, y}, {1.0F, kTileHF}, kTileChannel);
+        }
+        fillRect(image, {0.0F, y + kTileHF - 1.0F}, {kSizeF, 1.0F}, kTileShadow);
+    }
+    speckle(image, rng, 300, kTileSpots, 1.0F, 2.0F);
+    blobs(image, rng, 6, {4.0F, 3.0F}, {14.0F, 8.0F}, kTileSoot);
+    blobs(image, rng, 5, {4.0F, 3.0F}, {12.0F, 7.0F}, kTileLichen);
+    return image;
+}
+
+ImageRgba flatRoof(Mulberry32& rng) {
+    ImageRgba image(kSize, kSize, kConcrete);
+    speckle(image, rng, 3500, kConcreteSpeckle, 1.0F, 2.0F);
+    for (int line = 0; line < kSize; line += kSlab) { // joints between concrete slabs
+        const auto at = static_cast<float>(line);
+        fillRect(image, {0.0F, at}, {kSizeF, 1.0F}, kConcreteJoint);
+        fillRect(image, {at, 0.0F}, {1.0F, kSizeF}, kConcreteJoint);
+    }
+    blobs(image, rng, 5, {5.0F, 4.0F}, {14.0F, 9.0F}, kConcreteStain);
+    return image;
+}
+
+} // namespace
+
+std::string_view surfaceTextureName(SurfaceTexture surface) {
+    switch (surface) {
+    case SurfaceTexture::Asphalt:
+        return "asphalt";
+    case SurfaceTexture::SidewalkPavers:
+        return "sidewalk_pavers";
+    case SurfaceTexture::SharedStreetPavers:
+        return "shared_street_pavers";
+    case SurfaceTexture::Lawn:
+        return "lawn";
+    case SurfaceTexture::YardGround:
+        return "yard_ground";
+    case SurfaceTexture::BareEarth:
+        return "bare_earth";
+    case SurfaceTexture::RoofTiles:
+        return "roof_tiles";
+    case SurfaceTexture::FlatRoof:
+        return "flat_roof";
+    }
+    return "unknown";
+}
+
+ImageRgba makeSurfaceTexture(SurfaceTexture surface, std::uint32_t seed) {
+    // Mix the surface into the seed. Then two surfaces made from the same
+    // seed do not get the same pattern of random dots.
+    Mulberry32 rng{seed ^ (static_cast<std::uint32_t>(surface) * 0x9E3779B9U)};
+    switch (surface) {
+    case SurfaceTexture::Asphalt:
+        return asphalt(rng);
+    case SurfaceTexture::SidewalkPavers:
+        return sidewalkPavers(rng);
+    case SurfaceTexture::SharedStreetPavers:
+        return sharedStreetPavers(rng);
+    case SurfaceTexture::Lawn:
+        return lawn(rng);
+    case SurfaceTexture::YardGround:
+        return yardGround(rng);
+    case SurfaceTexture::BareEarth:
+        return bareEarth(rng);
+    case SurfaceTexture::RoofTiles:
+        return roofTiles(rng);
+    case SurfaceTexture::FlatRoof:
+        return flatRoof(rng);
+    }
+    return asphalt(rng); // not reached: the switch covers every surface
+}
+
+} // namespace haganav::core
