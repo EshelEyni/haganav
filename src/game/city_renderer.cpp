@@ -29,9 +29,9 @@ void drawModels(const std::vector<GpuModel>& models) {
     }
 }
 
-} // namespace
-
-GpuTexture::GpuTexture(const core::ImageRgba& image) {
+// Uploads `image` to the GPU and returns the raylib texture. If the upload
+// fails, the texture has id 0.
+Texture2D uploadTexture(const core::ImageRgba& image) {
     // core::Rgba is 4 bytes in R, G, B, A order, like raylib's R8G8B8A8
     // format, so the pixels go to the GPU as they are.
     const std::span<const core::Rgba> pixels = image.pixels();
@@ -40,7 +40,7 @@ GpuTexture::GpuTexture(const core::ImageRgba& image) {
                                PIXELFORMAT_UNCOMPRESSED_R8G8B8A8, 1);
     if (texture.id == 0) {
         TraceLog(LOG_WARNING, "TEXTURE: upload failed, the surface draws untextured");
-        return;
+        return texture;
     }
     texture.width = image.width();
     texture.height = image.height();
@@ -52,7 +52,16 @@ GpuTexture::GpuTexture(const core::ImageRgba& image) {
     // Repeat: a UV of 3.25 reads the same pixel as 0.25. World-space UVs
     // run far past 1, so this is what tiles the texture across the city.
     SetTextureWrap(texture, TEXTURE_WRAP_REPEAT);
-    texture_ = UniqueTexture(texture); // from here on, texture_ frees it
+    return texture;
+}
+
+} // namespace
+
+// The member initializer list builds texture_ from the uploaded texture.
+// So texture_ never needs an assignment. The old code assigned to it in the
+// body, and MSVC 19.52's optimizer compiled that assignment wrong: release
+// builds lost every texture and drew the surfaces white (#64).
+GpuTexture::GpuTexture(const core::ImageRgba& image) : texture_(uploadTexture(image)) {
 }
 
 // raylib frees mesh arrays with its own allocator in UnloadModel(), so the
