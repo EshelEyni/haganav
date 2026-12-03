@@ -5,7 +5,8 @@
 //
 // - A growing box and a few polygon tests, to judge a spot.
 // - A uniform grid index, so a spot only checks the map items near it.
-// - Sun shading and quads, to build the props' meshes.
+// - Color scaling and quads, to build the props' meshes. (Sun shading is
+//   sunShade() in sun_shadow.hpp.)
 //
 // This is pure logic with no raylib.
 
@@ -163,15 +164,6 @@ private:
     int rows_ = 0;
     std::vector<Cell> cells_;
 };
-
-// A side turned fully away from the sun is this much darker
-// (docs/art-direction.md, "Light and shadow").
-inline constexpr float kMaxSunDarkening = 0.28F;
-
-// Brightness of an upright side that faces `facing` on the ground: 1 toward
-// the sun, 1 - kMaxSunDarkening away from it. (city_mesh.cpp shades walls
-// the same way.)
-[[nodiscard]] float sunShade(Vec2 facing);
 
 // `c` with its red, green and blue times `factor`, kept in 0 to 255.
 [[nodiscard]] Rgba scaled(Rgba c, float factor);

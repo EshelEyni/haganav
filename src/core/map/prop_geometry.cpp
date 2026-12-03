@@ -1,7 +1,6 @@
 #include "core/map/prop_geometry.hpp"
 
 #include "core/map/street_index.hpp"
-#include "core/map/sun_shadow.hpp"
 
 #include <algorithm>
 #include <array>
@@ -68,16 +67,6 @@ float distanceBetweenSegments(Vec2 a, Vec2 b, Vec2 c, Vec2 d) {
     // Otherwise the nearest pair of points includes an end of one segment.
     return std::min({distanceToSegment(a, c, d), distanceToSegment(b, c, d),
                      distanceToSegment(c, a, b), distanceToSegment(d, a, b)});
-}
-
-float sunShade(Vec2 facing) {
-    const Vec2 towardSun{-kShadowPerMeter.x, -kShadowPerMeter.y};
-    const float length = std::hypot(facing.x, facing.y) * std::hypot(towardSun.x, towardSun.y);
-    if (length <= 0.0F) {
-        return 1.0F;
-    }
-    const float cosine = ((facing.x * towardSun.x) + (facing.y * towardSun.y)) / length;
-    return 1.0F - (kMaxSunDarkening * (1.0F - cosine) / 2.0F);
 }
 
 Rgba scaled(Rgba c, float factor) {
