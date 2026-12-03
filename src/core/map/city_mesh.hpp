@@ -29,6 +29,14 @@ struct Rgba {
 // #54 moves Rgba to its own header. Then a plain include works here.
 enum class SurfaceTexture : std::uint8_t;
 
+// One corner of a triangle: where it is (render space), its texture
+// coordinate, and its color.
+struct Vertex {
+    Vec3 position;
+    Vec2 uv;
+    Rgba color;
+};
+
 // Triangles ready for the GPU, in render space (y up, see groundToRender).
 // Every 3 positions form one triangle, counter-clockwise when seen from its
 // front side. Each position has one texture coordinate (UV) and one color.
@@ -41,6 +49,8 @@ struct MeshData {
 
     // A triangle with no texture. All three UVs are (0, 0).
     void addTriangle(Vec3 a, Vec3 b, Vec3 c, Rgba color);
+    // A triangle whose corners each have their own UV and color.
+    void addTriangle(const Vertex& a, const Vertex& b, const Vertex& c);
     // A triangle that lies flat, `height` meters above the ground points a,
     // b and c. Its UVs come from groundUv().
     void addGroundTriangle(Vec2 a, Vec2 b, Vec2 c, float height, Rgba color);
@@ -55,7 +65,6 @@ struct MeshData {
 [[nodiscard]] Vec2 groundUv(Vec2 ground);
 
 // What a triangle is drawn with. Each material has one texture, or none.
-// #44 adds wall and roof materials here.
 enum class Material : std::uint8_t {
     Plain, // no texture, only the vertex colors
     Asphalt,
@@ -64,7 +73,10 @@ enum class Material : std::uint8_t {
     Lawn,
     YardGround,
     BareEarth,
-    Footpath, // dirt paths and tracks
+    Footpath,  // dirt paths and tracks
+    Walls,     // building facades and parapets
+    RoofTiles, // red-tile hip roofs
+    FlatRoof,  // flat concrete roof slabs
 };
 
 // The texture a material draws with. Plain has none.
@@ -108,11 +120,30 @@ inline constexpr float kRoadLayerHeight = 0.18F;
 // Meters of bare ground beyond the edges of the map.
 inline constexpr float kGroundMargin = 400.0F;
 
-// Extruded buildings: one wall quad per footprint edge, and a roof. Each
-// building gets the height and roof that shapeBuilding() picks: a red-tile
-// hip roof, or a flat concrete roof with a parapet. Walls and tiled roof
-// faces are darker when they face away from the sun.
-[[nodiscard]] MeshData buildBuildingMesh(std::span<const MapBuilding> buildings);
+// How the facade texture is laid on one outer wall. The wall is cut into
+// whole window bays and whole floors, each close to kFacadeBayWidth and
+// kFacadeFloorHeight. Each bay of each floor gets one whole texture cell, so
+// every window on the wall is whole.
+struct FacadeLayout {
+    int bays = 0;             // window columns; 0 means too short for a window
+    int floors = 1;           // window rows, from the ground up to the floors' top
+    float floorHeight = 0.0F; // meters
+};
+
+// The layout of a wall `length` meters long whose floors fill the height
+// from the ground up to `floorsTop` meters.
+[[nodiscard]] FacadeLayout facadeLayout(float length, float floorsTop);
+
+// Extruded buildings, one mesh per material. Each building gets the height
+// and roof that shapeBuilding() picks: a red-tile hip roof, or a flat
+// concrete roof with a parapet.
+// - Walls: the facade texture, in the building's wall color. Walls darken
+//   toward the ground (grime) and when they face away from the sun.
+// - Tiled roofs: the tiles run down each roof face, with each tile's lit
+//   side toward the sun. Each house gets its own tile color, and a dark
+//   ridge cap (Plain material).
+// - Flat roofs: a concrete slab, and a parapet in the light parapet color.
+[[nodiscard]] std::vector<MaterialMesh> buildBuildingMeshes(std::span<const MapBuilding> buildings);
 
 // One bare earth rectangle under the whole map, kGroundMargin wider on every side.
 [[nodiscard]] MaterialMesh buildGroundMesh(const CityInfo& city);

@@ -62,19 +62,59 @@ MapBuilding squareBuilding(float height) {
     return b;
 }
 
-// A flat roof square: 4 walls, the roof slab, and a parapet (a band on top
-// and an inner wall on each side).
-constexpr std::size_t kFlatSquareTriangles = (4 * 2) + 2 + (4 * 2) + (4 * 2);
+// A flat roof square: 4 walls of 2 quads each (split where the grime ends),
+// the roof slab, and a parapet (a band on top and an inner wall on each side).
+constexpr std::size_t kFlatSquareTriangles = (4 * 4) + 2 + (4 * 2) + (4 * 2);
 
 int brightness(Rgba c) {
     return c.r + c.g + c.b;
+}
+
+// The part of a building mesh with `material`, or an empty mesh.
+MeshData partOf(const std::vector<MaterialMesh>& parts, Material material) {
+    for (const MaterialMesh& part : parts) {
+        if (part.material == material) {
+            return part.mesh;
+        }
+    }
+    return {};
+}
+
+// Every part of the building meshes in one mesh, for tests that look at
+// whole buildings.
+MeshData buildingMesh(const std::vector<MapBuilding>& buildings) {
+    MeshData all;
+    for (const MaterialMesh& part : buildBuildingMeshes(buildings)) {
+        all.positions.insert(all.positions.end(), part.mesh.positions.begin(),
+                             part.mesh.positions.end());
+        all.uvs.insert(all.uvs.end(), part.mesh.uvs.begin(), part.mesh.uvs.end());
+        all.colors.insert(all.colors.end(), part.mesh.colors.begin(), part.mesh.colors.end());
+    }
+    return all;
+}
+
+// A 14 x 9 m house with a hip roof. Its id is the first one, from `firstId`
+// on, that gets a hip roof.
+MapBuilding hipHouse(std::int64_t firstId = 1) {
+    MapBuilding b = squareBuilding(6.0F); // 6 m means "no height in OSM"
+    b.kind = "house";
+    b.footprint = {{0, 0}, {14, 0}, {14, 9}, {0, 9}};
+    for (b.osmId = firstId; shapeBuilding(b).roof != RoofShape::Hip; ++b.osmId) {
+        REQUIRE(b.osmId < firstId + 50);
+    }
+    return b;
+}
+
+// True when x is a whole number, give or take float rounding.
+bool isWhole(float x) {
+    return std::abs(x - std::round(x)) < 1e-3F;
 }
 
 } // namespace
 
 TEST_CASE("a square block has 4 walls, a flat roof and a parapet") {
     const std::vector<MapBuilding> buildings{squareBuilding(12.0F)};
-    const MeshData mesh = buildBuildingMesh(buildings);
+    const MeshData mesh = buildingMesh(buildings);
     CHECK(mesh.triangleCount() == kFlatSquareTriangles);
     CHECK(mesh.colors.size() == mesh.positions.size());
 
@@ -93,7 +133,7 @@ TEST_CASE("walls face outward and the roof faces up, for either winding") {
     std::reverse(clockwise.footprint.begin(), clockwise.footprint.end());
     for (const MapBuilding& building : {squareBuilding(5.0F), clockwise}) {
         const std::vector<MapBuilding> buildings{building};
-        const MeshData mesh = buildBuildingMesh(buildings);
+        const MeshData mesh = buildingMesh(buildings);
         REQUIRE(mesh.triangleCount() == kFlatSquareTriangles);
         // The square's center in render space is (5, *, -5).
         for (std::size_t i = 0; i < mesh.triangleCount(); ++i) {
@@ -113,39 +153,36 @@ TEST_CASE("walls face outward and the roof faces up, for either winding") {
 }
 
 TEST_CASE("a hip roof house: walls up to the eaves, tiled faces up to the ridge") {
-    MapBuilding b = squareBuilding(6.0F); // 6 m means "no height in OSM"
-    b.kind = "house";
-    b.footprint = {{0, 0}, {14, 0}, {14, 9}, {0, 9}};
-    std::vector<MapBuilding> buildings{b};
-    for (std::int64_t id = 1; shapeBuilding(buildings[0]).roof != RoofShape::Hip; ++id) {
-        REQUIRE(id < 50);
-        buildings[0].osmId = id;
-    }
+    const std::vector<MapBuilding> buildings{hipHouse()};
     const BuildingShape shape = shapeBuilding(buildings[0]);
-    const MeshData mesh = buildBuildingMesh(buildings);
-    REQUIRE(mesh.triangleCount() == (4 * 2) + 6); // 4 walls, 2 end triangles, 2 side quads
+    const std::vector<MaterialMesh> parts = buildBuildingMeshes(buildings);
+    const MeshData walls = partOf(parts, Material::Walls);
+    const MeshData tiles = partOf(parts, Material::RoofTiles);
+    CHECK(walls.triangleCount() == 4 * 4);                      // 4 walls of 2 quads
+    REQUIRE(tiles.triangleCount() == 6);                        // 2 end triangles, 2 side quads
+    CHECK(partOf(parts, Material::Plain).triangleCount() == 2); // the ridge cap
+    CHECK(partOf(parts, Material::FlatRoof).positions.empty());
 
-    float maxY = 0.0F;
-    for (std::size_t i = 0; i < mesh.triangleCount(); ++i) {
-        const Vec3 n = normalOf(mesh, i);
-        if (std::abs(n.y) < 1e-4F) {
-            for (std::size_t k = 0; k < 3; ++k) {
-                CHECK(mesh.positions.at((i * 3) + k).y <= shape.wallHeight + 1e-4F);
-            }
-        } else {
-            CHECK(n.y > 0.0F); // every roof face faces up
-        }
+    for (std::size_t i = 0; i < walls.triangleCount(); ++i) {
+        CHECK(std::abs(normalOf(walls, i).y) < 1e-4F); // walls stand straight up
     }
-    for (const Vec3& p : mesh.positions) {
+    for (const Vec3& p : walls.positions) {
+        CHECK(p.y <= shape.wallHeight + 1e-4F);
+    }
+    float maxY = 0.0F;
+    for (std::size_t i = 0; i < tiles.triangleCount(); ++i) {
+        CHECK(normalOf(tiles, i).y > 0.0F); // every roof face faces up
+    }
+    for (const Vec3& p : tiles.positions) {
         maxY = std::max(maxY, p.y);
     }
     CHECK(maxY == doctest::Approx(shape.topHeight));
-    CHECK_FALSE(mesh.colors.front() == mesh.colors.back()); // tiles are not wall colored
+    CHECK_FALSE(walls.colors.front() == tiles.colors.front()); // tiles are not wall colored
 }
 
 TEST_CASE("walls that face the sun are brighter than walls that face away") {
     const std::vector<MapBuilding> buildings{squareBuilding(5.0F)};
-    const MeshData mesh = buildBuildingMesh(buildings);
+    const MeshData mesh = buildingMesh(buildings);
     int south = 0;
     int north = 0;
     int west = 0;
@@ -155,6 +192,9 @@ TEST_CASE("walls that face the sun are brighter than walls that face away") {
         const Vec3 a = mesh.positions.at(i * 3);
         if (std::abs(n.y) > 0.5F || std::max(std::abs(a.x - 5.0F), std::abs(a.z + 5.0F)) < 4.9F) {
             continue; // only the outer walls
+        }
+        if (a.y < 1e-4F) {
+            continue; // only above the grime, which darkens the foot of every wall
         }
         const int light = brightness(mesh.colors.at(i * 3));
         // Render space has z = -north, so a wall facing south has n.z > 0.
@@ -181,7 +221,7 @@ TEST_CASE("flat buildings and tiny footprints are skipped") {
     MapBuilding line = squareBuilding(5.0F);
     line.footprint.resize(2);
     const std::vector<MapBuilding> buildings{flat, line};
-    CHECK(buildBuildingMesh(buildings).positions.empty());
+    CHECK(buildBuildingMeshes(buildings).empty());
 }
 
 TEST_CASE("roads are flat ribbons that face up, at their layer height") {
@@ -401,13 +441,24 @@ TEST_CASE("each material but Plain draws with its own surface texture") {
         {Material::YardGround, SurfaceTexture::YardGround},
         {Material::BareEarth, SurfaceTexture::BareEarth},
         {Material::Footpath, SurfaceTexture::Footpath},
+        {Material::FlatRoof, SurfaceTexture::FlatRoof},
     };
     for (const auto& [material, texture] : expected) {
         CHECK(materialTexture(material) == texture);
-        // These materials all lie flat on the ground and use groundUv(). Its
-        // 48 m rule only fits a texture of kGroundTextureSize pixels. A
-        // smaller one would look stretched.
+        // These materials all lie flat (on the ground, or as a flat roof
+        // slab) and use groundUv(). Its 48 m rule only fits a texture of
+        // kGroundTextureSize pixels. A smaller one would look stretched.
         CHECK(surfaceTextureSize(texture) == kGroundTextureSize);
+    }
+    // Walls and tiled roofs have their own UVs: whole window cells, and
+    // 12 m of roof slope per texture. So their textures are the small size.
+    const std::vector<std::pair<Material, SurfaceTexture>> small{
+        {Material::Walls, SurfaceTexture::Facade},
+        {Material::RoofTiles, SurfaceTexture::RoofTiles},
+    };
+    for (const auto& [material, texture] : small) {
+        CHECK(materialTexture(material) == texture);
+        CHECK(surfaceTextureSize(texture) == kSurfaceTextureSize);
     }
 }
 
@@ -432,10 +483,11 @@ TEST_CASE("the batcher sorts meshes by draw step, then by material") {
 }
 
 TEST_CASE("every vertex has one UV and one color") {
-    const std::vector<MapBuilding> buildings{squareBuilding(9.0F)};
-    const MeshData mesh = buildBuildingMesh(buildings);
-    CHECK(mesh.uvs.size() == mesh.positions.size());
-    CHECK(mesh.colors.size() == mesh.positions.size());
+    const std::vector<MapBuilding> buildings{squareBuilding(9.0F), hipHouse()};
+    for (const MaterialMesh& part : buildBuildingMeshes(buildings)) {
+        CHECK(part.mesh.uvs.size() == part.mesh.positions.size());
+        CHECK(part.mesh.colors.size() == part.mesh.positions.size());
+    }
 }
 
 TEST_CASE("any OSM id picks a building color, even the smallest int64") {
@@ -444,6 +496,251 @@ TEST_CASE("any OSM id picks a building color, even the smallest int64") {
                                   std::int64_t{0}, std::numeric_limits<std::int64_t>::max()}) {
         b.osmId = id;
         const std::vector<MapBuilding> buildings{b};
-        CHECK(buildBuildingMesh(buildings).triangleCount() == kFlatSquareTriangles);
+        CHECK(buildingMesh(buildings).triangleCount() == kFlatSquareTriangles);
+    }
+}
+
+namespace {
+
+// The foot of one outer wall: the first triangle of its lower quad. Its
+// corners are the wall's left foot, its right foot, and the point above the
+// right foot where the grime ends.
+struct WallFoot {
+    Vertex left;
+    Vertex right;
+    Vertex rightUp;
+};
+
+std::vector<WallFoot> wallFeet(const MeshData& walls) {
+    std::vector<WallFoot> feet;
+    for (std::size_t i = 0; i + 2 < walls.positions.size(); i += 3) {
+        const auto corner = [&walls, i](std::size_t k) {
+            return Vertex{walls.positions[i + k], walls.uvs[i + k], walls.colors[i + k]};
+        };
+        const Vertex a = corner(0);
+        const Vertex b = corner(1);
+        const Vertex c = corner(2);
+        if (a.position.y == 0.0F && b.position.y == 0.0F && c.position.y > 0.0F) {
+            feet.push_back({a, b, c});
+        }
+    }
+    return feet;
+}
+
+// How far, in texture pixels, u is from the nearest edge between two cells.
+float pixelsFromCellEdge(float u) {
+    const float cells = u * kFacadeBaysPerTexture;
+    return std::abs(cells - std::round(cells)) * kFacadeCellSize;
+}
+
+} // namespace
+
+TEST_CASE("facade layout: whole floors near 3.1 m and whole bays near 3.4 m") {
+    for (int step = 5; step <= 300; ++step) {
+        const float top = static_cast<float>(step) / 10.0F; // 0.5 to 30 m
+        INFO("floors top: " << top);
+        const FacadeLayout layout = facadeLayout(10.0F, top);
+        REQUIRE(layout.floors >= 1);
+        CHECK(static_cast<float>(layout.floors) * layout.floorHeight == doctest::Approx(top));
+        if (top >= 1.5F * kFacadeFloorHeight) { // two floors or more
+            CHECK(layout.floorHeight >= 0.75F * kFacadeFloorHeight);
+            CHECK(layout.floorHeight <= 1.25F * kFacadeFloorHeight);
+        }
+    }
+    for (int step = 1; step <= 600; ++step) {
+        const float length = static_cast<float>(step) / 10.0F; // 0.1 to 60 m
+        INFO("wall length: " << length);
+        const FacadeLayout layout = facadeLayout(length, 6.0F);
+        if (length < 1.65F) {
+            CHECK(layout.bays == 0); // shorter than half a bay: no window
+        } else if (length > 1.75F) {
+            REQUIRE(layout.bays >= 1);
+            const float bay = length / static_cast<float>(layout.bays);
+            CHECK(bay >= 0.5F * kFacadeBayWidth);
+            CHECK(bay <= 1.5F * kFacadeBayWidth);
+            if (length > 5.2F) { // two bays or more
+                CHECK(bay >= 0.75F * kFacadeBayWidth);
+                CHECK(bay <= 1.25F * kFacadeBayWidth);
+            }
+        }
+    }
+}
+
+TEST_CASE("facade UVs give whole windows: whole cells per bay and per floor") {
+    MapBuilding notched = squareBuilding(7.0F);
+    notched.footprint = {{0, 0}, {10, 0}, {10, 5}, {9, 6}, {0, 6}}; // one 1.4 m wall
+    std::vector<MapBuilding> cases{squareBuilding(3.5F), squareBuilding(12.0F),
+                                   squareBuilding(40.0F), notched, hipHouse()};
+    cases[2].footprint = {{0, 0}, {23.7F, 0}, {23.7F, 9.5F}, {0, 9.5F}};
+    for (const MapBuilding& building : cases) {
+        const BuildingShape shape = shapeBuilding(building);
+        const bool flat = shape.roof == RoofShape::Flat;
+        // The floors stop at the roof slab, under the parapet.
+        const float floorsTop = flat ? shape.wallHeight - kParapetHeight : shape.wallHeight;
+        INFO("height " << building.height << ", floors top " << floorsTop);
+        const std::vector<MapBuilding> one{building};
+        const std::vector<WallFoot> feet =
+            wallFeet(partOf(buildBuildingMeshes(one), Material::Walls));
+        REQUIRE(feet.size() == building.footprint.size());
+        for (const WallFoot& foot : feet) {
+            // v: the ground is an edge between two cell rows, and so is the
+            // top of the floors. In between lie whole floors.
+            const float vGround = foot.right.uv.y;
+            CHECK(foot.left.uv.y == doctest::Approx(vGround));
+            CHECK(isWhole(vGround * kFacadeFloorsPerTexture));
+            const float vPerMeter = (foot.rightUp.uv.y - vGround) / foot.rightUp.position.y;
+            const float floors = -vPerMeter * floorsTop * kFacadeFloorsPerTexture;
+            CHECK(isWhole(floors));
+            const Vec3 l = foot.left.position;
+            const Vec3 r = foot.right.position;
+            const float length = std::hypot(r.x - l.x, r.z - l.z);
+            const FacadeLayout layout = facadeLayout(length, floorsTop);
+            CHECK(std::lround(floors) == layout.floors);
+
+            // u grows from left to right, seen from outside.
+            const float cells = (foot.right.uv.x - foot.left.uv.x) * kFacadeBaysPerTexture;
+            CHECK(cells > 0.0F);
+            if (layout.bays > 0) {
+                CHECK(isWhole(foot.left.uv.x * kFacadeBaysPerTexture));
+                CHECK(isWhole(cells));
+                CHECK(std::lround(cells) == layout.bays);
+            } else {
+                // A wall with no window stays on the plain strip between two windows.
+                CHECK(pixelsFromCellEdge(foot.left.uv.x) <= kFacadeSideMargin);
+                CHECK(pixelsFromCellEdge(foot.right.uv.x) <= kFacadeSideMargin);
+            }
+        }
+    }
+}
+
+TEST_CASE("the parapet shows only the plain strip under the windows") {
+    for (const float height : {3.5F, 7.0F, 12.0F, 40.0F}) {
+        INFO("height " << height);
+        const std::vector<MapBuilding> one{squareBuilding(height)};
+        const float slab = shapeBuilding(one[0]).wallHeight - kParapetHeight;
+        const MeshData walls = partOf(buildBuildingMeshes(one), Material::Walls);
+        int above = 0;
+        for (std::size_t i = 0; i < walls.positions.size(); ++i) {
+            if (walls.positions[i].y < slab - 1e-3F) {
+                continue;
+            }
+            // Pixels up from the bottom edge of the cell this point is in.
+            const float cells = walls.uvs[i].y * kFacadeFloorsPerTexture;
+            const float pixelsUp = (std::ceil(cells - 1e-3F) - cells) * kFacadeCellSize;
+            CHECK(pixelsUp <= kFacadeFootMargin + 0.01F);
+            ++above;
+        }
+        CHECK(above > 0);
+    }
+}
+
+TEST_CASE("walls get darker toward the ground") {
+    const std::vector<MapBuilding> one{squareBuilding(9.0F)};
+    const std::vector<WallFoot> feet = wallFeet(partOf(buildBuildingMeshes(one), Material::Walls));
+    REQUIRE(feet.size() == 4);
+    for (const WallFoot& foot : feet) {
+        // The grime ends at mid-height, the top of the lower quad.
+        CHECK(foot.rightUp.position.y == doctest::Approx(4.5F));
+        const float ratio = static_cast<float>(brightness(foot.right.color)) /
+                            static_cast<float>(brightness(foot.rightUp.color));
+        // rgba(45, 38, 30, 0.45) over the plaster: about a third darker.
+        CHECK(ratio == doctest::Approx(0.64F).epsilon(0.03));
+        CHECK(foot.left.color == foot.right.color);
+    }
+}
+
+TEST_CASE("roof tiles run down each face, with each tile's lit side toward the sun") {
+    MapBuilding house = hipHouse();
+    // Turn the house by 30 degrees, so no face looks along an axis.
+    const float cosA = std::cos(0.5236F);
+    const float sinA = std::sin(0.5236F);
+    for (Vec2& p : house.footprint) {
+        p = {(p.x * cosA) - (p.y * sinA), (p.x * sinA) + (p.y * cosA)};
+    }
+    const std::vector<MapBuilding> one{house};
+    const BuildingShape shape = shapeBuilding(house);
+    REQUIRE(shape.roof == RoofShape::Hip);
+    const MeshData tiles = partOf(buildBuildingMeshes(one), Material::RoofTiles);
+    REQUIRE(tiles.triangleCount() == 6);
+    const float meters = static_cast<float>(kSurfaceTextureSize) / kTexelsPerMeter;
+    const Vec2 towardSun{-0.50F, -0.36F}; // shadows fall the other way (docs/art-direction.md)
+
+    for (std::size_t i = 0; i < tiles.triangleCount(); ++i) {
+        const Vec3 n = normalOf(tiles, i);
+        const float run = std::hypot(n.x, n.z);
+        const Vec2 downhill{n.x / run, -n.z / run}; // the way the face looks, on the ground
+        Vec2 along{-downhill.y, downhill.x};
+        if ((along.x * towardSun.x) + (along.y * towardSun.y) > 0.0F) {
+            along = {-along.x, -along.y}; // u must grow away from the sun
+        }
+        const float sinSlope = run / std::hypot(run, n.y);
+        for (std::size_t k = 0; k < 3; ++k) {
+            const Vec3 p = tiles.positions.at((i * 3) + k);
+            const Vec2 uv = tiles.uvs.at((i * 3) + k);
+            // v is 0 at the eave, and grows by the distance up the slope.
+            CHECK(uv.y * meters == doctest::Approx((p.y - shape.wallHeight) / sinSlope));
+            // Between two corners, u changes by their distance along the eave.
+            const Vec3 q = tiles.positions.at(i * 3);
+            const Vec2 uvQ = tiles.uvs.at(i * 3);
+            const float alongMeters = ((p.x - q.x) * along.x) - ((p.z - q.z) * along.y);
+            CHECK((uv.x - uvQ.x) * meters == doctest::Approx(alongMeters).epsilon(1e-3));
+        }
+    }
+}
+
+TEST_CASE("each house gets its own roof tile color") {
+    std::vector<Rgba> seen;
+    std::int64_t nextId = 1;
+    for (int house = 0; house < 24; ++house) {
+        const std::vector<MapBuilding> one{hipHouse(nextId)};
+        nextId = one[0].osmId + 1;
+        // The same footprint gives the same first face, with the same sun
+        // shade. So only the tile color can make it differ.
+        const Rgba c = partOf(buildBuildingMeshes(one), Material::RoofTiles).colors.at(0);
+        // The GPU multiplies the texture by this tint. So the roof shows
+        // about the texture's main color times the tint: still red-brown.
+        const auto shown = [](std::uint8_t tint, std::uint8_t base) { return tint * base / 255; };
+        CHECK(shown(c.r, kRoofTileBase.r) > shown(c.g, kRoofTileBase.g));
+        CHECK(shown(c.g, kRoofTileBase.g) > shown(c.b, kRoofTileBase.b));
+        if (std::ranges::find(seen, c) == seen.end()) {
+            seen.push_back(c);
+        }
+    }
+    CHECK(seen.size() >= 3); // the art doc has four tile colors
+    CHECK(seen.size() <= 4);
+}
+
+TEST_CASE("a hip roof has a dark ridge cap along its ridge") {
+    const std::vector<MapBuilding> one{hipHouse()};
+    const BuildingShape shape = shapeBuilding(one[0]);
+    const MeshData cap = partOf(buildBuildingMeshes(one), Material::Plain);
+    REQUIRE(cap.triangleCount() == 2);
+    CHECK(normalOf(cap, 0).y > 0.0F);
+    CHECK(normalOf(cap, 1).y > 0.0F);
+    const Vec2 a = shape.ridgeStart;
+    const Vec2 b = shape.ridgeEnd;
+    const float length = std::hypot(b.x - a.x, b.y - a.y);
+    for (std::size_t i = 0; i < cap.positions.size(); ++i) {
+        const Vec3 p = cap.positions[i];
+        CHECK(p.y > shape.topHeight); // just above the roof faces
+        CHECK(p.y < shape.topHeight + 0.1F);
+        // Distance from the ridge line, on the ground: half the cap's width.
+        const float across = std::abs(((p.x - a.x) * (b.y - a.y)) - ((-p.z - a.y) * (b.x - a.x)));
+        CHECK(across / length == doctest::Approx(0.15F));
+        CHECK(cap.colors[i] == Rgba{0x5e, 0x30, 0x22, 255});
+    }
+}
+
+TEST_CASE("a flat roof slab has concrete texture in world space") {
+    const std::vector<MapBuilding> one{squareBuilding(9.0F)};
+    const MeshData slab = partOf(buildBuildingMeshes(one), Material::FlatRoof);
+    REQUIRE(slab.triangleCount() == 2);
+    for (std::size_t i = 0; i < slab.positions.size(); ++i) {
+        CHECK(slab.positions[i].y == doctest::Approx(9.0F - kParapetHeight));
+        checkWorldUv(slab.positions[i], slab.uvs[i]);
+        const Rgba tint = slab.colors[i];
+        CHECK(tint.r == tint.g); // a gray tint keeps the concrete's own color
+        CHECK(tint.g == tint.b);
+        CHECK(tint.r >= 230);
     }
 }

@@ -25,6 +25,12 @@ namespace {
 // kTexelsPerMeter is 48 m.
 constexpr float kGroundTextureMeters = static_cast<float>(kGroundTextureSize) / kTexelsPerMeter;
 
+// Meters of roof slope that one roof tile texture covers: 128 pixels at
+// kTexelsPerMeter is 12 m. The tile texture is smaller than a ground
+// texture, so it needs its own constant. With the ground one, every tile
+// would be drawn 4 times too big.
+constexpr float kTileTextureMeters = static_cast<float>(kSurfaceTextureSize) / kTexelsPerMeter;
+
 // Building colors from docs/art-direction.md. Each building picks one
 // wall color and one tile color by its OSM id, so it never changes.
 constexpr std::array<Rgba, 6> kWallPalette{{
@@ -41,12 +47,34 @@ constexpr std::array<Rgba, 4> kTilePalette{{
     {0x97, 0x56, 0x3e, 255},
     {0x7a, 0x42, 0x32, 255},
 }};
-constexpr Rgba kConcrete{0x9d, 0x98, 0x8e, 255}; // flat roof slab
-constexpr Rgba kParapet{0xb8, 0xb2, 0xa6, 255};  // the low wall around a flat roof
+constexpr Rgba kParapet{0xb8, 0xb2, 0xa6, 255}; // the low wall around a flat roof
+constexpr Rgba kRidge{0x5e, 0x30, 0x22, 255};   // the cap tiles along a ridge
+// Grime at the foot of every wall: this color laid over the wall at this
+// strength, fading out by mid-height.
+constexpr Rgba kGrime{45, 38, 30, 255};
+constexpr float kGrimeAlpha = 0.45F;
 
-// Salts for buildingNoise, so the wall color and the tile color are unrelated.
+// Salts for buildingNoise, so each choice is unrelated to the others.
 constexpr std::uint32_t kWallColorSalt = 101;
 constexpr std::uint32_t kTileColorSalt = 102;
+constexpr std::uint32_t kConcreteSalt = 103;
+constexpr std::uint32_t kFloorRowSalt = 104;
+// Each wall adds its own index to this salt, so neighboring walls start at
+// different window columns.
+constexpr std::uint32_t kBayColumnSalt = 1000;
+
+// One facade cell (one window bay of one floor) in UV units.
+constexpr float kCellU = 1.0F / kFacadeBaysPerTexture;
+constexpr float kCellV = 1.0F / kFacadeFloorsPerTexture;
+// A wall shorter than half a bay gets no window. It is centered on the
+// plain strip between two windows at the texture's own scale, so it reaches
+// at most a quarter cell to each side. That strip must be wide enough.
+static_assert(kFacadeCellSize / 4 <= kFacadeSideMargin);
+
+// The ridge cap: a dark strip along the ridge, a little above the faces
+// that meet there, so the two never flicker through each other.
+constexpr float kRidgeCapWidth = 0.3F; // meters
+constexpr float kRidgeCapLift = 0.03F; // meters
 
 // The sun is in the south-west. This points along the ground toward it.
 // Shadows fall the other way (see kShadowPerMeter).
@@ -73,11 +101,47 @@ float sunShade(Vec2 facing) {
     return 1.0F - (kMaxSunDarkening * (1.0F - cosine) / 2.0F);
 }
 
+// A whole number from 0 to count - 1, picked by the building's OSM id.
+int pickIndex(int count, std::int64_t osmId, std::uint32_t salt) {
+    const auto index = static_cast<int>(buildingNoise(osmId, salt) * static_cast<float>(count));
+    return std::min(index, count - 1);
+}
+
 // One color from a palette, picked by the building's OSM id.
 template <std::size_t N>
 Rgba pickColor(const std::array<Rgba, N>& palette, std::int64_t osmId, std::uint32_t salt) {
-    const auto index = static_cast<std::size_t>(buildingNoise(osmId, salt) * static_cast<float>(N));
-    return palette.at(std::min(index, N - 1));
+    return palette.at(static_cast<std::size_t>(pickIndex(static_cast<int>(N), osmId, salt)));
+}
+
+// The tint that turns a texture painted in `base` into `target`. The GPU
+// multiplies the texture by the tint, so each channel is target / base. The
+// GPU cannot brighten, so a channel stops at 255.
+Rgba tintToward(Rgba base, Rgba target) {
+    const auto channel = [](std::uint8_t from, std::uint8_t to) {
+        const float ratio = static_cast<float>(to) / std::max(static_cast<float>(from), 1.0F);
+        return static_cast<std::uint8_t>(std::min(255.0F, std::round(255.0F * ratio)));
+    };
+    return {channel(base.r, target.r), channel(base.g, target.g), channel(base.b, target.b), 255};
+}
+
+// The color at the foot of a wall. The art doc lays kGrime over the wall
+// with kGrimeAlpha. The GPU can only multiply, so each channel is scaled by
+// how much that blend darkens the facade's plaster.
+Rgba grimed(Rgba color) {
+    const auto darken = [](std::uint8_t value, std::uint8_t grime, std::uint8_t plaster) {
+        const float factor = (1.0F - kGrimeAlpha) + (kGrimeAlpha * static_cast<float>(grime) /
+                                                     static_cast<float>(plaster));
+        return static_cast<std::uint8_t>(static_cast<float>(value) * factor);
+    };
+    return {darken(color.r, kGrime.r, kFacadeWallBase.r),
+            darken(color.g, kGrime.g, kFacadeWallBase.g),
+            darken(color.b, kGrime.b, kFacadeWallBase.b), color.a};
+}
+
+// A flat roof's slab sits a little below the wall tops, behind the parapet.
+// A very low building keeps its slab well above the ground.
+float slabHeight(float wallTop) {
+    return std::max(wallTop - kParapetHeight, wallTop / 2.0F);
 }
 
 // The GPU multiplies a texture by the vertex color. White keeps the
@@ -213,32 +277,64 @@ void addDisc(MeshData& mesh, Vec2 center, float radius, float height, Rgba color
     }
 }
 
-// Adds one wall quad per edge of a counter-clockwise ring, from `bottom` up
-// to `top`. Outer walls face out of the ring. The inner side of a parapet
-// faces in, toward the middle of the roof.
-void addWalls(MeshData& mesh, std::span<const Vec2> ring, float bottom, float top, Rgba color,
-              bool facingOut) {
+// Adds the quad a, b, c, d (counter-clockwise seen from its front) as two
+// triangles.
+void addQuad(MeshData& mesh, const Vertex& a, const Vertex& b, const Vertex& c, const Vertex& d) {
+    mesh.addTriangle(a, b, c);
+    mesh.addTriangle(a, c, d);
+}
+
+// What all outer walls of one building share.
+struct FacadeStyle {
+    Rgba tint;              // turns the facade's plaster into this building's wall color
+    float floorsTop = 0.0F; // the floors fill each wall from the ground up to here
+    float vGround = 0.0F;   // v at the foot of the walls: a line between two cell rows
+    std::int64_t osmId = 0; // picks each wall's first window column
+};
+
+// One outer wall per edge of a counter-clockwise ring, from the ground up to
+// `top`. Each wall is two quads, split at mid-height, where the grime ends.
+void addOuterWalls(MeshData& mesh, std::span<const Vec2> ring, float top,
+                   const FacadeStyle& style) {
+    const float mid = top / 2.0F;
     for (std::size_t i = 0; i < ring.size(); ++i) {
-        Vec2 a = ring[i];
-        Vec2 c = ring[(i + 1) % ring.size()];
-        if (!facingOut) {
-            std::swap(a, c); // now the inside of the ring is on the right
-        }
-        const float dx = c.x - a.x;
-        const float dy = c.y - a.y;
-        if (dx == 0.0F && dy == 0.0F) {
+        const Vec2 a = ring[i];
+        const Vec2 c = ring[(i + 1) % ring.size()];
+        const float length = std::hypot(c.x - a.x, c.y - a.y);
+        if (length <= 0.0F) {
             continue;
         }
-        // The wall faces the right side of the edge a -> c: the ground
-        // direction (dy, -dx). Listing the quad as a0, c0, c1, a1 makes the
-        // triangles face that way.
-        const Rgba shaded = scale(color, sunShade({dy, -dx}));
-        const Vec3 a0 = groundToRender(a, bottom);
-        const Vec3 c0 = groundToRender(c, bottom);
-        const Vec3 c1 = groundToRender(c, top);
-        const Vec3 a1 = groundToRender(a, top);
-        mesh.addTriangle(a0, c0, c1, shaded);
-        mesh.addTriangle(a0, c1, a1, shaded);
+        const FacadeLayout layout = facadeLayout(length, style.floorsTop);
+        // Seen from outside, a is the left end of the wall, and u grows to
+        // the right. A whole number of cells from a cell edge gives whole
+        // windows.
+        const int column = pickIndex(kFacadeBaysPerTexture, style.osmId,
+                                     kBayColumnSalt + static_cast<std::uint32_t>(i));
+        float uA = static_cast<float>(column) * kCellU;
+        float uC = uA + (static_cast<float>(layout.bays) * kCellU);
+        if (layout.bays == 0) {
+            // Too short for a window: center it on the plain strip at a cell edge.
+            const float half = length / kFacadeBayWidth * kCellU / 2.0F;
+            uC = uA + half;
+            uA -= half;
+        }
+        // Image rows go down, so v shrinks going up the wall. Each floor
+        // spans exactly one cell row. Above floorsTop (a parapet), the wall
+        // shows the plain bottom strip of the next row.
+        const auto vAt = [&](float height) {
+            return style.vGround - (height / layout.floorHeight * kCellV);
+        };
+        // The wall faces the right side of the edge a -> c: (dy, -dx).
+        const Rgba lit = scale(style.tint, sunShade({c.y - a.y, -(c.x - a.x)}));
+        const Rgba foot = grimed(lit);
+        const auto corner = [&vAt](Vec2 p, float u, float height, Rgba color) {
+            return Vertex{groundToRender(p, height), {u, vAt(height)}, color};
+        };
+        // a, c, then up: counter-clockwise seen from outside.
+        addQuad(mesh, corner(a, uA, 0.0F, foot), corner(c, uC, 0.0F, foot), corner(c, uC, mid, lit),
+                corner(a, uA, mid, lit));
+        addQuad(mesh, corner(a, uA, mid, lit), corner(c, uC, mid, lit), corner(c, uC, top, lit),
+                corner(a, uA, top, lit));
     }
 }
 
@@ -277,36 +373,97 @@ std::vector<Vec2> insetRing(std::span<const Vec2> ring, float inset) {
     return inner;
 }
 
-// A flat concrete roof a little below the wall tops, and a parapet around it.
-void addFlatRoof(MeshData& mesh, std::span<const Vec2> ring, float top) {
-    // A very low building keeps its slab well above the ground.
-    const float slab = std::max(top - kParapetHeight, top / 2.0F);
-    addFlatPolygon(mesh, ring, slab, kConcrete);
-
+// The parapet of a flat roof: a low wall from the slab up to `top`. Its outer
+// side is part of the outer walls. This adds its flat top and its inner
+// side. Both show the plain strip along the bottom of the facade cells (see
+// kFacadeFootMargin), so no window shows on them.
+void addParapet(MeshData& mesh, std::span<const Vec2> ring, float slab, float top) {
     const std::vector<Vec2> inner = insetRing(ring, kParapetWidth);
+    const Rgba tint = tintToward(kFacadeWallBase, kParapet);
+    // UVs at the texture's own scale. v = 1 is a cell's bottom edge.
+    const auto u = [](float meters) { return meters / kFacadeBayWidth * kCellU; };
+    const auto v = [](float metersUp) { return 1.0F - (metersUp / kFacadeFloorHeight * kCellV); };
     for (std::size_t i = 0; i < ring.size(); ++i) {
         const std::size_t j = (i + 1) % ring.size();
-        // a, c, c', a' turns left at every corner, so the band faces up.
-        const Vec3 a = groundToRender(ring[i], top);
-        const Vec3 c = groundToRender(ring[j], top);
-        const Vec3 cInner = groundToRender(inner[j], top);
-        const Vec3 aInner = groundToRender(inner[i], top);
-        mesh.addTriangle(a, c, cInner, kParapet);
-        mesh.addTriangle(a, cInner, aInner, kParapet);
+        const float outerLength = std::hypot(ring[j].x - ring[i].x, ring[j].y - ring[i].y);
+        // a, c, c', a' turns left at every corner, so the top faces up.
+        addQuad(mesh, {groundToRender(ring[i], top), {0.0F, v(0.0F)}, tint},
+                {groundToRender(ring[j], top), {u(outerLength), v(0.0F)}, tint},
+                {groundToRender(inner[j], top), {u(outerLength), v(kParapetWidth)}, tint},
+                {groundToRender(inner[i], top), {0.0F, v(kParapetWidth)}, tint});
+
+        // The inner side faces the middle of the roof. Walking the inner
+        // edge backward, from j to i, puts the roof on its right.
+        const Vec2 a = inner[j];
+        const Vec2 c = inner[i];
+        const float length = std::hypot(c.x - a.x, c.y - a.y);
+        if (length <= 0.0F) {
+            continue;
+        }
+        const Rgba shaded = scale(tint, sunShade({c.y - a.y, -(c.x - a.x)}));
+        addQuad(mesh, {groundToRender(a, slab), {0.0F, v(0.0F)}, shaded},
+                {groundToRender(c, slab), {u(length), v(0.0F)}, shaded},
+                {groundToRender(c, top), {u(length), v(top - slab)}, shaded},
+                {groundToRender(a, top), {0.0F, v(top - slab)}, shaded});
     }
-    addWalls(mesh, inner, slab, top, kParapet, false);
 }
 
-// The sloped faces of a hip roof, each shaded by the way it faces the sun.
-void addHipRoof(MeshData& mesh, std::span<const Vec2> ring, const BuildingShape& shape, Rgba tile) {
+// The sloped faces of a hip roof. Each face is shaded by the way it faces
+// the sun, and gets its own UVs, so the tiles run down its slope:
+// - v is the distance up the slope from the eave, where the texture's tile
+//   rows start (v = 0);
+// - u runs along the eave, and grows away from the sun. Each tile's lit
+//   side is its low-u side, so that side faces the sun.
+void addHipRoof(MeshData& mesh, std::span<const Vec2> ring, const BuildingShape& shape, Rgba tint) {
     for (const Triangle3& t : hipRoofTriangles(ring, shape)) {
         // The face normal is the cross product (b - a) x (c - a). Its x and z
         // parts tell which way the face looks along the ground (z = -north).
-        const Vec3 u{t.b.x - t.a.x, t.b.y - t.a.y, t.b.z - t.a.z};
-        const Vec3 v{t.c.x - t.a.x, t.c.y - t.a.y, t.c.z - t.a.z};
-        const Vec2 facing{(u.y * v.z) - (u.z * v.y), -((u.x * v.y) - (u.y * v.x))};
-        mesh.addTriangle(t.a, t.b, t.c, scale(tile, sunShade(facing)));
+        const Vec3 e1{t.b.x - t.a.x, t.b.y - t.a.y, t.b.z - t.a.z};
+        const Vec3 e2{t.c.x - t.a.x, t.c.y - t.a.y, t.c.z - t.a.z};
+        const Vec2 facing{(e1.y * e2.z) - (e1.z * e2.y), -((e1.x * e2.y) - (e1.y * e2.x))};
+        const float up = upwardArea2(t); // the normal's y part
+        const float run = std::hypot(facing.x, facing.y);
+        const Rgba color = scale(tint, sunShade(facing));
+        if (run <= 0.0F || up <= 0.0F) {
+            mesh.addTriangle(t.a, t.b, t.c, color); // not a slope: cannot happen for a hip roof
+            continue;
+        }
+        // Along the eave: at right angles to `facing`, pointing away from the sun.
+        Vec2 along{-facing.y / run, facing.x / run};
+        if ((along.x * kTowardSun.x) + (along.y * kTowardSun.y) > 0.0F) {
+            along = {-along.x, -along.y};
+        }
+        // Meters up the slope per meter of height: 1 / sin(slope angle).
+        const float slopePerHeight = std::hypot(run, up) / run;
+        const auto corner = [&](Vec3 p) {
+            const float u =
+                ((p.x * along.x) - (p.z * along.y)) / kTileTextureMeters; // p.z = -north
+            const float v = (p.y - shape.wallHeight) * slopePerHeight / kTileTextureMeters;
+            return Vertex{p, {u, v}, color};
+        };
+        mesh.addTriangle(corner(t.a), corner(t.b), corner(t.c));
     }
+}
+
+// A dark strip of cap tiles along the ridge of a hip roof.
+void addRidgeCap(MeshData& mesh, const BuildingShape& shape) {
+    const Vec2 a = shape.ridgeStart;
+    const Vec2 b = shape.ridgeEnd;
+    const float length = std::hypot(b.x - a.x, b.y - a.y);
+    if (length <= 0.0F) {
+        return; // a square house: its four faces meet in one point
+    }
+    // Half the cap's width, toward the left of a -> b.
+    const float half = kRidgeCapWidth / 2.0F / length;
+    const Vec2 side{(a.y - b.y) * half, (b.x - a.x) * half};
+    const Vec2 aRight{a.x - side.x, a.y - side.y};
+    const Vec2 bRight{b.x - side.x, b.y - side.y};
+    const Vec2 bLeft{b.x + side.x, b.y + side.y};
+    const Vec2 aLeft{a.x + side.x, a.y + side.y};
+    const float height = shape.topHeight + kRidgeCapLift;
+    // Along the right side, then back along the left: counter-clockwise, so it faces up.
+    mesh.addGroundTriangle(aRight, bRight, bLeft, height, kRidge);
+    mesh.addGroundTriangle(aRight, bLeft, aLeft, height, kRidge);
 }
 
 } // namespace
@@ -315,6 +472,12 @@ void MeshData::addTriangle(Vec3 a, Vec3 b, Vec3 c, Rgba color) {
     positions.insert(positions.end(), {a, b, c});
     uvs.insert(uvs.end(), 3, Vec2{});
     colors.insert(colors.end(), {color, color, color});
+}
+
+void MeshData::addTriangle(const Vertex& a, const Vertex& b, const Vertex& c) {
+    positions.insert(positions.end(), {a.position, b.position, c.position});
+    uvs.insert(uvs.end(), {a.uv, b.uv, c.uv});
+    colors.insert(colors.end(), {a.color, b.color, c.color});
 }
 
 void MeshData::addGroundTriangle(Vec2 a, Vec2 b, Vec2 c, float height, Rgba color) {
@@ -348,8 +511,26 @@ std::optional<SurfaceTexture> materialTexture(Material material) {
         return SurfaceTexture::BareEarth;
     case Material::Footpath:
         return SurfaceTexture::Footpath;
+    case Material::Walls:
+        return SurfaceTexture::Facade;
+    case Material::RoofTiles:
+        return SurfaceTexture::RoofTiles;
+    case Material::FlatRoof:
+        return SurfaceTexture::FlatRoof;
     }
     return std::nullopt;
+}
+
+FacadeLayout facadeLayout(float length, float floorsTop) {
+    FacadeLayout layout;
+    // Rounding to the nearest whole number keeps each bay and each floor
+    // close to its real size: at most half a bay or half a floor off,
+    // shared out over the whole wall.
+    layout.bays = std::max(0, static_cast<int>(std::lround(length / kFacadeBayWidth)));
+    layout.floors = std::max(1, static_cast<int>(std::lround(floorsTop / kFacadeFloorHeight)));
+    layout.floorHeight =
+        floorsTop > 0.0F ? floorsTop / static_cast<float>(layout.floors) : kFacadeFloorHeight;
+    return layout;
 }
 
 MeshData& MeshBatcher::meshFor(int step, Material material) {
@@ -369,8 +550,14 @@ std::vector<MaterialMesh> MeshBatcher::takeMeshes() {
     return result;
 }
 
-MeshData buildBuildingMesh(std::span<const MapBuilding> buildings) {
-    MeshData mesh;
+std::vector<MaterialMesh> buildBuildingMeshes(std::span<const MapBuilding> buildings) {
+    MeshBatcher batcher;
+    // A std::map never moves its elements when it grows, so these references
+    // stay valid.
+    MeshData& walls = batcher.meshFor(0, Material::Walls);
+    MeshData& tiles = batcher.meshFor(0, Material::RoofTiles);
+    MeshData& slabs = batcher.meshFor(0, Material::FlatRoof);
+    MeshData& ridges = batcher.meshFor(0, Material::Plain);
     for (const MapBuilding& b : buildings) {
         std::vector<Vec2> storage;
         const std::span<const Vec2> ring = counterClockwise(b.footprint, storage);
@@ -378,15 +565,31 @@ MeshData buildBuildingMesh(std::span<const MapBuilding> buildings) {
             continue;
         }
         const BuildingShape shape = shapeBuilding(b);
-        addWalls(mesh, ring, 0.0F, shape.wallHeight,
-                 pickColor(kWallPalette, b.osmId, kWallColorSalt), true);
-        if (shape.roof == RoofShape::Hip) {
-            addHipRoof(mesh, ring, shape, pickColor(kTilePalette, b.osmId, kTileColorSalt));
+        const bool hip = shape.roof == RoofShape::Hip;
+        const float top = shape.wallHeight;
+        const float slab = slabHeight(top);
+
+        FacadeStyle style{};
+        style.tint = tintToward(kFacadeWallBase, pickColor(kWallPalette, b.osmId, kWallColorSalt));
+        style.floorsTop = hip ? top : slab;
+        style.vGround =
+            static_cast<float>(pickIndex(kFacadeFloorsPerTexture, b.osmId, kFloorRowSalt)) * kCellV;
+        style.osmId = b.osmId;
+        addOuterWalls(walls, ring, top, style);
+
+        if (hip) {
+            const Rgba tile = pickColor(kTilePalette, b.osmId, kTileColorSalt);
+            addHipRoof(tiles, ring, shape, tintToward(kRoofTileBase, tile));
+            addRidgeCap(ridges, shape);
         } else {
-            addFlatRoof(mesh, ring, shape.wallHeight);
+            // Some slabs are a little darker: older or dirtier concrete.
+            const auto gray =
+                static_cast<std::uint8_t>(232.0F + (23.0F * buildingNoise(b.osmId, kConcreteSalt)));
+            addFlatPolygon(slabs, ring, slab, {gray, gray, gray, 255});
+            addParapet(walls, ring, slab, top);
         }
     }
-    return mesh;
+    return batcher.takeMeshes();
 }
 
 MaterialMesh buildGroundMesh(const CityInfo& city) {

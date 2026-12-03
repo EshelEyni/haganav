@@ -87,7 +87,10 @@ constexpr std::array kEarthSpeckle{hex(0x857a67), hex(0x9a8f7b), hex(0x7d725f), 
                                    hex(0x746a59)};               // last: extra
 constexpr std::array kEarthClumps{hex(0x746a59), hex(0x6a6248)}; // extra: darker clods
 
-constexpr std::array kRoofTiles{hex(0x8e4a36), hex(0x84432f), hex(0x97563e), hex(0x7a4232)};
+// Each house tints the tiles to one of the four doc tile colors (#44). So
+// the texture itself only varies a little: the lightest doc color and a few
+// shades right next to it (all but the first: extra).
+constexpr std::array kRoofTiles{kRoofTileBase, hex(0x93533c), hex(0x9a5940), hex(0x8f5039)};
 constexpr Rgba kTileLight = rgba(230, 200, 170, 0.10F); // sunlit side of a rounded tile
 constexpr Rgba kTileShade = rgba(0, 0, 0, 0.12F);       // the side that turns away
 constexpr Rgba kTileShadow = rgba(0, 0, 0, 0.3F);       // thin shadow where tile rows overlap
@@ -110,6 +113,17 @@ constexpr std::array kFootpathStones{hex(0xc4b492), hex(0xbcac8a)}; // a few dar
 constexpr Rgba kFootpathWear = rgba(120, 104, 76, 0.14F);           // trodden, darker spots
 constexpr Rgba kFootpathDust = rgba(236, 226, 200, 0.2F);           // loose, pale dust
 
+constexpr std::array kWallSpeckle{hex(0xb9b09c), hex(0xb3ab98), hex(0xc6c0b4),
+                                  hex(0xb7b1a5)};     // last 2: extra
+constexpr Rgba kWallStain = rgba(45, 38, 30, 0.08F);  // soft, old weathering
+constexpr Rgba kWallStreak = rgba(45, 38, 30, 0.15F); // rain streak under a sill
+constexpr Rgba kSillShadow = rgba(45, 38, 30, 0.3F);
+// Dark glass is listed twice, so it comes up half the time.
+constexpr std::array kGlass{hex(0x273038), hex(0x273038), hex(0x5c6b78), hex(0x7d8287)};
+constexpr Rgba kGlassGlint = rgba(0x7d, 0x82, 0x87, 0.35F); // sky reflected in the glass
+constexpr Rgba kWindowFrame = hex(0xcfc9bd);                // frames, sills and shutters
+constexpr Rgba kShutterSlat = rgba(0, 0, 0, 0.12F);
+
 // Paver and tile layouts must repeat an exact number of times across the
 // texture. Otherwise the last paver would be cut off and a seam would show.
 // static_assert checks this when the code compiles.
@@ -123,6 +137,18 @@ constexpr int kTileH = 8;
 static_assert(kSize % kTileW == 0 && kSize % kTileH == 0);
 constexpr int kSlab = 64; // flat-roof concrete slab, 6 m
 static_assert(kGroundSize % kSlab == 0);
+
+// One window in a facade cell, in pixels from the cell's top-left corner.
+// A cell is one floor of 3.1 m, so a pixel row is about 10 cm. The frame
+// runs from 2.3 m above the floor (row 7) down to the sill, about 1 m up.
+constexpr int kCell = kFacadeCellSize;
+constexpr int kFrameX = kFacadeSideMargin + 1;
+constexpr int kFrameY = 7;
+constexpr int kSillY = kCell - kFacadeFootMargin - 2; // the sill row, then its shadow row
+constexpr int kFrameW = kCell - (2 * kFrameX);
+constexpr int kFrameH = kSillY - kFrameY;
+constexpr int kGlassH = kFrameH - 2;
+static_assert(kFrameW > 2 && kGlassH > 2);
 
 // A random spot anywhere on `image`.
 Vec2 randomPoint(Mulberry32& rng, const ImageRgba& image) {
@@ -249,7 +275,7 @@ ImageRgba footpath(Mulberry32& rng) {
 // the slope (a staggered layout would look like a brick wall). Each tile is
 // rounded: its left side catches the sun, its right side turns away, and a
 // dark channel runs along its right edge. A thin shadow line marks where the
-// next row overlaps it. Each tile gets one of the four weathered colors.
+// next row overlaps it. Each tile gets one of a few close shades.
 ImageRgba roofTiles(Mulberry32& rng) {
     constexpr auto kTileWF = static_cast<float>(kTileW);
     constexpr auto kTileHF = static_cast<float>(kTileH);
@@ -285,6 +311,59 @@ ImageRgba flatRoof(Mulberry32& rng) {
     return image;
 }
 
+// One window in the cell whose top-left corner is (x, y): a frame, glass,
+// often a roller shutter part way down, a sill, and sometimes a streak of
+// dirt that the rain washed down from the sill.
+void window(ImageRgba& image, Mulberry32& rng, float x, float y) {
+    const Rgba glass = pick(rng, kGlass);
+    // 0 to kGlassH - 2 rows: some glass always shows, so the window reads as one.
+    const auto shutterRows = static_cast<int>(rng.below(static_cast<std::size_t>(kGlassH - 1)));
+    const bool twoPanes = rng.nextFloat() < 0.5F;
+    const float streakX = rng.range(0.0F, static_cast<float>(kFrameW));
+
+    constexpr auto kFx = static_cast<float>(kFrameX);
+    constexpr auto kFy = static_cast<float>(kFrameY);
+    constexpr auto kFw = static_cast<float>(kFrameW);
+    constexpr auto kSill = static_cast<float>(kSillY);
+    fillRect(image, {x + kFx, y + kFy}, {kFw, static_cast<float>(kFrameH)}, kWindowFrame);
+    fillRect(image, {x + kFx + 1.0F, y + kFy + 1.0F}, {kFw - 2.0F, static_cast<float>(kGlassH)},
+             glass);
+    if (glass == kGlass[2]) { // only the mid-tone glass shows the sky clearly
+        fillRect(image, {x + kFx + 2.0F, y + kFy + 2.0F}, {3.0F, 5.0F}, kGlassGlint);
+    }
+    if (twoPanes) { // a sliding window: a frame bar between its two panes
+        fillRect(image, {x + (kCell / 2.0F), y + kFy + 1.0F}, {1.0F, static_cast<float>(kGlassH)},
+                 kWindowFrame);
+    }
+    // The roller shutter comes down from the top, slat by slat.
+    fillRect(image, {x + kFx + 1.0F, y + kFy + 1.0F}, {kFw - 2.0F, static_cast<float>(shutterRows)},
+             kWindowFrame);
+    for (int row = 1; row < shutterRows; row += 2) {
+        fillRect(image, {x + kFx + 1.0F, y + kFy + 1.0F + static_cast<float>(row)},
+                 {kFw - 2.0F, 1.0F}, kShutterSlat);
+    }
+    const auto sillX = static_cast<float>(kFacadeSideMargin);
+    const float sillW = kFw + 2.0F;
+    fillRect(image, {x + sillX, y + kSill}, {sillW, 1.0F}, kWindowFrame);
+    fillRect(image, {x + sillX, y + kSill + 1.0F}, {sillW, 1.0F}, kSillShadow);
+    fillRect(image, {x + kFx + streakX, y + kSill + 2.0F}, {1.0F, 4.0F}, kWallStreak);
+}
+
+// Plastered walls with one window per cell (see kFacadeCellSize). The
+// plaster is the lightest doc wall color, so each building's tint can turn
+// it into its own wall color.
+ImageRgba facade(Mulberry32& rng) {
+    ImageRgba image(kSize, kSize, kFacadeWallBase);
+    speckle(image, rng, 1400, kWallSpeckle, 1.0F, 2.0F);
+    blobs(image, rng, 6, {6.0F, 4.0F}, {16.0F, 10.0F}, kWallStain);
+    for (int row = 0; row < kFacadeFloorsPerTexture; ++row) {
+        for (int col = 0; col < kFacadeBaysPerTexture; ++col) {
+            window(image, rng, static_cast<float>(col * kCell), static_cast<float>(row * kCell));
+        }
+    }
+    return image;
+}
+
 } // namespace
 
 int surfaceTextureSize(SurfaceTexture surface) {
@@ -299,6 +378,7 @@ int surfaceTextureSize(SurfaceTexture surface) {
     case SurfaceTexture::Footpath:
         return kGroundTextureSize;
     case SurfaceTexture::RoofTiles:
+    case SurfaceTexture::Facade:
         return kSurfaceTextureSize;
     }
     return kSurfaceTextureSize;
@@ -324,6 +404,8 @@ std::string_view surfaceTextureName(SurfaceTexture surface) {
         return "flat_roof";
     case SurfaceTexture::Footpath:
         return "footpath";
+    case SurfaceTexture::Facade:
+        return "facade";
     }
     return "unknown";
 }
@@ -351,6 +433,8 @@ ImageRgba makeSurfaceTexture(SurfaceTexture surface, std::uint32_t seed) {
         return flatRoof(rng);
     case SurfaceTexture::Footpath:
         return footpath(rng);
+    case SurfaceTexture::Facade:
+        return facade(rng);
     }
     return asphalt(rng); // not reached: the switch covers every surface
 }

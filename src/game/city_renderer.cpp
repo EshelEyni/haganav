@@ -132,8 +132,9 @@ CityRenderer::CityRenderer(const core::CityMap& map) {
     for (const core::MaterialMesh& part : core::buildRoadMeshes(map.roads)) {
         addModel(flatModels_, part);
     }
-    // Buildings keep their vertex colors only, until #44 gives them textures.
-    addModel(solidModels_, {core::Material::Plain, core::buildBuildingMesh(map.buildings)});
+    for (const core::MaterialMesh& part : core::buildBuildingMeshes(map.buildings)) {
+        addModel(solidModels_, part);
+    }
     // The shadow shapes only need coverage, so they have no texture.
     addModel(shadowModels_, {core::Material::Plain, core::buildShadowMesh(map.buildings)});
     // One draw call per model. Weak GPUs (such as Intel UHD 630) need this to stay small.

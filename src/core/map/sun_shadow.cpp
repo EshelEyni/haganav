@@ -51,7 +51,7 @@ void addFlatShadow(std::vector<GroundTriangle>& out, std::span<const Vec2> ring,
 
 std::vector<GroundTriangle> buildingShadow(const MapBuilding& building) {
     std::vector<GroundTriangle> triangles;
-    // Skip the same buildings as buildBuildingMesh(): those are not drawn.
+    // Skip the same buildings as buildBuildingMeshes(): those are not drawn.
     if (building.footprint.size() < 3 || building.height <= 0.0F) {
         return triangles;
     }
