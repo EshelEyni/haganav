@@ -3,6 +3,7 @@ add_library(haganav_core STATIC
     core/art/image.cpp
     core/art/surface_textures.cpp
     core/camera_rig.cpp
+    core/color_grade.cpp
     core/fixed_timestep.cpp
     core/headless.cpp
     core/map/building_shape.cpp
@@ -26,6 +27,7 @@ if(HAGANAV_BUILD_GAME)
     add_executable(haganav
         main.cpp
         game/city_renderer.cpp
+        game/grade_pass.cpp
         game/street_names.cpp
         game/window_app.cpp
     )
