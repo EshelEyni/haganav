@@ -10,6 +10,7 @@ add_library(haganav_core STATIC
     core/map/building_shape.cpp
     core/map/city_mesh.cpp
     core/map/city_map.cpp
+    core/map/stop_word.cpp
     core/map/street_details.cpp
     core/map/street_index.cpp
     core/map/street_labels.cpp

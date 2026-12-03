@@ -1,10 +1,12 @@
 #pragma once
 
-// Israeli street details from docs/art-direction.md: paver sidewalks and
-// painted curbs.
+// Israeli street details from docs/art-direction.md: paver sidewalks,
+// painted curbs, and worn road markings (center lines, zebra crossings, stop
+// lines with the word עצור).
 
 #include "core/map/city_map.hpp"
 #include "core/map/city_mesh.hpp"
+#include "core/math.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -13,21 +15,32 @@
 
 namespace haganav::core {
 
-// Heights of the sidewalk and curb layers. They lie under the road layer
-// (kRoadLayerHeight) and are drawn before it. Like the other flat layers,
-// they are drawn in order with no depth writes, so these only give a lift.
+// Heights of the street detail layers. Like the other flat layers, they are
+// drawn in order with no depth writes, so these only give a little lift.
+// Sidewalks and curbs lie under the road layer (kRoadLayerHeight) and are
+// drawn before it. Paint lies on top and is drawn after it.
 inline constexpr float kSidewalkLayerHeight = 0.14F;
 inline constexpr float kCurbLayerHeight = 0.16F;
+inline constexpr float kPaintLayerHeight = 0.20F;
 
-// Curb sizes, in meters.
+// Sizes, in meters.
 inline constexpr float kCurbWidth = 0.35F;       // the visible top of a curb stone
 inline constexpr float kCurbStripeLength = 1.0F; // one painted curb stone
 inline constexpr float kRedCurbReach = 20.0F;    // red-white curbs this close to a junction
+inline constexpr float kCrossingLength = 3.0F;   // zebra stripes, along the road
+inline constexpr float kZebraStripeWidth = 0.5F; // one stripe, across the road
+inline constexpr float kZebraGap = 0.5F;         // between two stripes
+inline constexpr float kCenterDashLength = 3.0F; // dashed center line
+inline constexpr float kCenterDashGap = 4.0F;
+inline constexpr float kCenterLineWidth = 0.15F;
+inline constexpr float kStopLineWidth = 0.5F;
+inline constexpr float kStopTextLength = 1.6F; // the letters of עצור, along the road
 
 // One arm of a junction: the road that leaves it toward one neighbor node.
 struct JunctionArm {
     std::size_t neighbor = 0; // index into RoadGraph::nodes
     std::size_t road = 0;     // index into CityMap::roads
+    bool inbound = false;     // cars may drive along it toward the junction
 };
 
 // A road graph node where 3 or more streets meet.
@@ -42,7 +55,7 @@ struct Junction {
 // passes through a node gives it 2 arms, and the node is not a junction.
 //
 // Only streets count as arms. Service roads (driveways and parking aisles)
-// do not: otherwise every driveway would get red curbs.
+// do not: otherwise every driveway would get zebra crossings and red curbs.
 [[nodiscard]] std::vector<Junction> findJunctions(const RoadGraph& graph,
                                                   std::span<const Road> roads);
 
@@ -54,15 +67,17 @@ enum class CurbPaint : std::uint8_t {
     RedWhite,  // no stopping, near junctions
 };
 
-// How one road looks at its edges.
+// How one road looks at its edges and in its middle.
 struct StreetStyle {
     float sidewalk = 0.0F;            // meters of sidewalk on each side; 0 means none
     CurbPaint curb = CurbPaint::None; // curb paint away from junctions
+    bool centerLine = false;          // a dashed line down the middle
+    int rank = 0;                     // bigger roads rank higher
 };
 
-// The style of a road, from its kind. Residential roads and bigger city
-// roads get sidewalks and curbs. Shared streets are pavers from edge to edge,
-// so they get none. Neither do highways, service roads and paths.
+// The style of a road, from its kind and width. Residential roads and bigger
+// city roads get sidewalks and curbs. Shared streets are pavers from edge to
+// edge, so they get none. Neither do highways, service roads and paths.
 [[nodiscard]] StreetStyle streetStyle(const Road& road);
 
 // A stretch of curb with one paint. Start and end are meters along the road,
@@ -80,12 +95,45 @@ struct CurbSpan {
 [[nodiscard]] std::vector<CurbSpan> curbSpans(float length, std::span<const float> junctionStations,
                                               CurbPaint elsewhere);
 
-// Sidewalks and curbs for a whole map, in draw order: all sidewalks, then all
-// curbs. Draw them before the roads.
+// What a piece of road paint is.
+enum class PaintKind : std::uint8_t {
+    CenterDash,
+    ZebraStripe,
+    StopLine,
+    StopText, // one letter of עצור
+};
+
+// One flat piece of paint on the road.
+struct PaintPiece {
+    PaintKind kind = PaintKind::CenterDash;
+    std::vector<Vec2> outline; // counter-clockwise
+    std::uint8_t alpha = 255;  // worn paint: 55-90% (140-230)
+};
+
+// Lays out the paint on every road:
+// - a dashed center line on tertiary and bigger roads, which stops short of
+//   each junction;
+// - a zebra crossing on every arm of a junction that has sidewalks;
+// - on each minor arm (one that ranks below the junction's biggest road), a
+//   stop line across the lane that drives toward the junction, and עצור
+//   painted in that lane, facing the driver.
+// A marking that would not fit on its arm is left out. An arm shares its
+// length with the next junction, so it gets at most half of it.
+[[nodiscard]] std::vector<PaintPiece> layoutRoadPaint(const CityMap& map,
+                                                      std::span<const Junction> junctions);
+
+// The street details as meshes for the renderer.
+struct StreetDetailMeshes {
+    std::vector<MaterialMesh> underRoads; // sidewalks, then curbs: draw before the roads
+    std::vector<MaterialMesh> overRoads;  // the paint: draw after the roads
+};
+
+// Builds sidewalks, curbs and paint for a whole map.
 //
-// Each is a ribbon wider than its road. The road is drawn over it and covers
-// its middle, so only the edges show. Where a side street joins, its asphalt
-// covers the curb across its mouth, so curbs stop at corners by themselves.
-[[nodiscard]] std::vector<MaterialMesh> buildSidewalkAndCurbMeshes(const CityMap& map);
+// Sidewalks and curbs are ribbons wider than their road, drawn under it. The
+// road then covers their middle, and only the edges show. Where a side street
+// joins, its asphalt covers the curb across its mouth, so curbs stop at
+// corners by themselves.
+[[nodiscard]] StreetDetailMeshes buildStreetDetailMeshes(const CityMap& map);
 
 } // namespace haganav::core

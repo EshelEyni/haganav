@@ -131,10 +131,15 @@ CityRenderer::CityRenderer(const core::CityMap& map) {
         addModel(flatModels_, part);
     }
     // Sidewalks and curbs go under the roads: each road covers their middle.
-    for (const core::MaterialMesh& part : core::buildSidewalkAndCurbMeshes(map)) {
+    // The road paint goes on top of the roads.
+    const core::StreetDetailMeshes streets = core::buildStreetDetailMeshes(map);
+    for (const core::MaterialMesh& part : streets.underRoads) {
         addModel(flatModels_, part);
     }
     for (const core::MaterialMesh& part : core::buildRoadMeshes(map.roads)) {
+        addModel(flatModels_, part);
+    }
+    for (const core::MaterialMesh& part : streets.overRoads) {
         addModel(flatModels_, part);
     }
     // Buildings keep their vertex colors only, until #44 gives them textures.
@@ -179,7 +184,7 @@ void CityRenderer::draw(const Camera3D& camera) {
         shadowMask_.render(camera, [this] { drawModels(shadowModels_); });
     }
 
-    // 2. The ground, land use, sidewalks, curbs and roads. These flat layers lie a few
+    // 2. The ground, land use, sidewalks, roads and road paint. These flat layers lie a few
     // centimeters apart. At a distance, the depth buffer cannot tell them
     // apart, and they would flicker ("z-fighting", #32). So they are drawn in
     // painter's order: each layer simply covers the ones drawn before it.
