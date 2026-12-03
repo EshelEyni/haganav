@@ -16,6 +16,7 @@ Thumbs.db
 __pycache__/
 *.pyc
 .venv/
+.pytest_cache/
 
 # Map pipeline cache (raw downloads from Overpass)
 /tools/.cache/

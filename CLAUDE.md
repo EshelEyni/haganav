@@ -199,18 +199,29 @@ The user does not review. A PR is merged when **both** hold:
 2. The `reviewer` agent approved it.
 
 All agents share one GitHub account, so GitHub's own "Approve" button does not work for self-made PRs.
-The reviewer instead posts a PR comment that starts with `REVIEW: APPROVED` or `REVIEW: CHANGES REQUESTED`.
+The reviewer instead posts a PR comment. Its first line is one of:
+
+- `REVIEW: APPROVED <head-sha>`. The SHA is the PR's head commit when the reviewer approved it.
+  Get it with `gh pr view <N> --json headRefOid --jq .headRefOid`. The full SHA or a prefix of at least 7 characters works.
+- `REVIEW: CHANGES REQUESTED`
+
+A plain `REVIEW: APPROVED` with no SHA does not count.
+A new push changes the head SHA, so it needs a new approval.
 
 The repo is private on a free GitHub plan, so GitHub branch protection is not available.
 Instead, a Claude Code `PreToolUse` hook (`tools/hooks/guard_git.py`) enforces the rules for every agent:
 
-- It blocks `git push` to `main`.
-- It blocks `gh pr merge` unless the `build-test`, `asan`, and `lint` checks all passed
-  and the newest `REVIEW:` comment is `REVIEW: APPROVED`.
-- It blocks `gh pr merge --admin`.
+- It blocks `git push` to `main`. For a bare `git push` or `git push origin HEAD`, it finds the
+  current branch in the folder the command runs in. It follows `cd` and `git -C` on the same line.
+- It blocks `gh pr merge` unless the `build-test`, `asan`, `lint`, and `python` checks all passed
+  and the newest `REVIEW:` comment is `REVIEW: APPROVED <sha>` for the PR's current head commit.
+- It blocks `gh pr merge --admin` and `gh pr merge -R/--repo`. Run the merge inside the repo's folder.
+- It is fail-closed. If it cannot tell whether a command is safe, it blocks it.
+
+Its tests are in `tools/tests/test_guard_git.py`. Run them with `python -m pytest tools -q`.
 
 Never work around this hook. If the repo later gets GitHub Pro or becomes public,
-turn on branch protection for `main` with the same three required checks.
+turn on branch protection for `main` with the same four required checks.
 
 Merge with a squash merge and delete the branch:
 
