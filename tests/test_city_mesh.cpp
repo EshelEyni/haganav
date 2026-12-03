@@ -1,17 +1,47 @@
+#include "core/art/mulberry32.hpp"
+#include "core/art/surface_textures.hpp"
 #include "core/map/building_shape.hpp"
 #include "core/map/city_mesh.hpp"
 
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <string>
+#include <utility>
 #include <vector>
 
 using namespace haganav::core;
 
 namespace {
+
+Road makeRoad(std::string kind, bool drivable, std::vector<Vec2> points, float width = 6.0F) {
+    Road road;
+    road.kind = std::move(kind);
+    road.drivable = drivable;
+    road.width = width;
+    road.points = std::move(points);
+    return road;
+}
+
+// An axis-aligned rectangle, counter-clockwise.
+LandUse makeArea(LandUseKind kind, Vec2 min, Vec2 max) {
+    LandUse area;
+    area.kind = kind;
+    area.polygon = {min, {max.x, min.y}, max, {min.x, max.y}};
+    return area;
+}
+
+// A flat vertex's UV must come from its world position: one texture per
+// 12 m. Render z is minus north, so v = -north / 12 = z / 12.
+void checkWorldUv(Vec3 position, Vec2 uv) {
+    const float meters = static_cast<float>(kSurfaceTextureSize) / kTexelsPerMeter;
+    CHECK(uv.x == doctest::Approx(position.x / meters));
+    CHECK(uv.y == doctest::Approx(position.z / meters));
+}
 
 // The normal (not normalized) of triangle i in a mesh.
 Vec3 normalOf(const MeshData& mesh, std::size_t i) {
@@ -155,13 +185,12 @@ TEST_CASE("flat buildings and tiny footprints are skipped") {
 }
 
 TEST_CASE("roads are flat ribbons that face up, at their layer height") {
-    Road road;
-    road.kind = "residential";
-    road.drivable = true;
-    road.width = 6.0F;
-    road.points = {{0, 0}, {100, 0}, {100, 50}};
-    const std::vector<Road> roads{road};
-    const MeshData mesh = buildRoadMesh(roads);
+    const std::vector<Road> roads{
+        makeRoad("residential", true, {{0, 0}, {100, 0}, {100, 50}}, 6.0F)};
+    const std::vector<MaterialMesh> parts = buildRoadMeshes(roads);
+    REQUIRE(parts.size() == 1);
+    CHECK(parts[0].material == Material::Asphalt);
+    const MeshData& mesh = parts[0].mesh;
     // 2 segments x 2 triangles + 3 joint discs x 8 triangles
     CHECK(mesh.triangleCount() == (2 * 2) + (3 * 8));
     for (std::size_t i = 0; i < mesh.triangleCount(); ++i) {
@@ -172,36 +201,208 @@ TEST_CASE("roads are flat ribbons that face up, at their layer height") {
     }
 }
 
-TEST_CASE("major roads sit above minor roads and paths") {
+TEST_CASE("roads get their material by kind, and bigger roads are drawn later") {
     CHECK(kLandUseLayerHeight < kPathLayerHeight);
     CHECK(kPathLayerHeight < kRoadLayerHeight);
-    CHECK(kRoadLayerHeight < kMajorRoadLayerHeight);
 
-    Road path;
-    path.kind = "footway";
-    path.width = 2.0F;
-    path.points = {{0, 0}, {10, 0}};
-    Road primary = path;
-    primary.kind = "primary";
-    primary.drivable = true;
-    const std::vector<Road> roads{primary, path};
-    const MeshData mesh = buildRoadMesh(roads);
-    // Paths are drawn first, big roads last.
-    CHECK(mesh.positions.front().y == doctest::Approx(kPathLayerHeight));
-    CHECK(mesh.positions.back().y == doctest::Approx(kMajorRoadLayerHeight));
+    // Listed big first, so the draw order cannot just be the file order.
+    const std::vector<Road> roads{
+        makeRoad("primary", true, {{0, 0}, {10, 0}}),
+        makeRoad("residential", true, {{0, 0}, {0, 10}}),
+        makeRoad("living_street", true, {{0, 0}, {-10, 0}}),
+        makeRoad("footway", false, {{0, 0}, {0, -10}}),
+        makeRoad("path", false, {{5, 5}, {10, 10}}),
+    };
+    const std::vector<MaterialMesh> parts = buildRoadMeshes(roads);
+    // Paths (plain packed earth, then pavers), shared street, road, big road.
+    REQUIRE(parts.size() == 5);
+    CHECK(parts[0].material == Material::Plain);
+    CHECK(parts[1].material == Material::SidewalkPavers);
+    CHECK(parts[2].material == Material::SharedStreetPavers);
+    CHECK(parts[3].material == Material::Asphalt);
+    CHECK(parts[4].material == Material::Asphalt);
+    // The big road is drawn last, so it covers the others where they meet.
+    CHECK(parts[4].mesh.positions.front().x == doctest::Approx(0.0F));
+    CHECK(parts[4].mesh.positions.at(1).x == doctest::Approx(10.0F));
+    CHECK(parts[0].mesh.positions.front().y == doctest::Approx(kPathLayerHeight));
+    CHECK(parts[4].mesh.positions.front().y == doctest::Approx(kRoadLayerHeight));
 }
 
-TEST_CASE("land use polygons become upward triangles with their kind's color") {
-    LandUse park;
-    park.kind = LandUseKind::Park;
-    park.polygon = {{0, 0}, {30, 0}, {30, 30}, {0, 30}};
-    LandUse water = park;
-    water.kind = LandUseKind::Water;
+TEST_CASE("road pieces share one texture position where they meet, so no seam shows") {
+    // A bent road and a crossing road of another kind, but the same look.
+    const std::vector<Road> roads{
+        makeRoad("tertiary", true, {{0, 0}, {30, 0}, {30, 40}}, 8.0F),
+        makeRoad("service", true, {{15, -20}, {15, 20}}, 4.0F),
+    };
+    const std::vector<MaterialMesh> parts = buildRoadMeshes(roads);
+    REQUIRE(parts.size() == 1);
+    const MeshData& mesh = parts[0].mesh;
+    for (std::size_t i = 0; i < mesh.positions.size(); ++i) {
+        // World-space UVs: a point always gets the same UV, whichever
+        // segment or joint disc it belongs to. And one tint for every piece.
+        checkWorldUv(mesh.positions[i], mesh.uvs.at(i));
+        CHECK(mesh.colors.at(i) == mesh.colors.front());
+    }
+}
+
+TEST_CASE("land use polygons become upward triangles with their kind's material") {
+    LandUse park = makeArea(LandUseKind::Park, {0, 0}, {30, 30});
+    LandUse water = makeArea(LandUseKind::Water, {100, 0}, {130, 30});
     const std::vector<LandUse> areas{park, water};
-    const MeshData mesh = buildLandUseMesh(areas);
-    REQUIRE(mesh.triangleCount() == 4);
-    CHECK(normalOf(mesh, 0).y > 0.0F);
-    CHECK_FALSE(mesh.colors.front() == mesh.colors.back()); // park and water differ
+    const std::vector<MaterialMesh> parts = buildLandUseMeshes(areas);
+    REQUIRE(parts.size() == 2);
+    CHECK(parts[0].material == Material::Lawn);
+    CHECK(parts[1].material == Material::BareEarth);
+    for (const MaterialMesh& part : parts) {
+        REQUIRE(part.mesh.triangleCount() == 2);
+        CHECK(normalOf(part.mesh, 0).y > 0.0F);
+        for (std::size_t i = 0; i < part.mesh.positions.size(); ++i) {
+            CHECK(part.mesh.positions[i].y == doctest::Approx(kLandUseLayerHeight));
+            checkWorldUv(part.mesh.positions[i], part.mesh.uvs.at(i));
+        }
+    }
+    // Water is the earth texture, tinted toward blue.
+    const Rgba waterTint = parts[1].mesh.colors.front();
+    CHECK(waterTint.b > waterTint.r);
+}
+
+TEST_CASE("a small area inside a big one is drawn after it (#32)") {
+    // The file order: a big park, a residential block in it, a small park
+    // in the block. Each must show on top of the one before.
+    const std::vector<LandUse> areas{
+        makeArea(LandUseKind::Park, {0, 0}, {300, 300}),
+        makeArea(LandUseKind::Residential, {50, 50}, {250, 250}),
+        makeArea(LandUseKind::Park, {100, 100}, {150, 150}),
+    };
+    CHECK(landUseDrawSteps(areas) == std::vector<int>{0, 1, 2});
+    const std::vector<MaterialMesh> parts = buildLandUseMeshes(areas);
+    REQUIRE(parts.size() == 3);
+    CHECK(parts[0].material == Material::Lawn);
+    CHECK(parts[1].material == Material::YardGround);
+    CHECK(parts[2].material == Material::Lawn);
+    CHECK(parts[2].mesh.positions.front().x >= 100.0F); // the small park, on top
+}
+
+TEST_CASE("areas that do not overlap, or look the same, share a draw step") {
+    const std::vector<LandUse> areas{
+        makeArea(LandUseKind::Residential, {0, 0}, {100, 100}),
+        makeArea(LandUseKind::Park, {200, 0}, {300, 100}),  // apart from the first
+        makeArea(LandUseKind::Park, {100, 0}, {200, 100}),  // only touches its neighbors
+        makeArea(LandUseKind::Grass, {250, 50}, {280, 80}), // grass looks like park
+    };
+    CHECK(landUseDrawSteps(areas) == std::vector<int>{0, 0, 0, 0});
+    // One step, two materials: two draw calls for four areas.
+    CHECK(buildLandUseMeshes(areas).size() == 2);
+}
+
+TEST_CASE("the land use order rule holds for many random overlapping areas (#32)") {
+    Mulberry32 rng{41};
+    constexpr std::array kKinds{LandUseKind::Residential, LandUseKind::Park, LandUseKind::Forest,
+                                LandUseKind::Water, LandUseKind::Industrial};
+    std::vector<LandUse> areas;
+    for (int i = 0; i < 200; ++i) {
+        const Vec2 corner{rng.range(0.0F, 900.0F), rng.range(0.0F, 900.0F)};
+        const Vec2 size{rng.range(5.0F, 150.0F), rng.range(5.0F, 150.0F)};
+        areas.push_back(makeArea(kKinds.at(rng.below(kKinds.size())), corner,
+                                 {corner.x + size.x, corner.y + size.y}));
+    }
+    const std::vector<int> steps = landUseDrawSteps(areas);
+    REQUIRE(steps.size() == areas.size());
+    int checkedPairs = 0;
+    for (std::size_t later = 0; later < areas.size(); ++later) {
+        for (std::size_t earlier = 0; earlier < later; ++earlier) {
+            const Vec2 a0 = areas[earlier].polygon[0];
+            const Vec2 a1 = areas[earlier].polygon[2];
+            const Vec2 b0 = areas[later].polygon[0];
+            const Vec2 b1 = areas[later].polygon[2];
+            const bool overlap = a0.x < b1.x && b0.x < a1.x && a0.y < b1.y && b0.y < a1.y;
+            if (overlap && areas[earlier].kind != areas[later].kind) {
+                CHECK(steps[later] > steps[earlier]); // later in the file is on top
+                ++checkedPairs;
+            }
+        }
+    }
+    CHECK(checkedPairs > 100); // the test really has overlaps to check
+}
+
+TEST_CASE("ground UVs are in world space: one texture covers 12 m, north at the top") {
+    const float meters = static_cast<float>(kSurfaceTextureSize) / kTexelsPerMeter;
+    CHECK(meters == doctest::Approx(12.0F));
+    const Vec2 origin = groundUv({0.0F, 0.0F});
+    CHECK(origin.x == doctest::Approx(0.0F));
+    CHECK(origin.y == doctest::Approx(0.0F));
+    const Vec2 east = groundUv({12.0F, 0.0F});
+    CHECK(east.x == doctest::Approx(1.0F)); // one whole texture to the east
+    CHECK(east.y == doctest::Approx(0.0F));
+    // North is the top of the screen. The top of a texture is v = 0, so v
+    // must shrink going north.
+    const Vec2 north = groundUv({0.0F, 6.0F});
+    CHECK(north.x == doctest::Approx(0.0F));
+    CHECK(north.y == doctest::Approx(-0.5F));
+}
+
+TEST_CASE("the ground is one bare earth rectangle under the whole map") {
+    CityInfo city;
+    city.boundsMin = {-100.0F, -50.0F};
+    city.boundsMax = {200.0F, 80.0F};
+    const MaterialMesh ground = buildGroundMesh(city);
+    CHECK(ground.material == Material::BareEarth);
+    REQUIRE(ground.mesh.triangleCount() == 2);
+    float minX = 0.0F;
+    float maxX = 0.0F;
+    for (std::size_t i = 0; i < ground.mesh.positions.size(); ++i) {
+        const Vec3 p = ground.mesh.positions[i];
+        CHECK(p.y == doctest::Approx(0.0F));
+        checkWorldUv(p, ground.mesh.uvs.at(i));
+        minX = std::min(minX, p.x);
+        maxX = std::max(maxX, p.x);
+    }
+    CHECK(minX == doctest::Approx(-100.0F - kGroundMargin));
+    CHECK(maxX == doctest::Approx(200.0F + kGroundMargin));
+    CHECK(normalOf(ground.mesh, 0).y > 0.0F);
+    CHECK(normalOf(ground.mesh, 1).y > 0.0F);
+}
+
+TEST_CASE("each material but Plain draws with its own surface texture") {
+    CHECK_FALSE(materialTexture(Material::Plain).has_value());
+    const std::vector<std::pair<Material, SurfaceTexture>> expected{
+        {Material::Asphalt, SurfaceTexture::Asphalt},
+        {Material::SidewalkPavers, SurfaceTexture::SidewalkPavers},
+        {Material::SharedStreetPavers, SurfaceTexture::SharedStreetPavers},
+        {Material::Lawn, SurfaceTexture::Lawn},
+        {Material::YardGround, SurfaceTexture::YardGround},
+        {Material::BareEarth, SurfaceTexture::BareEarth},
+    };
+    for (const auto& [material, texture] : expected) {
+        CHECK(materialTexture(material) == texture);
+    }
+}
+
+TEST_CASE("the batcher sorts meshes by draw step, then by material") {
+    MeshBatcher batcher;
+    const auto addOne = [](MeshData& mesh) {
+        mesh.addGroundTriangle({0, 0}, {1, 0}, {0, 1}, 0.0F, Rgba{});
+    };
+    addOne(batcher.meshFor(2, Material::Lawn));
+    addOne(batcher.meshFor(0, Material::BareEarth));
+    addOne(batcher.meshFor(0, Material::Asphalt));
+    addOne(batcher.meshFor(2, Material::Lawn)); // joins the first mesh
+    (void)batcher.meshFor(1, Material::Plain);  // asked for, but stays empty
+
+    const std::vector<MaterialMesh> parts = batcher.takeMeshes();
+    REQUIRE(parts.size() == 3);
+    CHECK(parts[0].material == Material::Asphalt);
+    CHECK(parts[1].material == Material::BareEarth);
+    CHECK(parts[2].material == Material::Lawn);
+    CHECK(parts[2].mesh.triangleCount() == 2);
+    CHECK(batcher.takeMeshes().empty()); // taking the meshes empties the batcher
+}
+
+TEST_CASE("every vertex has one UV and one color") {
+    const std::vector<MapBuilding> buildings{squareBuilding(9.0F)};
+    const MeshData mesh = buildBuildingMesh(buildings);
+    CHECK(mesh.uvs.size() == mesh.positions.size());
+    CHECK(mesh.colors.size() == mesh.positions.size());
 }
 
 TEST_CASE("any OSM id picks a building color, even the smallest int64") {
