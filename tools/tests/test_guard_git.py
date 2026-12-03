@@ -47,8 +47,11 @@ class FakeRun:
         if args[:3] == ["gh", "pr", "checks"]:
             return subprocess.CompletedProcess(args, 0, json.dumps(self.checks), "")
         if args[:3] == ["gh", "pr", "view"]:
-            data = {"headRefOid": self.head, "comments": self.comments}
-            return subprocess.CompletedProcess(args, 0, json.dumps(data), "")
+            return subprocess.CompletedProcess(args, 0, json.dumps({"headRefOid": self.head}), "")
+        if args[:3] == ["gh", "api", "--paginate"]:
+            # Like `--jq '.[].body | @json'`: one JSON string per line, oldest first.
+            lines = "".join(json.dumps(c["body"]) + "\n" for c in self.comments)
+            return subprocess.CompletedProcess(args, 0, lines, "")
         raise AssertionError(f"unexpected command: {args}")
 
 
@@ -119,6 +122,45 @@ def test_bare_push_from_payload_cwd_on_main_is_blocked(monkeypatch):
     assert run_hook(monkeypatch, "git push", cwd=MAIN_DIR) == 2
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git push \\\n  origin main",  # bash line continuation
+        "git push \\\r\n  origin main",  # bash continuation with a Windows line end
+        "git push `\norigin main",  # PowerShell backtick continuation
+        "true & git push origin main",  # single & runs both commands
+        "timeout 60 git push origin main",  # git is not the first word
+        "bash -c 'git push origin main'",  # git inside a quoted script
+        'powershell -Command "git push origin main"',
+        "echo $(git push origin main)",  # command substitution
+        "echo `git push origin main`",  # old-style command substitution
+        "& 'C:\\Program Files\\Git\\cmd\\git.exe' push origin main",  # PowerShell call operator
+    ],
+)
+def test_hidden_push_to_main_is_blocked(monkeypatch, command):
+    assert run_hook(monkeypatch, command) == 2
+
+
+def test_redirections_are_not_split(monkeypatch):
+    # 2>&1 and &> must stay redirections, not become separate commands.
+    assert run_hook(monkeypatch, "git push origin feature 2>&1 &> log.txt") == 0
+
+
+def test_cd_in_subshell_ends_with_the_subshell(monkeypatch):
+    # The bare push runs in the starting folder, a feature branch.
+    assert run_hook(monkeypatch, f'(cd "{MAIN_DIR}" && true); git push') == 0
+
+
+def test_cd_in_subshell_does_not_hide_main(monkeypatch):
+    # Started in the main checkout. The cd only lasts inside ( ... ).
+    command = f'(cd "{START_DIR}"); git push'
+    assert run_hook(monkeypatch, command, cwd=MAIN_DIR) == 2
+
+
+def test_push_inside_subshell_uses_its_cd(monkeypatch):
+    assert run_hook(monkeypatch, f'(cd "{MAIN_DIR}" && git push)') == 2
+
+
 def test_bare_push_with_unknown_branch_is_blocked(monkeypatch):
     assert run_hook(monkeypatch, "cd /nowhere && git push") == 2
 
@@ -180,9 +222,33 @@ def test_merge_blocked_without_review(monkeypatch):
         "gh pr merge 20 --repo other/repo",
         "gh pr merge 20 --repo=other/repo",
         "GH_REPO=other/repo gh pr merge 20",
+        "export GH_REPO=other/repo; gh pr merge 20",
+        "$env:GH_REPO='other/repo'; gh pr merge 20",
+        "export GH_REPO=other/repo; bash -c 'gh pr merge 20'",
     ],
 )
 def test_merge_blocked_by_repo_flag(monkeypatch, command):
+    fake = FakeRun(comments=approved())
+    assert run_hook(monkeypatch, command, fake) == 2
+
+
+def test_merge_reads_comments_past_the_first_100(monkeypatch):
+    # An old approval names the head, but the newest of 150 comments requests changes.
+    comments = approved() + [review(f"note {n}") for n in range(148)]
+    comments.append(review("REVIEW: CHANGES REQUESTED"))
+    fake = FakeRun(comments=comments)
+    assert run_hook(monkeypatch, "gh pr merge 20 --squash", fake) == 2
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "timeout 60 gh pr merge 20 --admin",
+        "bash -c 'gh pr merge 20 --admin'",
+        "true & gh pr merge 20 \\\n --admin",
+    ],
+)
+def test_hidden_merge_is_checked(monkeypatch, command):
     fake = FakeRun(comments=approved())
     assert run_hook(monkeypatch, command, fake) == 2
 

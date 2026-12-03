@@ -44,46 +44,54 @@ def block(reason: str) -> int:
     return 2
 
 
+# Split on &&, ||, ;, |, a single & (background or the PowerShell call operator),
+# and newlines. The lookarounds keep redirections like 2>&1, >&2, and &> whole.
+SEPARATORS = re.compile(r"&&|\|\||;|\||(?<![<>0-9])&(?!>)|\n")
+
+# Wrappers that run the next word as the program.
+WRAPPERS = {"&", "command", "env", "exec"}
+
+
+def tokenize(part: str) -> list[str]:
+    """Split one command into words. Quotes are removed."""
+    # No escape character: keep backslashes, so Windows paths like
+    # C:\dev\haganav survive.
+    lexer = shlex.shlex(part, posix=True)
+    lexer.whitespace_split = True
+    lexer.escape = ""
+    lexer.commenters = ""
+    try:
+        return list(lexer)
+    except ValueError:
+        return part.split()
+
+
 def split_commands(command: str) -> list[list[str]]:
-    """Split a shell line on ;, &&, ||, |, and newlines into token lists."""
-    parts = re.split(r"&&|\|\||;|\||\n", command)
+    """Split a shell line into commands, each a list of words."""
+    # Join line continuations first: bash `\` + newline and PowerShell backtick + newline.
+    # Otherwise `git push \<newline>origin main` looks like two harmless commands.
+    command = re.sub(r"[\\`]\r?\n", " ", command)
     result = []
-    for part in parts:
-        # Subshells like `(cd x && git push)` still run the push in x.
-        part = part.strip().lstrip("(").rstrip(")")
-        # No escape character: keep backslashes, so Windows paths like
-        # C:\dev\haganav survive. Quotes are still removed.
-        lexer = shlex.shlex(part, posix=True)
-        lexer.whitespace_split = True
-        lexer.escape = ""
-        lexer.commenters = ""
-        try:
-            tokens = list(lexer)
-        except ValueError:
-            tokens = part.split()
+    for part in SEPARATORS.split(command):
+        tokens = tokenize(part)
         if tokens:
             result.append(tokens)
     return result
 
 
-def strip_prefix(tokens: list[str]) -> tuple[list[str], dict[str, str]]:
-    """Drop `VAR=value` assignments and wrappers like `&` or `command` before a program.
-
-    Returns the remaining tokens and the environment assignments.
-    """
-    env: dict[str, str] = {}
+def command_start(tokens: list[str]) -> int:
+    """Return the index of the program word, after `VAR=value` and wrappers like `&`."""
     i = 0
-    while i < len(tokens):
-        t = tokens[i]
-        if t in ("&", "command", "env", "exec"):
-            i += 1
-        elif re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", t):
-            name, _, value = t.partition("=")
-            env[name] = value
-            i += 1
-        else:
-            break
-    return tokens[i:], env
+    while i < len(tokens) and (
+        tokens[i] in WRAPPERS or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[i])
+    ):
+        i += 1
+    return i
+
+
+def normalize(token: str) -> str:
+    """Strip subshell and command substitution marks: `$(git` -> `git`, `main)` -> `main`."""
+    return token.lstrip("$(`").rstrip(")`")
 
 
 def program_name(token: str) -> str:
@@ -209,14 +217,15 @@ def _pr_argument(args: list[str]) -> str:
     return ""
 
 
-def check_merge(args: list[str], env: dict[str, str], cwd: str) -> str | None:
+def check_merge(args: list[str], sets_gh_repo: bool, cwd: str) -> str | None:
     """Return a block reason if the PR is not ready to merge, else None.
 
-    args are the tokens after `gh pr merge`.
+    args are the tokens after `gh pr merge`. sets_gh_repo is True if the
+    command line mentions GH_REPO anywhere (prefix, export, or $env:GH_REPO).
     """
     if "--admin" in args:
         return "--admin bypasses the merge rules. Not allowed."
-    if "GH_REPO" in env or any(t == "-R" or t.startswith(("--repo", "-R")) for t in args):
+    if sets_gh_repo or any(t == "-R" or t.startswith(("--repo", "-R")) for t in args):
         # The hook checks the repo in the working folder. Another repo would skip the gate.
         return "-R/--repo is not allowed. Run gh pr merge inside the repo's folder."
     if cwd == UNKNOWN_DIR:
@@ -250,20 +259,29 @@ def _check_ci(pr: str, cwd: str) -> str | None:
 
 
 def _check_review(pr: str, cwd: str) -> str | None:
-    view = run(["gh", "pr", "view", pr, "--json", "headRefOid,comments"], cwd)
+    view = run(["gh", "pr", "view", pr, "--json", "headRefOid"], cwd)
     try:
-        data = json.loads(view.stdout or "{}")
+        head = (json.loads(view.stdout or "{}").get("headRefOid") or "").lower()
     except json.JSONDecodeError:
-        return f"Could not read the PR: {view.stderr.strip()}"
-    head = (data.get("headRefOid") or "").lower()
+        head = ""
     if not head:
         return f"Could not read the PR head commit: {view.stderr.strip()}"
-    reviews = [
-        c for c in data.get("comments", []) if c.get("body", "").strip().startswith("REVIEW:")
-    ]
+    # `gh pr view --json comments` may stop at 100 comments. The REST API with
+    # --paginate returns all of them, oldest first. Each body comes as one JSON string per line.
+    listing = run(
+        [
+            "gh", "api", "--paginate", f"repos/{{owner}}/{{repo}}/issues/{pr}/comments",
+            "--jq", ".[].body | @json",
+        ],
+        cwd,
+    )
+    if listing.returncode != 0:
+        return f"Could not read the PR comments: {listing.stderr.strip()}"
+    bodies = [json.loads(line) for line in listing.stdout.splitlines() if line.strip()]
+    reviews = [b for b in bodies if (b or "").strip().startswith("REVIEW:")]
     if not reviews:
         return "No reviewer verdict yet. Ask the reviewer agent to review the PR."
-    verdict = reviews[-1]["body"].strip().splitlines()[0].strip()
+    verdict = reviews[-1].strip().splitlines()[0].strip()
     match = APPROVAL_RE.match(verdict)
     if not match:
         return (
@@ -279,26 +297,53 @@ def _check_review(pr: str, cwd: str) -> str | None:
     return None
 
 
-def check_command(command: str, start_dir: str) -> str | None:
-    """Return a block reason for the first unsafe part of a shell line, else None."""
+MAX_DEPTH = 3
+
+
+def check_command(
+    command: str, start_dir: str, depth: int = 0, gh_repo_seen: bool = False
+) -> str | None:
+    """Return a block reason for the first unsafe part of a shell line, else None.
+
+    git and gh are found anywhere in a command, not only as the first word.
+    So `timeout 60 git push origin main` and `echo $(git push origin main)` are checked.
+    A quoted word with spaces, like the script in `bash -c '...'`, is checked as its own line.
+    """
+    if depth > MAX_DEPTH:
+        if re.search(r"push|merge", command):
+            return "The command is nested too deeply to check. Write it more simply."
+        return None
+    # GH_REPO can be set many ways: a prefix, `export`, or `$env:GH_REPO`. Any mention blocks a merge.
+    sets_gh_repo = gh_repo_seen or "gh_repo" in command.lower()
     cwd = start_dir
+    saved: list[str] = []  # folders to return to when a ( ... ) subshell ends
     for raw in split_commands(command):
-        tokens, env = strip_prefix(raw)
-        if not tokens:
-            continue
-        prog = program_name(tokens[0])
-        if prog in CD_COMMANDS:
-            cwd = resolve_dir(cwd, cd_target(tokens))
-        elif prog == "git":
-            global_opts, sub, args, git_cwd = split_git(tokens, cwd)
-            if sub == "push":
-                reason = check_push(global_opts, args, git_cwd)
+        words = [normalize(t) for t in raw]
+        start = command_start(raw)
+        for i, (token, word) in enumerate(zip(raw, words)):
+            opens = token.startswith(("(", "$("))
+            if opens:
+                # A cd inside ( ... ) or $( ... ) ends with the subshell.
+                saved.append(cwd)
+            prog = program_name(word)
+            if prog in CD_COMMANDS and (i == start or opens):
+                cwd = resolve_dir(cwd, cd_target(words[i:]))
+            elif prog == "git":
+                global_opts, sub, args, git_cwd = split_git(words[i:], cwd)
+                if sub == "push":
+                    reason = check_push(global_opts, args, git_cwd)
+                    if reason:
+                        return reason
+            elif prog == "gh" and words[i + 1 : i + 3] == ["pr", "merge"]:
+                reason = check_merge(words[i + 3 :], sets_gh_repo, cwd)
                 if reason:
                     return reason
-        elif prog == "gh" and tokens[1:3] == ["pr", "merge"]:
-            reason = check_merge(tokens[3:], env, cwd)
-            if reason:
-                return reason
+            elif re.search(r"\s", token) and re.search(r"\b(git|gh)\b", token):
+                reason = check_command(token, cwd, depth + 1, sets_gh_repo)
+                if reason:
+                    return reason
+            if token.endswith(")") and saved:
+                cwd = saved.pop()
     return None
 
 
