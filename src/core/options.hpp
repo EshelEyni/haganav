@@ -15,7 +15,7 @@ struct Options {
     bool showHelp = false;
     std::string mapPath;        // --map PATH; empty means "use the default map"
     bool testScene = false;     // --test-scene: ignore maps, show the milestone 1 scene
-    std::string screenshotPath; // --screenshot PATH: save one frame as PNG, then quit
+    std::string screenshotPath; // --screenshot PATH: hidden window, save one frame as PNG, quit
 };
 
 // Either valid options, or an error message. Never both.

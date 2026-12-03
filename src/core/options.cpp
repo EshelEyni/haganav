@@ -83,7 +83,7 @@ std::string_view usageText() {
            "               data/rosh-haayin.json if it can find it.\n"
            "  --test-scene Show the small test scene instead of a city.\n"
            "  --screenshot PATH\n"
-           "               Open the window, save one frame as a PNG file, and quit.\n"
+           "               Open a hidden window, save one frame as a PNG file, and quit.\n"
            "  --help       Show this text.\n"
            "\n"
            "Map data (c) OpenStreetMap contributors, ODbL.\n";

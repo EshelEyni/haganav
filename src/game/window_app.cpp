@@ -46,8 +46,19 @@ Vector3 toRaylib(core::Vec3 v) {
 // destructor closes it, so every way out of runWindowed() closes the window.
 class WindowGuard {
 public:
-    WindowGuard(int width, int height, const char* title) {
-        SetConfigFlags(FLAG_VSYNC_HINT | FLAG_MSAA_4X_HINT | FLAG_WINDOW_RESIZABLE);
+    // `hidden` opens the window without showing it and without keyboard
+    // focus. --screenshot uses it: agents take many screenshots, and a
+    // window that flashes up each time disturbs the person at the computer.
+    // The GPU still draws into a hidden window's back buffer, so the grade
+    // pass and the screenshot read the same pixels as in a visible window.
+    WindowGuard(int width, int height, const char* title, bool hidden) {
+        // The flags are bits in one number. "|" (bitwise OR) turns on each
+        // flag's bit, so several flags travel in one value.
+        unsigned int flags = FLAG_VSYNC_HINT | FLAG_MSAA_4X_HINT | FLAG_WINDOW_RESIZABLE;
+        if (hidden) {
+            flags |= FLAG_WINDOW_HIDDEN | FLAG_WINDOW_UNFOCUSED;
+        }
+        SetConfigFlags(flags);
         InitWindow(width, height, title);
     }
     ~WindowGuard() { CloseWindow(); }
@@ -117,7 +128,8 @@ void drawWorld(const core::World& world, float alpha) {
 
 int runWindowed(core::World& world, const core::CityMap* map, const std::string& screenshotPath) {
     int framesDrawn = 0;
-    const WindowGuard window(kWindowWidth, kWindowHeight, "Haganav");
+    const bool screenshotMode = !screenshotPath.empty();
+    const WindowGuard window(kWindowWidth, kWindowHeight, "Haganav", screenshotMode);
     // A city is several kilometers wide. Push the far clip plane out so the
     // whole city stays visible. The near plane moves out a little too, which
     // gives the depth buffer more precision for buildings. (The flat road and
@@ -217,7 +229,7 @@ int runWindowed(core::World& world, const core::CityMap* map, const std::string&
         // --screenshot: let the first frames settle, then save this frame and quit.
         constexpr int kScreenshotFrame = 30;
         ++framesDrawn;
-        if (!screenshotPath.empty() && framesDrawn == kScreenshotFrame) {
+        if (screenshotMode && framesDrawn == kScreenshotFrame) {
             rlDrawRenderBatchActive(); // flush queued 2D drawing before reading pixels
             const Image image = LoadImageFromScreen();
             const bool saved = ExportImage(image, screenshotPath.c_str());
