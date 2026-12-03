@@ -23,6 +23,7 @@ add_executable(haganav_tests
     test_surface_textures.cpp
     test_sun_shadow.cpp
     test_triangulate.cpp
+    test_walls_and_lamps.cpp
     test_world.cpp
 )
 target_link_libraries(haganav_tests PRIVATE haganav_core doctest::doctest)
