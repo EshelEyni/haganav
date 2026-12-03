@@ -131,7 +131,21 @@ def cd_target(tokens: list[str]) -> str | None:
 
 
 def run(args: list[str], cwd: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(args, capture_output=True, text=True, check=False, cwd=cwd)
+    # gh and git print UTF-8. Without an explicit encoding, Python on Windows
+    # decodes with the console code page (for example cp1255), and a PR
+    # comment with Hebrew text crashes the reader. errors="replace" keeps one
+    # odd byte from failing the whole check.
+    return subprocess.run(
+        args, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        check=False, cwd=cwd,
+    )
+
+
+def read_payload() -> dict:
+    """Read the hook's JSON input as UTF-8, whatever the console code page is."""
+    raw = getattr(sys.stdin, "buffer", None)
+    text = raw.read().decode("utf-8") if raw is not None else sys.stdin.read()
+    return json.loads(text)
 
 
 def split_git(tokens: list[str], cwd: str) -> tuple[list[str], str, list[str], str]:
@@ -349,7 +363,7 @@ def check_command(
 
 def main() -> int:
     try:
-        payload = json.load(sys.stdin)
+        payload = read_payload()
         command = (payload.get("tool_input") or {}).get("command") or ""
         start_dir = payload.get("cwd") or os.getcwd()
         reason = check_command(command, start_dir)
