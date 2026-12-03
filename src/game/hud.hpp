@@ -1,0 +1,54 @@
+#pragma once
+
+#include "core/hud/minimap.hpp"
+#include "core/map/city_map.hpp"
+#include "core/map/street_index.hpp"
+#include "core/math.hpp"
+#include "game/street_names.hpp"
+
+#include <raylib.h>
+
+#include <string>
+#include <vector>
+
+namespace haganav::game {
+
+// The city HUD (heads-up display): the street-name plate at the top left and
+// the round minimap at the bottom right. Colors and sizes follow the HUD
+// section of docs/art-direction.md.
+//
+// The constructor draws the street map into a texture once, so it needs an
+// open window. The class owns that GPU texture, so it follows RAII like
+// CityRenderer: the destructor frees it, and copies are deleted.
+class Hud {
+public:
+    // `font` is not owned. It must outlive the HUD. It may be null or not
+    // valid: then the plate is hidden, because only that font has Hebrew.
+    Hud(const core::CityMap& map, const TextFont* font);
+    ~Hud();
+
+    Hud(const Hud&) = delete;
+    Hud& operator=(const Hud&) = delete;
+    Hud(Hud&&) = delete;
+    Hud& operator=(Hud&&) = delete;
+
+    // Draws in 2D, after the 3D scene. `focus` is the ground point at the
+    // screen center. `camera` shows which ground is on screen, so the
+    // minimap can outline it.
+    void draw(const Camera3D& camera, core::Vec2 focus) const;
+
+private:
+    void drawPlate(core::Vec2 focus, float scale) const;
+    void drawMinimap(const Camera3D& camera, core::Vec2 focus, float scale) const;
+
+    const TextFont* font_; // non-owning, may be null
+    core::StreetIndex streets_;
+    // Per road: its Hebrew name in visual order, ready to draw, or empty.
+    // Worked out once here, so drawing a frame does no text reordering.
+    std::vector<std::string> streetNames_;
+    std::string areaName_; // the city's Hebrew name, in visual order
+    core::MinimapImage image_;
+    Texture2D streetMap_{}; // the baked street map (see core::fitMinimapImage)
+};
+
+} // namespace haganav::game

@@ -9,8 +9,10 @@ add_executable(haganav_tests
     test_color_grade.cpp
     test_fixed_timestep.cpp
     test_headless.cpp
+    test_minimap.cpp
     test_options.cpp
     test_physics_world.cpp
+    test_street_index.cpp
     test_street_labels.cpp
     test_surface_textures.cpp
     test_triangulate.cpp

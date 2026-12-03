@@ -4,6 +4,7 @@
 #include "core/fixed_timestep.hpp"
 #include "game/city_renderer.hpp"
 #include "game/grade_pass.hpp"
+#include "game/hud.hpp"
 #include "game/street_names.hpp"
 
 #include <raylib.h>
@@ -129,6 +130,7 @@ int runWindowed(core::World& world, const core::CityMap* map, const std::string&
     // after it: C++ destroys local variables in reverse order.
     std::optional<TextFont> font;
     std::optional<StreetNameLayer> streetNames;
+    std::optional<Hud> cityHud; // the street plate and the minimap
     if (map != nullptr) {
         city.emplace(*map);
         if (const auto fontPath = findLabelFont()) {
@@ -140,6 +142,7 @@ int runWindowed(core::World& world, const core::CityMap* map, const std::string&
         } else {
             TraceLog(LOG_WARNING, "label font not found: street names are hidden");
         }
+        cityHud.emplace(*map, font ? &*font : nullptr);
     }
     core::FixedTimestep timestep;
     float pendingZoom = 0.0F;
@@ -192,11 +195,18 @@ int runWindowed(core::World& world, const core::CityMap* map, const std::string&
         if (streetNames) {
             streetNames->draw(camera, distance);
         }
+        if (cityHud) {
+            cityHud->draw(camera, focus);
+        }
 
         const std::string place = map != nullptr ? map->city.name : std::string("test scene");
         const std::string hud =
             std::format("Haganav - {}   tick {}   WASD pan, wheel zoom", place, world.tick());
-        DrawText(hud.c_str(), 12, 12, 20, kHudText);
+        // In a city the street plate holds the top-left corner, so this line
+        // moves to the top right, under the frame counter.
+        const int hudX = cityHud ? GetScreenWidth() - MeasureText(hud.c_str(), 20) - 12 : 12;
+        const int hudY = cityHud ? 40 : 12;
+        DrawText(hud.c_str(), hudX, hudY, 20, kHudText);
         if (map != nullptr) {
             drawAttribution(map->attribution, font ? &*font : nullptr);
         }
