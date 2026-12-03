@@ -1,7 +1,7 @@
 #include "game/hud.hpp"
 
 #include "core/text/bidi.hpp"
-#include "game/grade_pass.hpp"
+#include "game/gpu_resources.hpp"
 #include "game/hud_scale.hpp"
 
 #include <rlgl.h>
@@ -233,19 +233,19 @@ private:
 };
 
 // Draws every car road of the city into one texture, north up, laid out as
-// `image` says. The caller owns the returned texture and must unload it.
-// On failure the texture has id 0.
+// `image` says. The returned UniqueTexture owns the texture and frees it.
+// On failure it is empty (not valid).
 //
 // It draws into a render texture: a texture you can draw into. That also
 // carries a depth buffer as big as itself, which a flat map does not need.
 // So the finished pixels are copied into a plain texture. The render
 // texture and the copy in CPU memory are scoped objects, so they are freed
 // when this function ends, however it ends.
-Texture2D bakeStreetMap(const core::CityMap& map, const core::MinimapImage& image) {
+UniqueTexture bakeStreetMap(const core::CityMap& map, const core::MinimapImage& image) {
     RenderTarget target;
     if (!target.resize(image.width, image.height)) {
         TraceLog(LOG_WARNING, "minimap: cannot make a %dx%d texture", image.width, image.height);
-        return Texture2D{};
+        return UniqueTexture{};
     }
     // The art doc gives line widths in screen pixels on an 800 pixel tall
     // window. The street map has more pixels per meter, so lines get wider.
@@ -267,7 +267,7 @@ Texture2D bakeStreetMap(const core::CityMap& map, const core::MinimapImage& imag
     }
     EndTextureMode();
     const ScopedImage pixels(LoadImageFromTexture(target.get().texture));
-    return LoadTextureFromImage(pixels.get());
+    return UniqueTexture(LoadTextureFromImage(pixels.get()));
 }
 
 } // namespace
@@ -284,18 +284,14 @@ Hud::Hud(const core::CityMap& map, const TextFont* font)
                                         : core::toVisualOrderRtl(std::string_view(map.city.nameHe));
 
     // Bake the street map once. Each frame then only cuts a circle out of it.
+    // The move assignment hands the new texture to streetMap_.
     streetMap_ = bakeStreetMap(map, image_);
-    if (IsTextureValid(streetMap_)) {
+    if (streetMap_.valid()) {
         // The map is scaled when drawn, so blend between pixels. Clamp: past
         // the edge, repeat the plain background border instead of wrapping.
-        SetTextureFilter(streetMap_, TEXTURE_FILTER_BILINEAR);
-        SetTextureWrap(streetMap_, TEXTURE_WRAP_CLAMP);
+        SetTextureFilter(streetMap_.get(), TEXTURE_FILTER_BILINEAR);
+        SetTextureWrap(streetMap_.get(), TEXTURE_WRAP_CLAMP);
     }
-}
-
-Hud::~Hud() {
-    // Safe even if loading failed: raylib skips a texture it never made.
-    UnloadTexture(streetMap_);
 }
 
 void Hud::draw(const Camera3D& camera, core::Vec2 focus) const {
@@ -359,8 +355,8 @@ void Hud::drawMinimap(const Camera3D& camera, core::Vec2 focus, float scale) con
     const float pixelsPerMeter = radius / core::kMinimapRadiusMeters;
 
     // 1. The streets around the focus, north up.
-    if (IsTextureValid(streetMap_)) {
-        drawStreetCircle(streetMap_, image_, focus, center, radius, pixelsPerMeter);
+    if (streetMap_.valid()) {
+        drawStreetCircle(streetMap_.get(), image_, focus, center, radius, pixelsPerMeter);
     } else {
         DrawCircleV(center, radius, kMinimapBack);
     }

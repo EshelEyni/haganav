@@ -4,6 +4,7 @@
 #include "core/map/city_map.hpp"
 #include "core/map/street_index.hpp"
 #include "core/math.hpp"
+#include "game/gpu_resources.hpp"
 #include "game/street_names.hpp"
 
 #include <raylib.h>
@@ -18,19 +19,15 @@ namespace haganav::game {
 // section of docs/art-direction.md.
 //
 // The constructor draws the street map into a texture once, so it needs an
-// open window. The class owns that GPU texture, so it follows RAII like
-// CityRenderer: the destructor frees it, and copies are deleted.
+// open window. A UniqueTexture member owns that GPU texture and frees it.
+// So Hud follows the "rule of zero": it declares no destructor and no copy
+// or move operations. The compiler writes them from the members' own. It
+// cannot copy a UniqueTexture, so it does not let anyone copy a Hud either.
 class Hud {
 public:
     // `font` is not owned. It must outlive the HUD. It may be null or not
     // valid: then the plate is hidden, because only that font has Hebrew.
     Hud(const core::CityMap& map, const TextFont* font);
-    ~Hud();
-
-    Hud(const Hud&) = delete;
-    Hud& operator=(const Hud&) = delete;
-    Hud(Hud&&) = delete;
-    Hud& operator=(Hud&&) = delete;
 
     // Draws in 2D, after the 3D scene. `focus` is the ground point at the
     // screen center. `camera` shows which ground is on screen, so the
@@ -48,7 +45,7 @@ private:
     std::vector<std::string> streetNames_;
     std::string areaName_; // the city's Hebrew name, in visual order
     core::MinimapImage image_;
-    Texture2D streetMap_{}; // the baked street map (see core::fitMinimapImage)
+    UniqueTexture streetMap_; // the baked street map (see core::fitMinimapImage)
 };
 
 } // namespace haganav::game

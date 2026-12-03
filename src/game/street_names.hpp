@@ -6,7 +6,6 @@
 #include <raylib.h>
 
 #include <filesystem>
-#include <optional>
 #include <string>
 #include <vector>
 
@@ -34,10 +33,6 @@ private:
     Font font_{};
     bool loaded_ = false;
 };
-
-// Finds the bundled label font: first under ./assets, then in the repo's
-// assets folder (known at build time).
-[[nodiscard]] std::optional<std::filesystem::path> findLabelFont();
 
 // Draws Hebrew street names over the 3D city. The label places come from
 // core::buildStreetLabels. Text sizes are measured once, here, not per frame.

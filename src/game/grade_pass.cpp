@@ -1,12 +1,13 @@
 #include "game/grade_pass.hpp"
 
+#include "game/asset_finder.hpp"
+
 #include <rlgl.h>
 
 #include <array>
 #include <filesystem>
 #include <optional>
 #include <string>
-#include <system_error>
 
 namespace haganav::game {
 
@@ -15,45 +16,10 @@ namespace {
 // OpenGL's GL_COLOR_BUFFER_BIT: copy only the colors, not the depth.
 constexpr int kColorBufferBit = 0x00004000;
 
-// Finds the grade shader: first under ./assets, then in the repo's assets
-// folder (known at build time).
-std::optional<std::filesystem::path> findGradeShader() {
-    const std::filesystem::path name = std::filesystem::path("shaders") / "color_grade.fs";
-    std::error_code ec;
-    for (const std::filesystem::path& dir :
-         {std::filesystem::path("assets"), std::filesystem::path(HAGANAV_ASSETS_DIR)}) {
-        if (std::filesystem::exists(dir / name, ec)) {
-            return dir / name;
-        }
-    }
-    return std::nullopt;
-}
-
 } // namespace
 
-RenderTarget::~RenderTarget() {
-    unload();
-}
-
-bool RenderTarget::resize(int width, int height) {
-    if (IsRenderTextureValid(target_) && target_.texture.width == width &&
-        target_.texture.height == height) {
-        return true;
-    }
-    unload();
-    target_ = LoadRenderTexture(width, height);
-    return IsRenderTextureValid(target_);
-}
-
-void RenderTarget::unload() {
-    if (target_.id != 0) {
-        UnloadRenderTexture(target_);
-    }
-    target_ = RenderTexture2D{};
-}
-
 GradePass::GradePass() {
-    const std::optional<std::filesystem::path> file = findGradeShader();
+    const std::optional<std::filesystem::path> file = findAsset("shaders/color_grade.fs");
     if (!file) {
         TraceLog(LOG_WARNING, "color grade shader not found: the game runs without the grade");
         return;
@@ -100,8 +66,10 @@ void GradePass::apply() {
     // The size of the screen's image in real pixels.
     const int width = GetRenderWidth();
     const int height = GetRenderHeight();
+    // A safety check. If the size is not positive, or the GPU cannot make
+    // the texture, this frame is drawn without the grade.
     if (width <= 0 || height <= 0 || !target_.resize(width, height)) {
-        return; // for example, the window is minimized
+        return;
     }
 
     // 1. Copy the world image from the screen into our texture.
@@ -112,9 +80,21 @@ void GradePass::apply() {
     // smooth edges. This copy ("blit") averages them into one color per
     // pixel. Drawing the world straight into a texture would lose the MSAA,
     // because raylib's render textures have one sample per pixel.
+    // OpenGL only does this averaging copy when both sides store colors in
+    // the same format, and both rectangles are the same size. The screen and
+    // raylib's render textures both use 8 bits each for red, green, blue and
+    // alpha. If the formats ever differ, the copy does nothing and OpenGL
+    // records an error.
     rlBindFramebuffer(RL_READ_FRAMEBUFFER, 0); // 0 is the screen
     rlBindFramebuffer(RL_DRAW_FRAMEBUFFER, target_.get().id);
     rlBlitFramebuffer(0, 0, width, height, 0, 0, width, height, kColorBufferBit);
+    if (!blitChecked_) {
+        // rlCheckErrors() logs every OpenGL error so far, such as a failed
+        // copy. Asking OpenGL for errors can make the CPU wait for the GPU,
+        // so we only check the first copy. The formats never change later.
+        rlCheckErrors();
+        blitChecked_ = true;
+    }
     rlDisableFramebuffer(); // draw to the screen again
 
     // 2. Draw the texture back over the whole screen, through the shader.
