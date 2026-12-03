@@ -3,6 +3,7 @@
 #include "core/camera_rig.hpp"
 #include "core/fixed_timestep.hpp"
 #include "game/city_renderer.hpp"
+#include "game/street_names.hpp"
 
 #include <raylib.h>
 #include <rlgl.h>
@@ -119,8 +120,21 @@ int runWindowed(core::World& world, const core::CityMap* map, const std::string&
     rlSetClipPlanes(2.0, 12000.0);
     // Built after the window opens: uploading meshes needs the GPU context.
     std::optional<CityRenderer> city;
+    // The label font is declared before the label layer, so it is destroyed
+    // after it: C++ destroys local variables in reverse order.
+    std::optional<TextFont> font;
+    std::optional<StreetNameLayer> streetNames;
     if (map != nullptr) {
         city.emplace(*map);
+        if (const auto fontPath = findLabelFont()) {
+            constexpr int kFontAtlasSize = 32; // pixels; drawn smaller, so it stays sharp
+            font.emplace(*fontPath, kFontAtlasSize);
+        }
+        if (font && font->valid()) {
+            streetNames.emplace(*map, *font);
+        } else {
+            TraceLog(LOG_WARNING, "label font not found: street names are hidden");
+        }
     }
     core::FixedTimestep timestep;
     float pendingZoom = 0.0F;
@@ -163,15 +177,16 @@ int runWindowed(core::World& world, const core::CityMap* map, const std::string&
             drawWorld(world, alpha);
         }
         EndMode3D();
+        if (streetNames) {
+            streetNames->draw(camera, distance);
+        }
 
         const std::string place = map != nullptr ? map->city.name : std::string("test scene");
         const std::string hud =
             std::format("Haganav - {}   tick {}   WASD pan, wheel zoom", place, world.tick());
         DrawText(hud.c_str(), 12, 12, 20, kHudText);
         if (map != nullptr) {
-            // The default font has no (c) sign, so it is spelled out.
-            DrawText("Map data (c) OpenStreetMap contributors, ODbL", 12, GetScreenHeight() - 28,
-                     18, kHudText);
+            drawAttribution(map->attribution, font ? &*font : nullptr);
         }
         DrawFPS(GetScreenWidth() - 100, 12);
 
