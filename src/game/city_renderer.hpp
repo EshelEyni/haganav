@@ -62,9 +62,9 @@ private:
     Model model_{}; // meshCount 0 means "nothing uploaded"
 };
 
-// Draws a loaded city: the ground, land use, sidewalks, curbs, roads, sun
-// shadows, buildings, plants (trees, palms, bushes and bougainvillea),
-// garden walls and street lamps.
+// Draws a loaded city: the ground, land use, sidewalks, curbs, roads, road
+// paint, sun shadows, buildings, plants (trees, palms, bushes and
+// bougainvillea), garden walls and street lamps.
 //
 // The constructor builds every mesh once and uploads it to the GPU, one
 // model per material. Drawing a frame then only sends a few dozen draw
@@ -121,7 +121,7 @@ private:
     std::map<core::SurfaceTexture, GpuTexture> textures_;
     std::optional<GpuTexture> canopyTexture_;       // the canopy atlas
     std::optional<GpuTexture> canopyShadowTexture_; // its white silhouette, for the mask
-    std::vector<GpuModel> flatModels_;   // ground, land use, sidewalks, roads: bottom to top
+    std::vector<GpuModel> flatModels_;   // ground, land use, sidewalks, curbs, roads, paint
     std::vector<GpuModel> solidModels_;  // buildings
     std::vector<GpuModel> shadowModels_; // shadow shapes, drawn only into the mask
     std::vector<PlantTileModels> plantTiles_;
