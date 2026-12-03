@@ -6,7 +6,8 @@ import pytest
 from mapgen.config import get_city
 from mapgen.osm import OsmData
 from mapgen.projection import LocalProjection
-from mapgen.roads import extract_roads, oneway_direction, parse_meters, road_width
+from mapgen.geometry import clean_ring, signed_area
+from mapgen.roads import MIN_WIDTH, extract_roads, oneway_direction, parse_meters, road_width
 from mapgen.writer import build_map, write_map
 
 SAMPLE = Path(__file__).with_name("data") / "overpass_sample.json"
@@ -104,3 +105,29 @@ def test_map_file_has_v1_header_and_bounds():
     for x, y in m["roads"][0]["points"]:
         assert min_x <= x <= max_x and min_y <= y <= max_y
     assert m["city"]["osm_timestamp"] == "2026-12-01T00:00:00Z"
+
+
+@pytest.mark.parametrize("tags", [
+    {"highway": "residential", "lanes": "0.4"},
+    {"highway": "residential", "lanes": "0.5"},
+    {"highway": "footway", "width": "0.04"},
+    {"highway": "residential", "width": "0.2"},
+])
+def test_width_never_rounds_to_zero(tags):
+    width = road_width(tags)
+    assert width >= MIN_WIDTH
+    assert width == round(width, 1)
+
+
+def test_clean_ring_drops_repeats_and_closing_point_and_makes_ccw():
+    clockwise_closed = [(0, 0), (0, 10), (0, 10), (10, 10), (10, 0), (0, 0)]
+    ring = clean_ring(clockwise_closed)
+    assert ring is not None
+    assert len(ring) == 4
+    assert ring[0] != ring[-1]
+    assert signed_area([tuple(p) for p in ring]) > 0
+
+
+def test_clean_ring_rejects_slivers_and_too_few_points():
+    assert clean_ring([(0, 0), (5, 0), (0, 0)]) is None
+    assert clean_ring([(0, 0), (5, 0), (5, 0.1), (0, 0.1)]) is None  # 0.5 m²

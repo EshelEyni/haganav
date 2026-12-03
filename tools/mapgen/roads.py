@@ -42,6 +42,7 @@ DRIVABLE_KINDS = {
 }
 
 LANE_WIDTH = 3.3  # meters per lane
+MIN_WIDTH = 0.5  # meters; thinner tags are treated as mistakes
 MAX_WIDTH = 40.0
 
 _NUMBER = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(m|meters?)?\s*$")
@@ -59,15 +60,18 @@ def parse_meters(value: str | None) -> float | None:
 
 
 def road_width(tags: dict) -> float:
+    """Full width in meters, rounded to 0.1 m. Always at least MIN_WIDTH, so
+    the game's loader (which rejects width <= 0) never sees a zero."""
     kind = tags.get("highway", "")
     width = parse_meters(tags.get("width"))
     if width is None and kind in DRIVABLE_KINDS:
         lanes = parse_meters(tags.get("lanes"))
         if lanes is not None:
-            width = round(lanes) * LANE_WIDTH
-    if width is None:
+            width = max(1, round(lanes)) * LANE_WIDTH
+    if width is None or width < MIN_WIDTH:
+        # A missing or implausibly thin value: use the table for this kind.
         width = WIDTH_BY_KIND.get(kind, 4.0)
-    return min(width, MAX_WIDTH)
+    return round(min(width, MAX_WIDTH), 1)
 
 
 def oneway_direction(tags: dict) -> int:
@@ -120,7 +124,7 @@ def extract_roads(osm: OsmData, proj: LocalProjection) -> list[dict]:
             "id": len(roads),
             "osm_id": way_id,
             "kind": kind,
-            "width": round(road_width(tags), 1),
+            "width": road_width(tags),
             "oneway": direction != 0,
             "drivable": kind in DRIVABLE_KINDS,
             "name_he": tags.get("name:he") or tags.get("name", ""),
