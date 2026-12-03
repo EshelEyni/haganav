@@ -41,6 +41,8 @@ def _parse_city(city_id: str, raw: dict) -> City:
     if not (south <= lat <= north and west <= lon <= east):
         raise ConfigError(f"city '{city_id}': center must lie inside the bbox")
     relation = raw.get("osm_relation")
+    if relation is not None and not isinstance(relation, int):
+        raise ConfigError(f"city '{city_id}': osm_relation must be a whole number")
     return City(
         id=city_id,
         name=name,

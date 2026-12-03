@@ -6,6 +6,7 @@ and reused unless refresh is asked for.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 import urllib.error
@@ -52,7 +53,21 @@ def build_query(city: City) -> str:
 
 
 def cache_path(city: City, cache_dir: Path = CACHE_DIR) -> Path:
-    return cache_dir / f"{city.id}.json"
+    """The cache file name includes a hash of the query. A changed bbox or
+    query gets a new file, so a stale download is never reused."""
+    digest = hashlib.sha256(build_query(city).encode("utf-8")).hexdigest()[:10]
+    return cache_dir / f"{city.id}-{digest}.json"
+
+
+def _server_error(data: dict) -> str | None:
+    """Overpass reports timeouts and memory limits with HTTP 200 and a
+    'remark' field. The elements are then empty or partial."""
+    if "elements" not in data:
+        return "no 'elements' in the response"
+    remark = str(data.get("remark", ""))
+    if "error" in remark.lower():
+        return f"server remark: {remark}"
+    return None
 
 
 def _http_post(url: str, query: str) -> bytes:
@@ -81,12 +96,20 @@ def fetch_osm(
         try:
             raw = post(url, query)
             data = json.loads(raw.decode("utf-8"))
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            json.JSONDecodeError,
+            UnicodeDecodeError,
+            OSError,
+        ) as exc:
             errors.append(f"{url}: {exc}")
             print(f"overpass: {url} failed ({exc}), trying the next server", file=sys.stderr)
             continue
-        if "elements" not in data:
-            errors.append(f"{url}: no 'elements' in the response")
+        problem = _server_error(data)
+        if problem:
+            errors.append(f"{url}: {problem}")
+            print(f"overpass: {url} gave an incomplete answer ({problem})", file=sys.stderr)
             continue
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")

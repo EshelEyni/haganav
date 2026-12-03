@@ -40,6 +40,7 @@ def test_unknown_city_lists_known_ones(tmp_path):
         'name = "X"\nbbox = [1.0, 2.0, 1.1]\ncenter = [1.05, 2.05]',  # too few numbers
         'name = "X"\nbbox = [1.0, 2.0, 1.1, 2.1]\ncenter = [5.0, 2.05]',  # center outside
         'bbox = [1.0, 2.0, 1.1, 2.1]\ncenter = [1.05, 2.05]',  # no name
+        'name = "X"\nosm_relation = "abc"\nbbox = [1.0, 2.0, 1.1, 2.1]\ncenter = [1.05, 2.05]',
     ],
 )
 def test_bad_entries_are_rejected(tmp_path, body):
