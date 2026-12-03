@@ -5,8 +5,11 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <numbers>
+#include <span>
 #include <string_view>
+#include <vector>
 
 namespace haganav::core {
 
@@ -50,8 +53,10 @@ float shade(Vec3 normal) {
 
 Rgba buildingColor(const MapBuilding& b) {
     // The same building always gets the same color: pick by OSM id.
-    const auto index = static_cast<std::size_t>(b.osmId < 0 ? -b.osmId : b.osmId);
-    return kBuildingPalette.at(index % kBuildingPalette.size());
+    // Converting to unsigned is always defined (it wraps), while -osmId would
+    // overflow, which is undefined behavior, for the smallest int64 value.
+    const auto index = static_cast<std::uint64_t>(b.osmId) % kBuildingPalette.size();
+    return kBuildingPalette.at(static_cast<std::size_t>(index));
 }
 
 bool isMajorRoad(std::string_view kind) {
@@ -98,8 +103,21 @@ Rgba landUseColor(LandUseKind kind) {
     return {214, 204, 184, 255};
 }
 
+// The mesh code needs counter-clockwise rings. The map format promises
+// that, but a bad file could break the promise. Returns the ring itself when
+// it is already CCW, else a reversed copy kept in `storage`.
+std::span<const Vec2> counterClockwise(std::span<const Vec2> ring, std::vector<Vec2>& storage) {
+    if (signedArea2(ring) >= 0.0F) {
+        return ring;
+    }
+    storage.assign(ring.rbegin(), ring.rend());
+    return storage;
+}
+
 // Adds a flat polygon at `height`, facing up.
-void addFlatPolygon(MeshData& mesh, std::span<const Vec2> polygon, float height, Rgba color) {
+void addFlatPolygon(MeshData& mesh, std::span<const Vec2> input, float height, Rgba color) {
+    std::vector<Vec2> storage;
+    const std::span<const Vec2> polygon = counterClockwise(input, storage);
     const std::vector<std::uint32_t> indices = triangulate(polygon);
     for (std::size_t i = 0; i + 2 < indices.size(); i += 3) {
         mesh.addTriangle(groundToRender(polygon[indices[i]], height),
@@ -132,7 +150,8 @@ void MeshData::addTriangle(Vec3 a, Vec3 b, Vec3 c, Rgba color) {
 MeshData buildBuildingMesh(std::span<const MapBuilding> buildings) {
     MeshData mesh;
     for (const MapBuilding& b : buildings) {
-        const std::span<const Vec2> ring = b.footprint;
+        std::vector<Vec2> storage;
+        const std::span<const Vec2> ring = counterClockwise(b.footprint, storage);
         if (ring.size() < 3 || b.height <= 0.0F) {
             continue;
         }

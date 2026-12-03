@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <limits>
 #include <vector>
 
 using namespace haganav::core;
@@ -43,19 +45,24 @@ TEST_CASE("a square building has 4 walls and a roof") {
     CHECK(maxY == doctest::Approx(12.0F));
 }
 
-TEST_CASE("walls face outward and the roof faces up") {
-    const std::vector<MapBuilding> buildings{squareBuilding(5.0F)};
-    const MeshData mesh = buildBuildingMesh(buildings);
-    // The square's center in render space is (5, *, -5).
-    for (std::size_t i = 0; i < mesh.triangleCount(); ++i) {
-        const Vec3 n = normalOf(mesh, i);
-        const Vec3 a = mesh.positions.at(i * 3);
-        if (std::abs(n.y) > 0.5F) {
-            CHECK(n.y > 0.0F); // roof
-        } else {
-            // From the center to the wall and the wall normal point the same way.
-            const float dot = ((a.x - 5.0F) * n.x) + ((a.z + 5.0F) * n.z);
-            CHECK(dot > 0.0F);
+TEST_CASE("walls face outward and the roof faces up, for either winding") {
+    MapBuilding clockwise = squareBuilding(5.0F);
+    std::reverse(clockwise.footprint.begin(), clockwise.footprint.end());
+    for (const MapBuilding& building : {squareBuilding(5.0F), clockwise}) {
+        const std::vector<MapBuilding> buildings{building};
+        const MeshData mesh = buildBuildingMesh(buildings);
+        REQUIRE(mesh.triangleCount() == (4 * 2) + 2);
+        // The square's center in render space is (5, *, -5).
+        for (std::size_t i = 0; i < mesh.triangleCount(); ++i) {
+            const Vec3 n = normalOf(mesh, i);
+            const Vec3 a = mesh.positions.at(i * 3);
+            if (std::abs(n.y) > 0.5F) {
+                CHECK(n.y > 0.0F); // roof
+            } else {
+                // From the center to the wall and the wall normal point the same way.
+                const float dot = ((a.x - 5.0F) * n.x) + ((a.z + 5.0F) * n.z);
+                CHECK(dot > 0.0F);
+            }
         }
     }
 }
@@ -116,4 +123,14 @@ TEST_CASE("land use polygons become upward triangles with their kind's color") {
     REQUIRE(mesh.triangleCount() == 4);
     CHECK(normalOf(mesh, 0).y > 0.0F);
     CHECK_FALSE(mesh.colors.front() == mesh.colors.back()); // park and water differ
+}
+
+TEST_CASE("any OSM id picks a building color, even the smallest int64") {
+    MapBuilding b = squareBuilding(5.0F);
+    for (const std::int64_t id : {std::numeric_limits<std::int64_t>::min(), std::int64_t{-1},
+                                  std::int64_t{0}, std::numeric_limits<std::int64_t>::max()}) {
+        b.osmId = id;
+        const std::vector<MapBuilding> buildings{b};
+        CHECK(buildBuildingMesh(buildings).triangleCount() == (4 * 2) + 2);
+    }
 }
