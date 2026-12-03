@@ -239,14 +239,18 @@ If the reviewer requests changes, the implementer fixes them and asks for a new 
 
 ## Milestones
 
-1. **Skeleton** — CMake project, window, fixed-timestep loop, top-down 2.5D camera, test buildings, headless mode, CI.
-2. **City import and render** — Python OpenStreetMap pipeline for Rosh HaAyin. Roads, buildings, land use, road graph, Hebrew street names. Load and draw the map.
-3. **Player on foot with collision** — walk around, collide with buildings.
-4. **Cars** — drive, enter and exit, steal cars.
-5. **Traffic and pedestrians** — AI cars on the road graph, people on sidewalks.
-6. **Weapons and health**.
-7. **Wanted level and police chase**.
-8. **Polish** — sound, minimap.
+- **M1. Skeleton** — CMake project, window, fixed-timestep loop, top-down 2.5D camera, test buildings, headless mode, CI.
+- **M2. City import and render** — Python OpenStreetMap pipeline for Rosh HaAyin. Roads, buildings, land use, road graph, Hebrew street names. Load and draw the map.
+- **M2.5. City look and feel** — make the city match the approved target in [`docs/art-direction.md`](docs/art-direction.md):
+  a close straight-down camera, muted and gritty textures, roofs, sun shadows, trees and props, a color grade, and the street-name HUD with a minimap.
+- **M3. Player on foot with collision** — walk around, collide with buildings.
+- **M4. Cars** — drive, enter and exit, steal cars, and earn cash (shown in shekels in the HUD).
+- **M5. Traffic and pedestrians** — AI cars on the road graph, people on sidewalks.
+- **M6. Weapons and health**.
+- **M7. Wanted level and police chase**.
+- **M8. Polish** — sound, day and night.
+
+Every rendering change follows `docs/art-direction.md`.
 
 ## Map pipeline (milestone 2 onward)
 
