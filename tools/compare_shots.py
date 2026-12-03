@@ -97,6 +97,11 @@ def read_png(path: Path) -> Image:
         body = data[pos + 8 : pos + 8 + length]
         pos += 12 + length  # length, type, body, CRC
         if kind == b"IHDR":
+            # A real IHDR body is exactly 13 bytes. Check first: struct.unpack
+            # raises struct.error on any other size, and main() would then
+            # exit 1 ("images differ") instead of 2 ("cannot compare").
+            if len(body) != 13:
+                raise PngError(f"{path}: IHDR chunk has {len(body)} bytes, not 13")
             header = struct.unpack(">IIBBBBB", body)
         elif kind == b"IDAT":
             compressed += body
@@ -136,6 +141,18 @@ def parse_rect(text: str) -> tuple[int, int, int, int]:
     if w <= 0 or h <= 0:
         raise argparse.ArgumentTypeError(f"width and height must be positive, got '{text}'")
     return x, y, w, h
+
+
+def parse_tolerance(text: str) -> int:
+    """Reads the tolerance: a whole number of levels, 0 or more."""
+    try:
+        value = int(text)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(f"expected a whole number, got '{text}'") from error
+    if value < 0:
+        # A negative tolerance would count even identical pixels as different.
+        raise argparse.ArgumentTypeError(f"tolerance must be 0 or more, got '{text}'")
+    return value
 
 
 def hud_block(width: int) -> tuple[int, int, int, int]:
@@ -188,7 +205,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("first", type=Path)
     parser.add_argument("second", type=Path)
-    parser.add_argument("--tolerance", type=int, default=8, help="levels per channel (default 8)")
+    parser.add_argument("--tolerance", type=parse_tolerance, default=8, help="levels per channel (default 8)")
     parser.add_argument(
         "--ignore", type=parse_rect, action="append", default=[], help="X,Y,W,H to skip"
     )

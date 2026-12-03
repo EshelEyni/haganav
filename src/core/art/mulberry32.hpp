@@ -35,7 +35,11 @@ public:
         return static_cast<float>(nextU32() >> 8U) * (1.0F / 16777216.0F);
     }
 
-    // A number from low up to, but not including, high.
+    // A number from low to high. nextFloat() is always below 1, but the
+    // multiply and add here round to the nearest float. So the result can
+    // round up to exactly high, about once in 2^24 draws. Every caller uses
+    // it for a size, a place, an angle or a shade. Texture places wrap around
+    // the image edge, so even x = width is safe. Hitting high is harmless.
     constexpr float range(float low, float high) { return low + ((high - low) * nextFloat()); }
 
     // A whole number from 0 to count - 1. Count must be at least 1.

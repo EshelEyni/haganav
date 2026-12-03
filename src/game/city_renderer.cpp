@@ -143,11 +143,16 @@ GpuModel::GpuModel(GpuModel&& other) noexcept : model_(std::exchange(other.model
 }
 
 GpuModel& GpuModel::operator=(GpuModel&& other) noexcept {
-    if (this != &other) {
+    if (this != &other) { // moving into itself must not free the model
+        // Take the new model first, then free the old one. The other order
+        // (UnloadModel(), then std::exchange) is correct C++ too, but MSVC
+        // 19.52 with /O2 compiled it wrong in UniqueTexture when `other` was
+        // a temporary: the member ended up empty, and the GPU data leaked (#64).
+        const Model incoming = std::exchange(other.model_, Model{});
         if (valid()) {
             UnloadModel(model_);
         }
-        model_ = std::exchange(other.model_, Model{});
+        model_ = incoming;
     }
     return *this;
 }

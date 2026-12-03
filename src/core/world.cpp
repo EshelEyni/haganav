@@ -95,6 +95,27 @@ void World::placeCamera(Vec2 focus, float distance) {
     previousCameraDistance_ = cameraDistance_;
 }
 
+StartCameraClamps placeStartCamera(World& world, std::optional<Vec2> lookAt,
+                                   std::optional<float> height) {
+    StartCameraClamps clamps;
+    if (!lookAt && !height) {
+        return clamps; // the normal start
+    }
+    // value_or() keeps the world's own start for the option that was not given.
+    world.placeCamera(lookAt.value_or(world.cameraFocus()),
+                      height.value_or(world.cameraDistance()));
+    // Exact == is right here. std::clamp returns its input unchanged when it
+    // is in range, so any difference means the value really was clamped.
+    const Vec2 focus = world.cameraFocus();
+    if (lookAt && (focus.x != lookAt->x || focus.y != lookAt->y)) {
+        clamps.focus = focus;
+    }
+    if (height && world.cameraDistance() != *height) {
+        clamps.height = world.cameraDistance();
+    }
+    return clamps;
+}
+
 std::optional<Vec2> World::cratePosition() const {
     if (!crate_) {
         return std::nullopt;

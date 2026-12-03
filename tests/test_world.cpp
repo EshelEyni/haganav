@@ -175,3 +175,38 @@ TEST_CASE("placeCamera keeps the camera inside the area and the zoom limits") {
     CHECK(world.cameraDistance() == doctest::Approx(kCameraMaxDistance));
     CHECK(world.checkInvariants().empty());
 }
+
+TEST_CASE("placeStartCamera reports only the values it had to clamp") {
+    SUBCASE("no options keep the normal start") {
+        World world;
+        const Vec2 focus = world.cameraFocus();
+        const StartCameraClamps clamps = placeStartCamera(world, std::nullopt, std::nullopt);
+        CHECK_FALSE(clamps.focus);
+        CHECK_FALSE(clamps.height);
+        CHECK(world.cameraFocus().x == focus.x);
+        CHECK(world.cameraDistance() == kCameraDefaultDistance);
+    }
+    SUBCASE("values in range are used as given") {
+        World world;
+        const StartCameraClamps clamps = placeStartCamera(world, Vec2{30.0F, -40.0F}, 90.0F);
+        CHECK_FALSE(clamps.focus);
+        CHECK_FALSE(clamps.height);
+        CHECK(world.cameraFocus().x == 30.0F);
+        CHECK(world.cameraDistance() == 90.0F);
+    }
+    SUBCASE("a look-at point outside the area is clamped") {
+        World world;
+        const StartCameraClamps clamps = placeStartCamera(world, Vec2{1000.0F, 0.0F}, std::nullopt);
+        REQUIRE(clamps.focus);
+        CHECK(clamps.focus->x == kTestAreaHalfSize);
+        CHECK(clamps.focus->y == 0.0F);
+        CHECK_FALSE(clamps.height); // not given, so never reported
+    }
+    SUBCASE("a height outside the zoom limits is clamped") {
+        World world;
+        const StartCameraClamps clamps = placeStartCamera(world, std::nullopt, 5.0F);
+        CHECK_FALSE(clamps.focus);
+        REQUIRE(clamps.height);
+        CHECK(*clamps.height == kCameraMinDistance);
+    }
+}

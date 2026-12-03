@@ -94,6 +94,20 @@ private:
     Vec2 previousCratePosition_;
 };
 
+// What placeStartCamera() had to change. A field is set only when its option
+// was given and the world moved it to stay inside the area or zoom limits.
+// It then holds the value the camera really uses.
+struct StartCameraClamps {
+    std::optional<Vec2> focus;   // used instead of --look-at
+    std::optional<float> height; // used instead of --camera-height
+};
+
+// Applies --look-at and --camera-height to a new world. An option that is
+// not given keeps the world's own start. main() prints a note for each
+// clamped value, so the user knows the camera is not where they asked.
+StartCameraClamps placeStartCamera(World& world, std::optional<Vec2> lookAt,
+                                   std::optional<float> height);
+
 // The hand-made test scene for milestone 1.
 [[nodiscard]] std::vector<Building> makeTestScene();
 

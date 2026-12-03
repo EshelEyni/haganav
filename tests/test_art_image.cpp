@@ -3,11 +3,11 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <set>
-#include <vector>
 
 using namespace haganav::core;
 
@@ -56,7 +56,7 @@ TEST_CASE("mulberry32 numbers stay in their ranges") {
         CHECK(f < 1.0F);
         const float r = rng.range(2.0F, 5.0F);
         CHECK(r >= 2.0F);
-        CHECK(r < 5.0F);
+        CHECK(r <= 5.0F); // rounding may very rarely give exactly 5 (see range())
         const std::size_t index = rng.below(7);
         CHECK(index < 7);
         seen.insert(index);
@@ -141,6 +141,45 @@ TEST_CASE("a shape larger than the image paints each pixel only once") {
     }
 }
 
+namespace {
+
+// Paints a rectangle, a turned ellipse and a bent line. Each one runs over
+// an edge of the image. `shift` moves all three.
+//
+// Every position is a whole number of quarter pixels. A float holds such a
+// number exactly, also after adding the image size. So the float math gives
+// the very same coverage at every shift, and the test can ask for equal
+// pixels, not just close ones.
+ImageRgba paintShapes(PixelVec shift) {
+    ImageRgba image(24, 16, kBlack);      // not square, so mixing up W and H fails
+    const Rgba paint{200, 150, 100, 160}; // see-through: paint twice and it shows
+    const auto at = [shift](float x, float y) { return PixelVec{x + shift.x, y + shift.y}; };
+    fillRect(image, at(21.25F, 13.5F), {5.5F, 4.75F}, paint);
+    fillEllipse(image, at(1.5F, 14.75F), {4.25F, 2.5F}, 0.5F, paint);
+    const std::array points{at(18.5F, 2.25F), at(26.75F, 5.5F), at(22.0F, 17.25F)};
+    strokePolyline(image, points, 1.5F, paint);
+    return image;
+}
+
+} // namespace
+
+TEST_CASE("a shape one image width or height away paints the very same pixels") {
+    // This is the seam test. A shape that runs off the right edge must come
+    // back on the left exactly as if the image repeated. Then a texture
+    // tiles with no seam, because every texture is painted only with these
+    // painters (and its paver and tile grids fit the size exactly, see the
+    // static_asserts in surface_textures.cpp).
+    const ImageRgba base = paintShapes({0.0F, 0.0F});
+    const std::array shifts{PixelVec{24.0F, 0.0F}, PixelVec{0.0F, 16.0F}, PixelVec{-24.0F, -16.0F}};
+    for (const PixelVec shift : shifts) {
+        INFO("shift: " << shift.x << ", " << shift.y);
+        CHECK(std::ranges::equal(paintShapes(shift).pixels(), base.pixels()));
+    }
+    // A painter that cut shapes at the edge, instead of wrapping them, would
+    // paint nothing at all at the shifted places. So the checks above fail.
+    CHECK(countNonBlack(base) > 50);
+}
+
 TEST_CASE("fillEllipse fills its inside and wraps at the corners") {
     ImageRgba image(16, 16, kBlack);
     fillEllipse(image, {8.0F, 8.0F}, {3.0F, 2.0F}, 0.0F, kWhite);
@@ -167,7 +206,7 @@ TEST_CASE("fillEllipse fills its inside and wraps at the corners") {
 
 TEST_CASE("strokePolyline draws through its points and wraps") {
     ImageRgba image(16, 16, kBlack);
-    const std::array<Vec2, 3> points{{{12.0F, 4.5F}, {20.5F, 4.5F}, {20.5F, 10.5F}}};
+    const std::array<PixelVec, 3> points{{{12.0F, 4.5F}, {20.5F, 4.5F}, {20.5F, 10.5F}}};
     strokePolyline(image, points, 1.0F, kWhite);
     CHECK(image.at(13, 4) == kWhite);
     CHECK(image.at(15, 4) == kWhite);
@@ -195,7 +234,5 @@ TEST_CASE("speckle only mixes the base with its colors, and repeats with its see
     ImageRgba second(32, 32, kBlack);
     Mulberry32 rngB{9U};
     speckle(second, rngB, 200, colors, 1.0F, 2.0F);
-    const std::vector<Rgba> a(first.pixels().begin(), first.pixels().end());
-    const std::vector<Rgba> b(second.pixels().begin(), second.pixels().end());
-    CHECK(a == b);
+    CHECK(std::ranges::equal(first.pixels(), second.pixels()));
 }
