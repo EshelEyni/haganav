@@ -1,6 +1,7 @@
 add_executable(haganav_tests
     test_main.cpp
     test_camera_rig.cpp
+    test_city_map.cpp
     test_fixed_timestep.cpp
     test_headless.cpp
     test_options.cpp
@@ -11,3 +12,7 @@ target_link_libraries(haganav_tests PRIVATE haganav_core doctest::doctest)
 haganav_set_warnings(haganav_tests)
 
 add_test(NAME haganav_tests COMMAND haganav_tests)
+
+# Tests read sample files (such as data/sample_map.json) from this folder.
+target_compile_definitions(haganav_tests PRIVATE
+    HAGANAV_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
