@@ -2,6 +2,7 @@
 
 #include "core/art/canopy_textures.hpp"
 #include "core/art/mulberry32.hpp"
+#include "core/map/prop_geometry.hpp"
 #include "core/map/street_details.hpp"
 #include "core/map/street_index.hpp"
 #include "core/map/sun_shadow.hpp"
@@ -34,10 +35,8 @@ constexpr float kRoofOverhang = 1.0F;
 // Grid cells of the search index, in meters. Big enough that a road or a
 // house sits in only a few cells, small enough that a cell lists few items.
 constexpr float kIndexCellSize = 40.0F;
-// Caps that keep a broken map (say, with points 10,000 km apart) from
-// making a huge grid. Rosh HaAyin needs about 260 cells and 1,600 spots
-// across.
-constexpr int kMaxCellsPerSide = 1024;
+// A cap that keeps a broken map (say, with points 10,000 km apart) from
+// making a huge grid of spots. Rosh HaAyin needs about 1,600 spots across.
 constexpr int kMaxSpotsPerSide = 16384;
 
 // How much of each kind of ground gets a plant: the chance that one spot
@@ -55,71 +54,6 @@ constexpr Rgba kTrunk{0x5a, 0x4a, 0x32, 255};
 // The margin past the road's edge when it has no sidewalk, in meters.
 constexpr float kNoSidewalkMargin = 0.6F; // roads for cars
 constexpr float kPathMargin = 0.3F;       // paths, tracks and footways
-// A trunk side turned fully away from the sun is this much darker, like walls.
-constexpr float kMaxSunDarkening = 0.28F;
-
-struct Box {
-    Vec2 min{kInf, kInf};
-    Vec2 max{-kInf, -kInf};
-
-    void add(Vec2 p) {
-        min = {std::min(min.x, p.x), std::min(min.y, p.y)};
-        max = {std::max(max.x, p.x), std::max(max.y, p.y)};
-    }
-    void add(const Box& other) {
-        // An empty box has min = +inf and max = -inf. Adding those two corners
-        // would make this box endless. So an empty box adds nothing.
-        if (other.isEmpty()) {
-            return;
-        }
-        add(other.min);
-        add(other.max);
-    }
-    [[nodiscard]] Box grown(float margin) const {
-        return {{min.x - margin, min.y - margin}, {max.x + margin, max.y + margin}};
-    }
-    [[nodiscard]] bool contains(Vec2 p) const {
-        return p.x >= min.x && p.x <= max.x && p.y >= min.y && p.y <= max.y;
-    }
-    // A box with no points is inside out: its min is above its max.
-    [[nodiscard]] bool isEmpty() const { return min.x > max.x || min.y > max.y; }
-};
-
-Box boxOf(std::span<const Vec2> points) {
-    Box box;
-    for (const Vec2 p : points) {
-        box.add(p);
-    }
-    return box;
-}
-
-// Whether p is inside a polygon. A ray from p to the east crosses the
-// polygon's edges an odd number of times exactly when p is inside. This
-// works for either winding.
-bool insidePolygon(std::span<const Vec2> ring, Vec2 p) {
-    bool inside = false;
-    std::size_t j = ring.size() - 1; // the point before i, around the ring
-    for (std::size_t i = 0; i < ring.size(); j = i, ++i) {
-        const Vec2 a = ring[i];
-        const Vec2 b = ring[j];
-        if ((a.y > p.y) != (b.y > p.y)) {
-            const float crossX = a.x + ((p.y - a.y) / (b.y - a.y) * (b.x - a.x));
-            if (p.x < crossX) {
-                inside = !inside;
-            }
-        }
-    }
-    return inside;
-}
-
-// The shortest distance from p to the outline of a ring.
-float distanceToRing(std::span<const Vec2> ring, Vec2 p) {
-    float best = kInf;
-    for (std::size_t i = 0; i < ring.size(); ++i) {
-        best = std::min(best, distanceToSegment(p, ring[i], ring[(i + 1) % ring.size()]));
-    }
-    return best;
-}
 
 // One piece of a road's center line.
 struct RoadPiece {
@@ -137,72 +71,6 @@ struct IndexCell {
     std::vector<std::uint32_t> roads;
     std::vector<std::uint32_t> buildings;
     std::vector<std::uint32_t> areas;
-};
-
-// A uniform grid over the planted part of the city. Each item goes into
-// every cell that its box, grown by its search distance, touches. So a spot
-// only needs the items listed in its own cell.
-class GridIndex {
-public:
-    explicit GridIndex(const Box& bounds) : origin_(bounds.min) {
-        const float width = bounds.max.x - bounds.min.x;
-        const float height = bounds.max.y - bounds.min.y;
-        cellSize_ = std::max({kIndexCellSize, width / kMaxCellsPerSide, height / kMaxCellsPerSide});
-        columns_ = static_cast<int>(width / cellSize_) + 1;
-        rows_ = static_cast<int>(height / cellSize_) + 1;
-        cells_.resize(static_cast<std::size_t>(columns_) * static_cast<std::size_t>(rows_));
-    }
-
-    // Calls add(cell) for every cell that `box` touches.
-    template <class Add>
-    void forCells(const Box& box, Add add) {
-        const int column0 = column(box.min.x);
-        const int column1 = column(box.max.x);
-        const int row0 = row(box.min.y);
-        const int row1 = row(box.max.y);
-        for (int r = row0; r <= row1; ++r) {
-            for (int c = column0; c <= column1; ++c) {
-                add(cells_[index(c, r)]);
-            }
-        }
-    }
-
-    // The cell that holds p, or null outside the grid.
-    [[nodiscard]] const IndexCell* cellAt(Vec2 p) const {
-        const float x = (p.x - origin_.x) / cellSize_;
-        const float y = (p.y - origin_.y) / cellSize_;
-        // Every compare with NaN is false, so a NaN spot is not inside.
-        const bool inside = x >= 0.0F && y >= 0.0F && x < static_cast<float>(columns_) &&
-                            y < static_cast<float>(rows_);
-        if (!inside) {
-            return nullptr;
-        }
-        return &cells_[index(static_cast<int>(x), static_cast<int>(y))];
-    }
-
-private:
-    // A coordinate's column or row, clamped to the grid. Casting a float
-    // that is too big to int is undefined behavior, so clamp first.
-    [[nodiscard]] static int clampedCell(float cell, int count) {
-        if (!(cell > 0.0F)) { // also true for NaN: every compare with NaN is false
-            return 0;
-        }
-        return static_cast<int>(std::min(cell, static_cast<float>(count - 1)));
-    }
-    [[nodiscard]] int column(float x) const {
-        return clampedCell((x - origin_.x) / cellSize_, columns_);
-    }
-    [[nodiscard]] int row(float y) const { return clampedCell((y - origin_.y) / cellSize_, rows_); }
-    [[nodiscard]] std::size_t index(int c, int r) const {
-        return (static_cast<std::size_t>(r) * static_cast<std::size_t>(columns_)) +
-               static_cast<std::size_t>(c);
-    }
-
-    Vec2 origin_;
-    float cellSize_ = kIndexCellSize;
-    int columns_ = 0;
-    int rows_ = 0;
-    std::vector<IndexCell> cells_;
 };
 
 // The kinds of planted ground.
@@ -302,8 +170,8 @@ std::uint32_t spotSeed(std::uint32_t seed, int column, int row) {
 class Planter {
 public:
     // `area` is plantedArea(map). It must not be empty.
-    Planter(const CityMap& map, const Box& area)
-        : buildings_(map.buildings), landuse_(map.landuse), index_(area) {
+    Planter(const CityMap& map, const GrowingBox& area)
+        : buildings_(map.buildings), landuse_(map.landuse), index_(area, kIndexCellSize) {
         for (const Road& road : map.roads) {
             const float clearance = roadClearance(road);
             const float halfWidth = road.width / 2.0F;
@@ -338,8 +206,8 @@ public:
 
     // The box where plants may grow: around buildings, and over parks,
     // grass and forests.
-    static Box plantedArea(const CityMap& map) {
-        Box box;
+    static GrowingBox plantedArea(const CityMap& map) {
+        GrowingBox box;
         for (const MapBuilding& building : map.buildings) {
             box.add(boxOf(building.footprint).grown(kGardenReach));
         }
@@ -446,43 +314,11 @@ private:
     // Spans only point at the map's arrays. The map must outlive the planter.
     std::span<const MapBuilding> buildings_;
     std::span<const LandUse> landuse_;
-    GridIndex index_;
+    GridIndex<IndexCell> index_;
     std::vector<RoadPiece> roads_;
-    std::vector<Box> buildingBoxes_;
-    std::vector<Box> areaBoxes_;
+    std::vector<GrowingBox> buildingBoxes_;
+    std::vector<GrowingBox> areaBoxes_;
 };
-
-// Brightness of a trunk side that faces `facing` on the ground. 1 toward
-// the sun, 1 - kMaxSunDarkening away from it. (city_mesh.cpp shades walls
-// the same way.)
-float sunShade(Vec2 facing) {
-    const Vec2 towardSun{-kShadowPerMeter.x, -kShadowPerMeter.y};
-    const float length = std::hypot(facing.x, facing.y) * std::hypot(towardSun.x, towardSun.y);
-    if (length <= 0.0F) {
-        return 1.0F;
-    }
-    const float cosine = ((facing.x * towardSun.x) + (facing.y * towardSun.y)) / length;
-    return 1.0F - (kMaxSunDarkening * (1.0F - cosine) / 2.0F);
-}
-
-Rgba scaled(Rgba c, float factor) {
-    const auto channel = [factor](std::uint8_t v) {
-        return static_cast<std::uint8_t>(std::clamp(static_cast<float>(v) * factor, 0.0F, 255.0F));
-    };
-    return {channel(c.r), channel(c.g), channel(c.b), c.a};
-}
-
-// Adds a quad as two triangles. The corners go counter-clockwise, seen from
-// the side the quad faces.
-void addQuad(MeshData& mesh, const std::array<Vec3, 4>& corners, const std::array<Vec2, 4>& uvs,
-             Rgba color) {
-    constexpr std::array<std::size_t, 6> kOrder{0, 1, 2, 0, 2, 3};
-    for (const std::size_t i : kOrder) {
-        mesh.positions.push_back(corners.at(i));
-        mesh.uvs.push_back(uvs.at(i));
-        mesh.colors.push_back(color);
-    }
-}
 
 // The canopy picture's UVs at the quad corners south-west, south-east,
 // north-east and north-west. Flipped mirrors the picture across its
@@ -603,7 +439,7 @@ float roadClearance(const Road& road) {
 
 std::vector<Plant> placePlants(const CityMap& map, std::uint32_t seed) {
     std::vector<Plant> plants;
-    const Box area = Planter::plantedArea(map);
+    const GrowingBox area = Planter::plantedArea(map);
     if (area.isEmpty() || !isFinite(area.min) || !isFinite(area.max)) {
         return plants;
     }

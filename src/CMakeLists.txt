@@ -14,12 +14,14 @@ add_library(haganav_core STATIC
     core/map/city_mesh.cpp
     core/map/city_map.cpp
     core/map/plants.cpp
+    core/map/prop_geometry.cpp
     core/map/rooftop_props.cpp
     core/map/street_details.cpp
     core/map/street_index.cpp
     core/map/street_labels.cpp
     core/map/sun_shadow.cpp
     core/map/triangulate.cpp
+    core/map/walls_and_lamps.cpp
     core/options.cpp
     core/physics_world.cpp
     core/text/bidi.cpp

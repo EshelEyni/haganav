@@ -63,7 +63,8 @@ private:
 };
 
 // Draws a loaded city: the ground, land use, sidewalks, curbs, roads, sun
-// shadows, buildings, and plants (trees, palms, bushes and bougainvillea).
+// shadows, buildings, plants (trees, palms, bushes and bougainvillea),
+// garden walls and street lamps.
 //
 // The constructor builds every mesh once and uploads it to the GPU, one
 // model per material. Drawing a frame then only sends a few dozen draw
@@ -97,6 +98,8 @@ private:
                          const GpuTexture* texture);
     // Places the plants and uploads their meshes and textures.
     void addPlants(const core::CityMap& map);
+    // Places the garden walls and street lamps and uploads their meshes.
+    void addWallsAndLamps(const core::CityMap& map);
 
     // The models of one plant tile (see core::PlantTile). Each list holds one
     // model, or none when the tile has nothing of that sort.
@@ -104,6 +107,12 @@ private:
         core::GroundBox bounds;
         std::vector<GpuModel> trunks;
         std::vector<GpuModel> canopies;
+        std::vector<GpuModel> shadows;
+    };
+    // The models of one wall and lamp tile (see core::WallLampTile).
+    struct WallLampTileModels {
+        core::GroundBox bounds;
+        std::vector<GpuModel> solids;
         std::vector<GpuModel> shadows;
     };
 
@@ -122,6 +131,7 @@ private:
         std::vector<GpuModel> models; // one, or none if the upload failed
     };
     std::vector<RoofPropTileModel> roofPropTiles_;
+    std::vector<WallLampTileModels> wallLampTiles_;
     ShadowMask shadowMask_;
 };
 

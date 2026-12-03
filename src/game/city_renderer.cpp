@@ -8,6 +8,7 @@
 #include "core/map/rooftop_props.hpp"
 #include "core/map/street_details.hpp"
 #include "core/map/sun_shadow.hpp"
+#include "core/map/walls_and_lamps.hpp"
 
 #include <rlgl.h>
 
@@ -30,6 +31,8 @@ namespace {
 constexpr std::uint32_t kTextureSeed = 1;
 // The plants grow from this seed, so they stand in the same spots every run.
 constexpr std::uint32_t kPlantSeed = 1;
+// The garden walls get their colors and heights from this seed.
+constexpr std::uint32_t kWallSeed = 1;
 
 void drawModels(const std::vector<GpuModel>& models) {
     for (const GpuModel& model : models) {
@@ -191,9 +194,10 @@ CityRenderer::CityRenderer(const core::CityMap& map) {
     // The shadow shapes only need coverage, so they have no texture.
     addModel(shadowModels_, {core::Material::Plain, core::buildShadowMesh(map.buildings)});
     addPlants(map);
+    addWallsAndLamps(map);
     // One draw call per model. Weak GPUs (such as Intel UHD 630) need this to stay small.
-    // Plant tiles add up to 3 more each, and roof prop tiles 1 more each, but
-    // only for the few tiles in view.
+    // Plant tiles add up to 3 more each, roof prop tiles 1 more each, and
+    // wall and lamp tiles up to 2 more each, but only for the few tiles in view.
     // The texture count adds the canopy atlas and its silhouette, but only
     // the ones that uploaded. A failed upload leaves texture id 0.
     const auto uploaded = [](const std::optional<GpuTexture>& texture) {
@@ -234,6 +238,26 @@ void CityRenderer::addPlants(const core::CityMap& map) {
              static_cast<int>(plantTiles_.size()));
 }
 
+void CityRenderer::addWallsAndLamps(const core::CityMap& map) {
+    const double start = GetTime();
+    const std::vector<core::GardenWall> walls = core::placeGardenWalls(map, kWallSeed);
+    const std::vector<core::StreetLamp> lamps = core::placeStreetLamps(map);
+    const double placed = GetTime();
+    std::size_t triangles = 0;
+    for (const core::WallLampTile& tile : core::buildWallLampTiles(walls, lamps)) {
+        WallLampTileModels& models = wallLampTiles_.emplace_back();
+        models.bounds = tile.bounds;
+        addModel(models.solids, tile.meshes.solids, nullptr);
+        addModel(models.shadows, tile.meshes.shadows, nullptr);
+        triangles += tile.meshes.solids.triangleCount() + tile.meshes.shadows.triangleCount();
+    }
+    TraceLog(LOG_INFO,
+             "WALLS AND LAMPS: %d wall runs, %d lamps placed in %.0f ms, %d triangles in %d tiles",
+             static_cast<int>(walls.size()), static_cast<int>(lamps.size()),
+             (placed - start) * 1000.0, static_cast<int>(triangles),
+             static_cast<int>(wallLampTiles_.size()));
+}
+
 const GpuTexture* CityRenderer::textureFor(core::Material material) {
     const std::optional<core::SurfaceTexture> surface = core::materialTexture(material);
     if (!surface) {
@@ -264,23 +288,28 @@ void CityRenderer::addModel(std::vector<GpuModel>& models, const core::MeshData&
 }
 
 void CityRenderer::draw(const Camera3D& camera) {
-    // Plants are drawn only for the tiles the camera can see.
+    // Roof props, plants, walls and lamps are drawn only for the tiles the
+    // camera can see.
     const core::GroundBox view = groundInView(camera);
-    const auto forTilesInView = [&](const auto& drawTile) {
-        for (const PlantTileModels& tile : plantTiles_) {
+    const auto forTilesInView = [&](const auto& tiles, const auto& drawTile) {
+        for (const auto& tile : tiles) {
             if (core::overlaps(tile.bounds, view)) {
                 drawTile(tile);
             }
         }
     };
 
-    // 1. Every building and plant shadow goes into one mask, as plain
-    // coverage. A map with nothing that casts a shadow skips the mask.
-    const bool hasShadows = !shadowModels_.empty() || !plantTiles_.empty();
+    // 1. Every building, plant, wall and lamp shadow goes into one mask, as
+    // plain coverage. A map with nothing that casts a shadow skips the mask.
+    const bool hasShadows =
+        !shadowModels_.empty() || !plantTiles_.empty() || !wallLampTiles_.empty();
     if (hasShadows) {
         shadowMask_.render(camera, [&] {
             drawModels(shadowModels_);
-            forTilesInView([](const PlantTileModels& tile) { drawModels(tile.shadows); });
+            forTilesInView(plantTiles_,
+                           [](const PlantTileModels& tile) { drawModels(tile.shadows); });
+            forTilesInView(wallLampTiles_,
+                           [](const WallLampTileModels& tile) { drawModels(tile.shadows); });
         });
     }
 
@@ -304,23 +333,21 @@ void CityRenderer::draw(const Camera3D& camera) {
         shadowMask_.blend();
     }
 
-    // 4. The buildings, their roof props and the trunks cover the mask where
-    // they stand. So shadows fall on the ground only, never on walls or roofs.
+    // 4. The buildings, their roof props, the trunks, walls and lamps cover
+    // the mask where they stand. So shadows fall on the ground only, never on
+    // walls or roofs.
     BeginMode3D(camera);
     drawModels(solidModels_);
-    for (const RoofPropTileModel& tile : roofPropTiles_) {
-        if (core::overlaps(tile.bounds, view)) {
-            drawModels(tile.models);
-        }
-    }
-    forTilesInView([](const PlantTileModels& tile) { drawModels(tile.trunks); });
+    forTilesInView(roofPropTiles_, [](const RoofPropTileModel& tile) { drawModels(tile.models); });
+    forTilesInView(plantTiles_, [](const PlantTileModels& tile) { drawModels(tile.trunks); });
+    forTilesInView(wallLampTiles_, [](const WallLampTileModels& tile) { drawModels(tile.solids); });
     // 5. The canopies come after the mask, so their own shadow never darkens
     // them. Their edges are see-through, so they write no depth: a clear
     // corner must not hide a lower canopy drawn after it. Core sorts each
     // tile's canopies lowest first, so a higher canopy still covers a lower
     // one. They do test depth, so a higher roof still hides a canopy below it.
     rlDisableDepthMask();
-    forTilesInView([](const PlantTileModels& tile) { drawModels(tile.canopies); });
+    forTilesInView(plantTiles_, [](const PlantTileModels& tile) { drawModels(tile.canopies); });
     rlEnableDepthMask();
     EndMode3D();
 }
