@@ -10,4 +10,28 @@ Python 3.12 tools for Haganav.
 | `hooks/format_cpp.py` | Claude Code hook. Formats each C/C++ file an agent edits. |
 | `hooks/guard_git.py` | Claude Code hook. Blocks pushes to `main` and merges without green CI and a reviewer approval. |
 
-The OpenStreetMap map pipeline arrives in milestone 2. It must work for any city, not only Rosh HaAyin.
+## Map pipeline (`mapgen`)
+
+Turns OpenStreetMap data into a Haganav map file. It works for any city in `mapgen/cities.toml`.
+
+```powershell
+cd tools
+python -m mapgen --city rosh-haayin            # download (or reuse the cache)
+python -m mapgen --city rosh-haayin --refresh  # download again
+```
+
+- Raw Overpass data is cached in `tools/.cache/<city>.json` (git-ignored).
+- To add a city, add an entry to `mapgen/cities.toml`. No code changes are needed.
+- Map data © OpenStreetMap contributors, ODbL.
+
+## Python tests
+
+The system Python may be managed by uv and refuse `pip install`. Use a project venv (git-ignored):
+
+```powershell
+python -m venv .venv
+.venv\Scripts\python -m pip install pytest
+.venv\Scripts\python -m pytest tools -q
+```
+
+The tests never use the network. They use saved samples in `mapgen/tests/data/`.

@@ -1,0 +1,13 @@
+{
+  "version": 0.6,
+  "osm3s": {"timestamp_osm_base": "2026-12-01T00:00:00Z"},
+  "elements": [
+    {"type": "node", "id": 1, "lat": 32.0925, "lon": 34.9637},
+    {"type": "node", "id": 2, "lat": 32.0930, "lon": 34.9637},
+    {"type": "node", "id": 3, "lat": 32.0930, "lon": 34.9645},
+    {"type": "node", "id": 4, "lat": 32.0925, "lon": 34.9645},
+    {"type": "way", "id": 10, "nodes": [1, 2, 3], "tags": {"highway": "residential", "name": "הרצל", "name:en": "Herzl"}},
+    {"type": "way", "id": 11, "nodes": [1, 2, 3, 4, 1], "tags": {"building": "yes", "building:levels": "3"}},
+    {"type": "relation", "id": 20, "members": [{"type": "way", "ref": 11, "role": "outer"}], "tags": {"type": "multipolygon", "landuse": "residential"}}
+  ]
+}
