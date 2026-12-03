@@ -1,0 +1,86 @@
+"""Assemble and write a map file in format v1 (see docs/map-format.md)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from .config import City
+from .osm import OsmData
+from .projection import LocalProjection
+from .roads import extract_roads
+
+FORMAT = "haganav-map"
+VERSION = 1
+ATTRIBUTION = "Map data © OpenStreetMap contributors, ODbL"
+
+
+def _bounds(map_data: dict) -> list[float]:
+    xs: list[float] = []
+    ys: list[float] = []
+
+    def add(points):
+        for x, y in points:
+            xs.append(x)
+            ys.append(y)
+
+    for road in map_data["roads"]:
+        add(road["points"])
+    for building in map_data["buildings"]:
+        add(building["footprint"])
+    for area in map_data["landuse"]:
+        add(area["polygon"])
+    add(map_data["graph"]["nodes"])
+    if not xs:
+        return [0.0, 0.0, 0.0, 0.0]
+    return [min(xs), min(ys), max(xs), max(ys)]
+
+
+def build_map(city: City, osm: OsmData) -> dict:
+    proj = LocalProjection(*city.center)
+    roads = extract_roads(osm, proj)
+    map_data = {
+        "format": FORMAT,
+        "version": VERSION,
+        "attribution": ATTRIBUTION,
+        "city": {
+            "id": city.id,
+            "name": city.name,
+            "name_he": city.name_he,
+            "center": list(city.center),
+            "bounds": [0.0, 0.0, 0.0, 0.0],
+            "osm_timestamp": osm.timestamp,
+        },
+        "roads": roads,
+        "buildings": [],
+        "landuse": [],
+        "graph": {"nodes": [], "edges": []},
+    }
+    for road in roads:
+        road.pop("_nodes", None)
+    map_data["city"]["bounds"] = _bounds(map_data)
+    return map_data
+
+
+def write_map(map_data: dict, path: Path) -> int:
+    """Write compact UTF-8 JSON. Returns the file size in bytes."""
+    text = json.dumps(map_data, ensure_ascii=False, separators=(",", ":"))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = text.encode("utf-8")
+    tmp = path.with_suffix(".tmp")
+    tmp.write_bytes(data)
+    tmp.replace(path)
+    return len(data)
+
+
+def summarize(map_data: dict, size: int, path: Path) -> str:
+    graph = map_data["graph"]
+    b = map_data["city"]["bounds"]
+    return (
+        f"wrote {path} ({size / 1_000_000:.1f} MB)\n"
+        f"  roads:     {len(map_data['roads'])}\n"
+        f"  buildings: {len(map_data['buildings'])}\n"
+        f"  land use:  {len(map_data['landuse'])}\n"
+        f"  graph:     {len(graph['nodes'])} nodes, {len(graph['edges'])} edges\n"
+        f"  bounds:    x {b[0]:.0f}..{b[2]:.0f} m, y {b[1]:.0f}..{b[3]:.0f} m"
+    )
