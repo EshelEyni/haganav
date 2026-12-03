@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .buildings import extract_buildings
 from .config import City
+from .graph import build_graph
 from .landuse import extract_landuse
 from .osm import OsmData
 from .projection import LocalProjection
@@ -58,6 +59,7 @@ def build_map(city: City, osm: OsmData) -> dict:
         "landuse": extract_landuse(osm, proj),
         "graph": {"nodes": [], "edges": []},
     }
+    map_data["graph"], map_data["_graph_stats"] = build_graph(roads)
     for road in roads:
         road.pop("_nodes", None)
     map_data["city"]["bounds"] = _bounds(map_data)
@@ -66,7 +68,8 @@ def build_map(city: City, osm: OsmData) -> dict:
 
 def write_map(map_data: dict, path: Path) -> int:
     """Write compact UTF-8 JSON. Returns the file size in bytes."""
-    text = json.dumps(map_data, ensure_ascii=False, separators=(",", ":"))
+    public = {k: v for k, v in map_data.items() if not k.startswith("_")}
+    text = json.dumps(public, ensure_ascii=False, separators=(",", ":"))
     path.parent.mkdir(parents=True, exist_ok=True)
     data = text.encode("utf-8")
     tmp = path.with_suffix(".tmp")
@@ -77,12 +80,15 @@ def write_map(map_data: dict, path: Path) -> int:
 
 def summarize(map_data: dict, size: int, path: Path) -> str:
     graph = map_data["graph"]
+    stats = map_data.get("_graph_stats", {})
     b = map_data["city"]["bounds"]
     return (
         f"wrote {path} ({size / 1_000_000:.1f} MB)\n"
         f"  roads:     {len(map_data['roads'])}\n"
         f"  buildings: {len(map_data['buildings'])}\n"
         f"  land use:  {len(map_data['landuse'])}\n"
-        f"  graph:     {len(graph['nodes'])} nodes, {len(graph['edges'])} edges\n"
+        f"  graph:     {len(graph['nodes'])} nodes, {len(graph['edges'])} edges "
+        f"(largest of {stats.get('components', 0)} parts; "
+        f"{stats.get('dropped_nodes', 0)} island nodes dropped)\n"
         f"  bounds:    x {b[0]:.0f}..{b[2]:.0f} m, y {b[1]:.0f}..{b[3]:.0f} m"
     )
