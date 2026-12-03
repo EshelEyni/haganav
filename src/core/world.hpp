@@ -64,6 +64,14 @@ public:
     [[nodiscard]] float cameraDistance() const { return cameraDistance_; }
     [[nodiscard]] float previousCameraDistance() const { return previousCameraDistance_; }
 
+    // Moves the camera to look at the ground point `focus` from `distance`
+    // meters away. The camera looks straight down, so the distance is also
+    // its height. The focus stays inside the area and the distance stays
+    // inside the zoom limits. The move is instant: the previous state is set
+    // too, so the renderer does not glide from the old place.
+    // --look-at and --camera-height use it before the first step.
+    void placeCamera(Vec2 focus, float distance);
+
     // The physics crate exists only in the test scene.
     [[nodiscard]] std::optional<Vec2> cratePosition() const;
     [[nodiscard]] Vec2 previousCratePosition() const { return previousCratePosition_; }

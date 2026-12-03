@@ -2,6 +2,7 @@
 
 #include "core/camera_rig.hpp"
 #include "core/fixed_timestep.hpp"
+#include "core/frame_stats.hpp"
 #include "game/asset_finder.hpp"
 #include "game/city_renderer.hpp"
 #include "game/grade_pass.hpp"
@@ -13,8 +14,11 @@
 
 #include <array>
 #include <format>
+#include <iostream>
+#include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace haganav::game {
 
@@ -51,10 +55,15 @@ public:
     // window that flashes up each time disturbs the person at the computer.
     // The GPU still draws into a hidden window's back buffer, so the grade
     // pass and the screenshot read the same pixels as in a visible window.
-    WindowGuard(int width, int height, const char* title, bool hidden) {
+    // `vsync` makes each frame wait for the monitor. --bench turns it off,
+    // so its frame times show the game's own work, not the monitor's rate.
+    WindowGuard(int width, int height, const char* title, bool hidden, bool vsync) {
         // The flags are bits in one number. "|" (bitwise OR) turns on each
         // flag's bit, so several flags travel in one value.
-        unsigned int flags = FLAG_VSYNC_HINT | FLAG_MSAA_4X_HINT | FLAG_WINDOW_RESIZABLE;
+        unsigned int flags = FLAG_MSAA_4X_HINT | FLAG_WINDOW_RESIZABLE;
+        if (vsync) {
+            flags |= FLAG_VSYNC_HINT;
+        }
         if (hidden) {
             flags |= FLAG_WINDOW_HIDDEN | FLAG_WINDOW_UNFOCUSED;
         }
@@ -85,6 +94,20 @@ core::InputState readKeyboard() {
     input.panX = axis(KEY_A, KEY_LEFT, KEY_D, KEY_RIGHT);
     input.panY = axis(KEY_S, KEY_DOWN, KEY_W, KEY_UP);
     return input;
+}
+
+// Makes the CPU wait until the GPU has drawn everything sent so far.
+// The GPU normally runs behind the CPU. A visible window holds the CPU
+// back at the buffer swap, but a hidden one may not. Then --bench would
+// only time how fast the CPU queues work: about 0.5 ms a frame, with one
+// stall of seconds when the driver's queue is full. Reading back one pixel
+// forces the wait, because that pixel is only known once all drawing is done.
+void waitForGpu() {
+    rlDrawRenderBatchActive(); // send raylib's queued shapes and text first
+    // raylib allocates the pixel with C's calloc. The unique_ptr frees it
+    // with MemFree when it goes out of scope.
+    const std::unique_ptr<unsigned char, decltype(&MemFree)> pixel(rlReadScreenPixels(1, 1),
+                                                                   &MemFree);
 }
 
 void drawWorld(const core::World& world, float alpha) {
@@ -126,10 +149,11 @@ void drawWorld(const core::World& world, float alpha) {
 
 } // namespace
 
-int runWindowed(core::World& world, const core::CityMap* map, const std::string& screenshotPath) {
+int runWindowed(core::World& world, const core::CityMap* map, const ScreenshotSettings& shot) {
     int framesDrawn = 0;
-    const bool screenshotMode = !screenshotPath.empty();
-    const WindowGuard window(kWindowWidth, kWindowHeight, "Haganav", screenshotMode);
+    const bool screenshotMode = !shot.path.empty();
+    const bool benchMode = screenshotMode && shot.benchFrames > 0;
+    const WindowGuard window(kWindowWidth, kWindowHeight, "Haganav", screenshotMode, !benchMode);
     // A city is several kilometers wide. Push the far clip plane out so the
     // whole city stays visible. The near plane moves out a little too, which
     // gives the depth buffer more precision for buildings. (The flat road and
@@ -160,6 +184,14 @@ int runWindowed(core::World& world, const core::CityMap* map, const std::string&
     }
     core::FixedTimestep timestep;
     float pendingZoom = 0.0F;
+
+    // --screenshot: let the first frames settle, then save one frame and quit.
+    // --bench times its frames after those warmup frames, so the shot waits.
+    constexpr int kScreenshotFrame = 30;
+    const int shotFrame = kScreenshotFrame + (benchMode ? shot.benchFrames : 0);
+    std::vector<double> frameMs; // --bench: one time per timed frame, in ms
+    frameMs.reserve(static_cast<std::size_t>(benchMode ? shot.benchFrames : 0));
+    double lastFrameEnd = 0.0; // seconds, from raylib's clock
 
     while (!WindowShouldClose()) {
         // 1. Input: sample once per rendered frame.
@@ -226,18 +258,36 @@ int runWindowed(core::World& world, const core::CityMap* map, const std::string&
         }
         DrawFPS(GetScreenWidth() - 100, 12);
 
-        // --screenshot: let the first frames settle, then save this frame and quit.
-        constexpr int kScreenshotFrame = 30;
         ++framesDrawn;
-        if (screenshotMode && framesDrawn == kScreenshotFrame) {
+        if (screenshotMode && framesDrawn == shotFrame) {
+            if (benchMode) {
+                // raylib logs to stdout too. The fixed word at the start lets
+                // agents find this line, as with HEADLESS_RESULT.
+                std::cout << "BENCH_RESULT " << core::toJson(core::computeFrameStats(frameMs))
+                          << '\n'
+                          << std::flush;
+            }
             rlDrawRenderBatchActive(); // flush queued 2D drawing before reading pixels
             const Image image = LoadImageFromScreen();
-            const bool saved = ExportImage(image, screenshotPath.c_str());
+            const bool saved = ExportImage(image, shot.path.c_str());
             UnloadImage(image);
             EndDrawing();
             return saved ? 0 : 1;
         }
+        if (benchMode) {
+            waitForGpu(); // so the frame time below includes the GPU's work
+        }
         EndDrawing();
+        if (benchMode) {
+            // A frame's time runs from the end of the frame before it to its
+            // own end: input, simulation, CPU and GPU drawing, and the buffer
+            // swap. The core does the math; this layer only reads the clock.
+            const double now = GetTime();
+            if (framesDrawn >= kScreenshotFrame) {
+                frameMs.push_back((now - lastFrameEnd) * 1000.0);
+            }
+            lastFrameEnd = now;
+        }
     }
     return 0;
 }

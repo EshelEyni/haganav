@@ -68,6 +68,21 @@ build\debug\haganav.exe          # open the game window
 build\debug\haganav.exe --headless --frames 600   # run 600 sim frames, no window
 ```
 
+Agents take screenshots and measure frame times with these options:
+
+- `--screenshot PATH` opens a hidden, unfocused window, saves one frame as a PNG, and quits.
+- `--look-at X,Y` starts the camera over a ground point, in map meters (x east, y north).
+- `--camera-height H` starts the camera H meters up. The zoom limits (45 to 1500 m) clamp it.
+- `--bench N` needs `--screenshot`. It turns vsync off and times N frames before the shot.
+  It prints one line: `BENCH_RESULT`, then JSON with `frames`, `median_ms`, `p95_ms` and `max_ms`.
+  Use a `release` build for frame times. Debug builds are much slower.
+
+This example shoots the Jabotinsky / Zayit junction in Rosh HaAyin (the place in `docs/art-direction.md`):
+
+```
+build\release\haganav.exe --map data\rosh-haayin.json --look-at -156.8,134.7 --screenshot shot.png --bench 600
+```
+
 Presets (see `CMakePresets.json`):
 
 - `debug` — normal development build. Also writes `compile_commands.json` for clang-tidy.
