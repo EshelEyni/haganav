@@ -1,0 +1,185 @@
+#include "core/map/city_map.hpp"
+
+#include <doctest/doctest.h>
+
+#include <filesystem>
+#include <string>
+#include <string_view>
+
+using haganav::core::LandUseKind;
+using haganav::core::loadCityMap;
+using haganav::core::MapLoadResult;
+using haganav::core::parseCityMap;
+
+namespace {
+
+const std::filesystem::path kDataDir = HAGANAV_TEST_DATA_DIR;
+
+// "רחוב הרצל" (Herzl Street) written as raw UTF-8 bytes, so the test does
+// not depend on how the compiler reads this source file.
+constexpr std::string_view kHerzlHe =
+    "\xD7\xA8\xD7\x97\xD7\x95\xD7\x91 \xD7\x94\xD7\xA8\xD7\xA6\xD7\x9C";
+
+// A small valid map. Tests replace one piece of it to break one rule.
+constexpr std::string_view kSmallMap = R"({
+  "format": "haganav-map",
+  "version": 1,
+  "attribution": "Map data",
+  "city": {"id": "t", "name": "T", "name_he": "", "center": [32.0, 35.0],
+           "bounds": [-10, -10, 10, 10], "osm_timestamp": ""},
+  "roads": [
+    {"id": 0, "osm_id": 1, "kind": "primary", "width": 8, "oneway": false,
+     "drivable": true, "name_he": "", "name_en": "", "points": [[0, 0], [5, 0]]}
+  ],
+  "buildings": [
+    {"osm_id": 2, "kind": "house", "height": 6, "footprint": [[1, 1], [2, 1], [2, 2]]}
+  ],
+  "landuse": [
+    {"osm_id": 3, "kind": "park", "polygon": [[3, 3], [4, 3], [4, 4]]}
+  ],
+  "graph": {
+    "nodes": [[0, 0], [5, 0]],
+    "edges": [{"from": 0, "to": 1, "length": 5, "road": 0}]
+  }
+})";
+
+// Returns kSmallMap with the first `from` replaced by `to`.
+std::string smallMapWith(std::string_view from, std::string_view to) {
+    std::string text(kSmallMap);
+    const auto pos = text.find(from);
+    REQUIRE(pos != std::string::npos);
+    text.replace(pos, from.size(), to);
+    return text;
+}
+
+// Checks that parsing fails and that the error contains `expected`.
+void checkError(const MapLoadResult& result, std::string_view expected) {
+    CHECK_FALSE(result.map);
+    INFO("error was: " << result.error);
+    CHECK(result.error.find(expected) != std::string::npos);
+}
+
+} // namespace
+
+TEST_CASE("the sample map file loads with every field") {
+    const auto result = loadCityMap(kDataDir / "sample_map.json");
+    INFO("error was: " << result.error);
+    REQUIRE(result.map);
+    CHECK(result.error.empty());
+    const auto& map = *result.map;
+
+    CHECK(map.attribution.find("OpenStreetMap contributors") != std::string::npos);
+    CHECK(map.city.id == "sample-town");
+    CHECK(map.city.centerLat == doctest::Approx(32.0956));
+    CHECK(map.city.centerLon == doctest::Approx(34.9566));
+    CHECK(map.city.boundsMin.x == doctest::Approx(-100.0F));
+    CHECK(map.city.boundsMax.y == doctest::Approx(90.0F));
+
+    REQUIRE(map.roads.size() == 3);
+    CHECK(map.roads[0].osmId == 1001);
+    CHECK(map.roads[0].kind == "primary");
+    CHECK(map.roads[0].width == doctest::Approx(12.0F));
+    CHECK(map.roads[0].nameEn == "Herzl Street");
+    CHECK(map.roads[0].points.size() == 3);
+    CHECK(map.roads[1].oneway);
+    CHECK_FALSE(map.roads[2].drivable);
+
+    REQUIRE(map.buildings.size() == 2);
+    CHECK(map.buildings[1].height == doctest::Approx(24.5F));
+    CHECK(map.buildings[1].footprint.size() == 3);
+
+    REQUIRE(map.landuse.size() == 1);
+    CHECK(map.landuse[0].kind == LandUseKind::Park);
+    CHECK(haganav::core::landUseKindName(map.landuse[0].kind) == "park");
+
+    CHECK(map.graph.nodes.size() == 4);
+    REQUIRE(map.graph.edges.size() == 5);
+    CHECK(map.graph.edges[4].from == 1);
+    CHECK(map.graph.edges[4].to == 3);
+    CHECK(map.graph.edges[4].road == 1);
+    CHECK(map.graph.edges[4].length == doctest::Approx(40.0F));
+}
+
+TEST_CASE("a Hebrew street name keeps its exact UTF-8 bytes") {
+    const auto result = loadCityMap(kDataDir / "sample_map.json");
+    REQUIRE(result.map);
+    CHECK(result.map->roads[0].nameHe == kHerzlHe);
+    CHECK(result.map->roads[0].nameHe.size() == 17); // 8 letters x 2 bytes + 1 space
+}
+
+TEST_CASE("the small in-test map is valid") {
+    const auto result = parseCityMap(kSmallMap);
+    INFO("error was: " << result.error);
+    CHECK(result.map);
+}
+
+TEST_CASE("a missing file gives an error, not a crash") {
+    const auto result = loadCityMap(kDataDir / "no_such_map.json");
+    checkError(result, "cannot open map file");
+    checkError(result, "no_such_map.json");
+}
+
+TEST_CASE("text that is not JSON gives an error") {
+    checkError(parseCityMap("{ this is not json"), "bad JSON");
+    checkError(parseCityMap(""), "bad JSON");
+    checkError(parseCityMap("[1, 2, 3]"), "top level");
+}
+
+TEST_CASE("a wrong format string is rejected") {
+    checkError(parseCityMap(smallMapWith("\"haganav-map\"", "\"other-map\"")),
+               "\"format\" is \"other-map\"");
+}
+
+TEST_CASE("a wrong version is rejected") {
+    checkError(parseCityMap(smallMapWith("\"version\": 1", "\"version\": 2")),
+               "unsupported version 2");
+    checkError(parseCityMap(smallMapWith("\"version\": 1", "\"version\": \"1\"")),
+               "\"version\" must be an integer");
+}
+
+TEST_CASE("a missing field is named in the error") {
+    checkError(parseCityMap(smallMapWith("\"kind\": \"house\", ", "")),
+               "buildings[0]: missing field \"kind\"");
+}
+
+TEST_CASE("road rules are checked") {
+    checkError(parseCityMap(smallMapWith("\"points\": [[0, 0], [5, 0]]", "\"points\": [[0, 0]]")),
+               "roads[0]: \"points\" needs at least 2 points");
+    checkError(parseCityMap(smallMapWith("\"width\": 8", "\"width\": 0")),
+               "roads[0]: width must be > 0");
+    checkError(parseCityMap(smallMapWith("\"id\": 0", "\"id\": 3")),
+               "roads[0]: \"id\" must equal the road's index");
+    checkError(parseCityMap(smallMapWith("[5, 0]]", "[5]]")), "roads[0].points[1]");
+}
+
+TEST_CASE("building rules are checked") {
+    checkError(parseCityMap(smallMapWith("\"height\": 6", "\"height\": -1")),
+               "buildings[0]: height must be > 0");
+    checkError(parseCityMap(smallMapWith("[[1, 1], [2, 1], [2, 2]]", "[[1, 1], [2, 1]]")),
+               "buildings[0]: \"footprint\" needs at least 3 points");
+}
+
+TEST_CASE("land use rules are checked") {
+    checkError(parseCityMap(smallMapWith("\"park\"", "\"swamp\"")),
+               "landuse[0]: unknown kind \"swamp\"");
+    checkError(parseCityMap(smallMapWith("[[3, 3], [4, 3], [4, 4]]", "[[3, 3], [4, 3]]")),
+               "landuse[0]: \"polygon\" needs at least 3 points");
+}
+
+TEST_CASE("graph rules are checked") {
+    checkError(parseCityMap(smallMapWith("\"to\": 1", "\"to\": 2")),
+               "graph.edges[0]: \"to\" index 2 is out of range");
+    checkError(parseCityMap(smallMapWith("\"from\": 0", "\"from\": -1")),
+               "graph.edges[0]: \"from\" index -1 is out of range");
+    checkError(parseCityMap(smallMapWith("\"road\": 0", "\"road\": 1")),
+               "graph.edges[0]: \"road\" index 1 is out of range");
+    checkError(parseCityMap(smallMapWith("\"length\": 5", "\"length\": -0.5")),
+               "graph.edges[0]: length must be >= 0");
+}
+
+TEST_CASE("unknown fields are ignored") {
+    const auto result =
+        parseCityMap(smallMapWith("\"version\": 1", "\"version\": 1, \"future\": [1, 2]"));
+    INFO("error was: " << result.error);
+    CHECK(result.map);
+}
