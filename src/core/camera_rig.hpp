@@ -51,6 +51,10 @@ struct CameraPose {
 // north-south size (screen height).
 [[nodiscard]] Vec2 groundViewSize(float height, float fovyDegrees, float aspect);
 
+// The ground a straight-down camera sees: a box of groundViewSize() around
+// `center`, the ground point right under the camera.
+[[nodiscard]] GroundBox groundInView(Vec2 center, float height, float fovyDegrees, float aspect);
+
 // Applies a zoom input (positive zooms in) and keeps the distance in range.
 // Each unit of zoom changes the distance by a fixed fraction, so zoom feels
 // the same whether you are close or far.

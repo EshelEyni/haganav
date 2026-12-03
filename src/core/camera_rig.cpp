@@ -42,6 +42,12 @@ Vec2 groundViewSize(float height, float fovyDegrees, float aspect) {
     return {viewHeight * aspect, viewHeight};
 }
 
+GroundBox groundInView(Vec2 center, float height, float fovyDegrees, float aspect) {
+    const Vec2 size = groundViewSize(height, fovyDegrees, aspect);
+    return {{center.x - (size.x / 2.0F), center.y - (size.y / 2.0F)},
+            {center.x + (size.x / 2.0F), center.y + (size.y / 2.0F)}};
+}
+
 float applyZoom(float distance, float zoomInput) {
     constexpr float kZoomStep = 0.12F; // 12% closer or farther per wheel notch
     const float scaled = distance * std::pow(1.0F - kZoomStep, zoomInput);

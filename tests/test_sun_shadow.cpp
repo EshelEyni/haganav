@@ -273,3 +273,13 @@ TEST_CASE("the shadow mesh lies on the ground, faces up, and is one plain color"
     }
     CHECK(std::ranges::all_of(mesh.colors, [](Rgba c) { return c == kShadowCoverage; }));
 }
+
+TEST_CASE("the shadow mask is 2x up to 1920 x 1200 and 1x on bigger windows") {
+    CHECK(shadowMaskScale(1280, 800) == 2);
+    CHECK(shadowMaskScale(1920, 1080) == 2);
+    CHECK(shadowMaskScale(1920, 1200) == 2);
+    CHECK(shadowMaskScale(2560, 1440) == 1);
+    CHECK(shadowMaskScale(3840, 2160) == 1);
+    // A huge size does not overflow: the product is computed in 64 bits.
+    CHECK(shadowMaskScale(100000, 100000) == 1);
+}

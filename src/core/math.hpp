@@ -17,6 +17,17 @@ struct Vec3 {
     float z = 0.0F;
 };
 
+// An axis-aligned box on the ground plane, in meters.
+struct GroundBox {
+    Vec2 min; // south-west corner
+    Vec2 max; // north-east corner
+};
+
+// True when the boxes share some area, or touch.
+[[nodiscard]] constexpr bool overlaps(const GroundBox& a, const GroundBox& b) {
+    return a.min.x <= b.max.x && b.min.x <= a.max.x && a.min.y <= b.max.y && b.min.y <= a.max.y;
+}
+
 // Linear interpolation: t = 0 gives a, t = 1 gives b.
 [[nodiscard]] constexpr float lerp(float a, float b, float t) {
     return a + ((b - a) * t);
