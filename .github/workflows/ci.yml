@@ -99,3 +99,21 @@ jobs:
           # Make sure the pinned pip version wins over any clang-tidy on PATH.
           CLANG_TIDY: ${{ env.pythonLocation }}\Scripts\clang-tidy.exe
         run: python tools/run_clang_tidy.py --build-dir build/debug
+
+  python:
+    name: python
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pytest
+        run: python -m pip install pytest
+
+      # Runs every pytest test under tools/, including the merge gate hook tests.
+      - name: pytest
+        run: python -m pytest tools -q
