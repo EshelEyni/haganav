@@ -23,6 +23,9 @@ struct Options {
     std::optional<Vec2> lookAt;        // --look-at X,Y: ground point in map meters
     std::optional<float> cameraHeight; // --camera-height H: meters above the ground
     int benchFrames = 0; // --bench N: time N frames before the screenshot; 0 means no timing
+
+    // Where the player starts. Empty means the usual start.
+    std::optional<Vec2> playerAt; // --player-at X,Y: ground point in map meters
 };
 
 // --bench draws at most this many timed frames. The cap stops a typo such
@@ -37,7 +40,7 @@ struct ParseResult {
 
 // Parses the arguments AFTER the program name.
 // Supported: --headless, --frames N, --map PATH, --test-scene, --screenshot PATH,
-// --look-at X,Y, --camera-height H, --bench N, --help.
+// --look-at X,Y, --camera-height H, --bench N, --player-at X,Y, --help.
 [[nodiscard]] ParseResult parseOptions(std::span<const std::string_view> args);
 
 [[nodiscard]] std::string_view usageText();

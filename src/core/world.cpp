@@ -3,6 +3,7 @@
 #include "core/camera_rig.hpp"
 #include "core/fixed_timestep.hpp"
 #include "core/player.hpp"
+#include "core/spawn.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -17,6 +18,30 @@ constexpr float kStep = static_cast<float>(kSimStepSeconds);
 // The point inside the box [min, max] that is closest to p.
 Vec2 clampToBox(Vec2 p, Vec2 min, Vec2 max) {
     return {std::clamp(p.x, min.x, max.x), std::clamp(p.y, min.y, max.y)};
+}
+
+// The test scene's version of CollisionMap::overlaps(): true if a circle
+// touches a box, or reaches the walls at the edge of the test area.
+// The test scene is small, so a plain loop over every box is fast enough.
+bool touchesTestScene(std::span<const Building> buildings, Vec2 center, float radius) {
+    if (!isFinite(center)) {
+        return true;
+    }
+    if (!(radius > 0.0F)) {
+        radius = 0.0F; // as in CollisionMap::overlaps(), NaN lands here too
+    }
+    if (std::abs(center.x) + radius >= kTestAreaHalfSize ||
+        std::abs(center.y) + radius >= kTestAreaHalfSize) {
+        return true;
+    }
+    return std::ranges::any_of(buildings, [center, radius](const Building& b) {
+        const Vec2 half{b.size.x / 2.0F, b.size.y / 2.0F};
+        // The point of the box closest to the center. The circle touches the
+        // box exactly when that point is within one radius.
+        const Vec2 nearest = clampToBox(center, {b.center.x - half.x, b.center.y - half.y},
+                                        {b.center.x + half.x, b.center.y + half.y});
+        return std::hypot(center.x - nearest.x, center.y - nearest.y) <= radius;
+    });
 }
 
 } // namespace
@@ -74,10 +99,32 @@ World::World(const CityMap& map) : areaMin_(map.city.boundsMin), areaMax_(map.ci
     solids_ = makeCollisionMap(map);
     colliders_ = addCityColliders(physics_, *solids_);
 
-    // For now the player starts at the city center (the map origin), or as
-    // close as the bounds allow. That spot may be inside a building. A later
-    // issue picks a real spot on a sidewalk.
-    addPlayer(clampToBox({0.0F, 0.0F}, areaMin_, areaMax_));
+    // The player starts on the sidewalk closest to the city center (the map
+    // origin, or as close as the bounds allow). A map with no sidewalk
+    // nearby falls back to the free spot closest to the center.
+    const Vec2 center = clampToBox({0.0F, 0.0F}, areaMin_, areaMax_);
+    std::optional<Vec2> start = findSpawnPoint(map, *solids_, center);
+    if (!start) {
+        start = findFreeSpot(center, [this](Vec2 p) { return touchesSolid(p, kSpawnClearance); });
+    }
+    addPlayer(start.value_or(center));
+}
+
+void World::placePlayer(Vec2 at) {
+    physics_.teleport(player_, at);
+    playerPosition_ = physics_.position(player_);
+    previousPlayerPosition_ = playerPosition_;
+    if (!cameraPinned_) {
+        cameraFocus_ = clampToBox(playerPosition_, areaMin_, areaMax_);
+        previousCameraFocus_ = cameraFocus_;
+    }
+}
+
+bool World::touchesSolid(Vec2 center, float radius) const {
+    if (solids_) {
+        return solids_->overlaps(center, radius);
+    }
+    return touchesTestScene(buildings_, center, radius);
 }
 
 void World::addPlayer(Vec2 start) {
@@ -174,6 +221,21 @@ std::vector<std::string> World::checkInvariants() const {
     }
     if (physics_.shapesOn(player_) != 1) {
         broken.emplace_back("player body is missing from the physics world");
+    }
+    // A smaller circle than the player's lets it rest a little into a wall,
+    // as Box2D allows. Any deeper means it got inside a solid.
+    if (touchesSolid(playerPosition_, kPlayerRadius - kSolidOverlapTolerance)) {
+        broken.emplace_back("player is inside a solid");
+    }
+    // The speed comes from the distance moved in the last step, not from the
+    // body's velocity. Box2D pushes a body out of a wall by moving it, and
+    // that push does not always stay in the velocity. The "not <=" form
+    // also reports a NaN speed.
+    const float speed = std::hypot(playerPosition_.x - previousPlayerPosition_.x,
+                                   playerPosition_.y - previousPlayerPosition_.y) /
+                        kStep;
+    if (!(speed <= kRunSpeed + kPlayerSpeedTolerance)) {
+        broken.emplace_back("player moves faster than a run");
     }
     if (const std::optional<Vec2> crate = cratePosition()) {
         if (!isFinite(*crate) || std::abs(crate->x) > kTestAreaHalfSize ||

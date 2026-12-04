@@ -28,6 +28,7 @@ add_library(haganav_core STATIC
     core/options.cpp
     core/physics_world.cpp
     core/player.cpp
+    core/spawn.cpp
     core/text/bidi.cpp
     core/world.cpp
 )

@@ -3,7 +3,10 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
+#include <filesystem>
 #include <string>
+#include <vector>
 
 using namespace haganav::core;
 
@@ -234,5 +237,64 @@ TEST_CASE("placeStartCamera reports only the values it had to clamp") {
         REQUIRE(clamps.height);
         CHECK(*clamps.height == kCameraMinDistance);
         CHECK_FALSE(world.cameraPinned()); // --camera-height alone only zooms
+    }
+}
+
+namespace {
+
+CityMap sampleMap() {
+    MapLoadResult loaded =
+        loadCityMap(std::filesystem::path(HAGANAV_TEST_DATA_DIR) / "sample_map.json");
+    REQUIRE(loaded.map.has_value());
+    return std::move(*loaded.map);
+}
+
+bool reports(const std::vector<std::string>& broken, const std::string& rule) {
+    return std::ranges::find(broken, rule) != broken.end();
+}
+
+} // namespace
+
+TEST_CASE("walking into a building on the sample map for 3 s keeps the invariants clean") {
+    World world(sampleMap());
+    // Stand on Herzl Street, 2 m south of the square house (x 10..20, y 5..15).
+    world.placePlayer({15.0F, 2.0F});
+    REQUIRE(world.checkInvariants().empty());
+    InputState north;
+    north.move.y = 1.0F;
+    for (int i = 0; i < 3 * 60; ++i) {
+        world.update(north);
+        const auto broken = world.checkInvariants();
+        CHECK(broken.empty());
+        if (!broken.empty()) {
+            break; // one failure says enough
+        }
+    }
+    // The player rests against the south wall at y = 5.
+    constexpr float kSkin = 0.02F; // Box2D lets a body rest this far into a wall
+    CHECK(world.playerPosition().y + kPlayerRadius <= 5.0F + kSkin);
+    CHECK(world.playerPosition().y + kPlayerRadius >= 5.0F - kSkin);
+}
+
+TEST_CASE("a player teleported inside a solid is reported") {
+    const std::string rule = "player is inside a solid";
+    SUBCASE("a city building") {
+        World world(sampleMap());
+        world.placePlayer({15.0F, 10.0F}); // the middle of the square house
+        CHECK(reports(world.checkInvariants(), rule));
+    }
+    SUBCASE("a test scene box") {
+        World world;
+        world.placePlayer(world.buildings()[0].center);
+        CHECK(reports(world.checkInvariants(), rule));
+    }
+    SUBCASE("just a little into a wall is still fine") {
+        World world(sampleMap());
+        // Box2D lets a body rest a few millimeters into a wall.
+        world.placePlayer({15.0F, 5.0F - kPlayerRadius + 0.01F});
+        CHECK(world.checkInvariants().empty());
+        // Deeper than the tolerance is not.
+        world.placePlayer({15.0F, 5.0F - kPlayerRadius + (2.0F * kSolidOverlapTolerance)});
+        CHECK(reports(world.checkInvariants(), rule));
     }
 }

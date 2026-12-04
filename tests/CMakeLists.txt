@@ -20,6 +20,7 @@ add_executable(haganav_tests
     test_player.cpp
     test_plants.cpp
     test_rooftop_props.cpp
+    test_spawn.cpp
     test_stop_word.cpp
     test_street_details.cpp
     test_street_index.cpp

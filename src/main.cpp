@@ -1,6 +1,7 @@
 #include "core/headless.hpp"
 #include "core/map/city_map.hpp"
 #include "core/options.hpp"
+#include "core/spawn.hpp"
 #include "core/world.hpp"
 #include "game/window_app.hpp"
 
@@ -51,6 +52,17 @@ void placeStartCamera(haganav::core::World& world, const haganav::core::Options&
     if (clamps.height) {
         std::cerr << "note: --camera-height is outside the zoom limits, so the camera is "
                   << *clamps.height << " m up instead\n";
+    }
+}
+
+// --player-at moves the player before the first step. If that spot is not
+// free, the player starts at the closest free spot, and we say so.
+void placeStartPlayer(haganav::core::World& world, const haganav::core::Options& options) {
+    const std::optional<haganav::core::Vec2> moved =
+        haganav::core::placeStartPlayer(world, options.playerAt);
+    if (moved) {
+        std::cerr << "note: --player-at is not a free spot, so the player starts at " << moved->x
+                  << "," << moved->y << " instead\n";
     }
 }
 
@@ -105,6 +117,8 @@ int run(int argc, char** argv) {
     } else {
         world.emplace();
     }
+    // The player first, so a camera that follows the player starts over it.
+    placeStartPlayer(*world, options);
     placeStartCamera(*world, options);
 
     if (options.headless) {

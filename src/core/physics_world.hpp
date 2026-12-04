@@ -72,6 +72,11 @@ public:
     // clang-tidy so.
     void setVelocity(b2BodyId body, Vec2 velocity);
 
+    // Moves a body to `position` at once and stops it. Box2D does not sweep
+    // the path, so the body can land inside a wall: the caller checks the
+    // spot first. Does nothing for a body that is not in this world.
+    void teleport(b2BodyId body, Vec2 position);
+
     // Position and velocity of a body. A body that is not in this world
     // gives NaN values, which the world invariants report.
     [[nodiscard]] Vec2 position(b2BodyId body) const;

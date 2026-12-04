@@ -156,6 +156,16 @@ void PhysicsWorld::setVelocity(b2BodyId body, Vec2 velocity) {
     }
 }
 
+// Not const, for the same reason as setVelocity() above.
+// NOLINTNEXTLINE(readability-make-member-function-const)
+void PhysicsWorld::teleport(b2BodyId body, Vec2 position) {
+    if (owns(body)) {
+        // Keep the body's rotation. Only its place changes.
+        b2Body_SetTransform(body, toB2(position), b2Body_GetRotation(body));
+        b2Body_SetLinearVelocity(body, b2Vec2{0.0F, 0.0F});
+    }
+}
+
 bool PhysicsWorld::owns(b2BodyId body) const {
     if (!b2Body_IsValid(body)) {
         return false;

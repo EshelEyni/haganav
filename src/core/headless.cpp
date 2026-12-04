@@ -2,6 +2,7 @@
 
 #include "core/fixed_timestep.hpp"
 
+#include <array>
 #include <cmath>
 #include <format>
 #include <string_view>
@@ -32,25 +33,34 @@ std::string jsonNumber(float value) {
 } // namespace
 
 InputState scriptedInput(std::uint64_t frame) {
-    constexpr std::uint64_t kLegFrames =
-        std::uint64_t{2} * kSimHz; // two seconds per side of the square
+    constexpr std::uint64_t kLegFrames = std::uint64_t{2} * kSimHz; // one side of the square
+    constexpr std::uint64_t kSquareFrames = 4 * kLegFrames;
+    constexpr std::uint64_t kPushFrames = std::uint64_t{3} * kSimHz; // each way of the push
+    static_assert((2 * kSquareFrames) + (2 * kPushFrames) == kScriptCycleFrames,
+                  "the parts of the script must fill one cycle exactly");
+    // The four sides of the square, in order.
+    constexpr std::array<Vec2, 4> kSquare{{
+        {1.0F, 0.0F},  // east
+        {0.0F, 1.0F},  // north
+        {-1.0F, 0.0F}, // west
+        {0.0F, -1.0F}, // south
+    }};
+
     InputState input;
-    switch ((frame / kLegFrames) % 4) {
-    case 0:
-        input.move = {1.0F, 0.0F}; // east
-        break;
-    case 1:
-        input.move = {0.0F, 1.0F}; // north
-        break;
-    case 2:
-        input.move = {-1.0F, 0.0F}; // west
-        break;
-    default:
-        input.move = {0.0F, -1.0F}; // south
-        break;
+    const std::uint64_t t = frame % kScriptCycleFrames; // the frame within this cycle
+    if (t < 2 * kSquareFrames) {
+        // The first square walks. The second one runs.
+        input.move = kSquare.at((t / kLegFrames) % 4);
+        input.run = t >= kSquareFrames;
+    } else {
+        // The push: run out one way, then come back. Each cycle pushes a
+        // different way: north, west, south, then east. From most places,
+        // at least one of them reaches a wall.
+        const std::uint64_t way = ((frame / kScriptCycleFrames) + 1) % 4;
+        const bool out = t - (2 * kSquareFrames) < kPushFrames;
+        input.move = kSquare.at(out ? way : (way + 2) % 4); // + 2 is the opposite way
+        input.run = true;
     }
-    // Walk one lap of the square, then run the next one.
-    input.run = (frame / (4 * kLegFrames)) % 2 == 1;
     // Zoom in, then out, once every few seconds.
     constexpr std::uint64_t kZoomPeriod = std::uint64_t{5} * kSimHz;
     if (frame % kZoomPeriod == 0) {
@@ -84,6 +94,7 @@ HeadlessReport runHeadless(World& world, std::uint64_t frames, const ExtraCheck&
         report.violations.emplace_back("tick count does not match frames run");
     }
     report.finalCameraFocus = world.cameraFocus();
+    report.finalPlayerPosition = world.playerPosition();
     report.finalCratePosition = world.cratePosition();
     return report;
 }
@@ -101,10 +112,11 @@ std::string toJson(const HeadlessReport& report) {
                                                 jsonNumber(report.finalCratePosition->y))
                                   : std::string("null");
     return std::format(R"({{"ok":{},"frames_requested":{},"frames_run":{},)"
-                       R"("camera":[{},{}],"crate":{},"violations":[{}]}})",
+                       R"("camera":[{},{}],"player":[{},{}],"crate":{},"violations":[{}]}})",
                        report.ok, report.framesRequested, report.framesRun,
                        jsonNumber(report.finalCameraFocus.x), jsonNumber(report.finalCameraFocus.y),
-                       crate, violations);
+                       jsonNumber(report.finalPlayerPosition.x),
+                       jsonNumber(report.finalPlayerPosition.y), crate, violations);
 }
 
 } // namespace haganav::core
