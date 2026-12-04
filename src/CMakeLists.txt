@@ -4,6 +4,7 @@ add_library(haganav_core STATIC
     core/art/image.cpp
     core/art/surface_textures.cpp
     core/camera_rig.cpp
+    core/collision_map.cpp
     core/color_grade.cpp
     core/drawn_height.cpp
     core/fixed_timestep.cpp

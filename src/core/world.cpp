@@ -68,6 +68,11 @@ World::World(const CityMap& map)
       previousCameraFocus_(cameraFocus_) {
     // The camera distance is not set here, so it keeps its default from
     // world.hpp. The city opens at the same close, straight-down view as play.
+
+    // Buildings and the city edge become solid. Nothing moves yet, so the
+    // static shapes go in first, as PhysicsWorld::addStaticBody() asks.
+    solids_ = makeCollisionMap(map);
+    colliders_ = addCityColliders(physics_, *solids_);
 }
 
 void World::update(const InputState& input) {
@@ -139,10 +144,18 @@ std::vector<std::string> World::checkInvariants() const {
             broken.emplace_back("crate escaped the test area or is not finite");
         }
     }
-    // Test scene: every building plus four walls plus the crate. City: none yet.
-    const int expectedBodies = crate_ ? static_cast<int>(buildings_.size()) + 4 + 1 : 0;
+    // Test scene: every building plus four walls plus the crate.
+    // City: one static body holds every solid shape.
+    const int expectedBodies = solids_ ? 1 : static_cast<int>(buildings_.size()) + 4 + 1;
     if (physics_.bodyCount() != expectedBodies) {
         broken.emplace_back("physics body count does not match the scene");
+    }
+    // The test scene has one shape per body. The city has one per footprint
+    // triangle, plus the edge boxes.
+    const int expectedShapes =
+        solids_ ? colliders_.triangleShapes + kCityEdgeBoxes : expectedBodies;
+    if (physics_.shapeCount() != expectedShapes) {
+        broken.emplace_back("physics shape count does not match the scene");
     }
     return broken;
 }

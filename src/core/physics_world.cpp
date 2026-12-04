@@ -1,5 +1,7 @@
 #include "core/physics_world.hpp"
 
+#include <algorithm>
+#include <array>
 #include <limits>
 
 namespace haganav::core {
@@ -20,6 +22,16 @@ b2Vec2 toB2(Vec2 v) {
 
 Vec2 fromB2(b2Vec2 v) {
     return Vec2{v.x, v.y};
+}
+
+// The settings for a shape on a static body.
+b2ShapeDef staticShapeDef() {
+    b2ShapeDef def = b2DefaultShapeDef();
+    // By default a new shape scans the world for contacts at once. With
+    // thousands of city shapes that scan is slow, and it finds nothing,
+    // because the city is built before anything moves.
+    def.invokeContactCreation = false;
+    return def;
 }
 
 } // namespace
@@ -50,6 +62,7 @@ b2BodyId PhysicsWorld::addStaticBox(Vec2 center, Vec2 halfSize) {
     const b2ShapeDef shapeDef = b2DefaultShapeDef();
     b2CreatePolygonShape(body, &shapeDef, &box);
     ++bodyCount_;
+    ++shapeCount_;
     return body;
 }
 
@@ -67,6 +80,64 @@ b2BodyId PhysicsWorld::addDynamicBox(Vec2 center, Vec2 halfSize, Vec2 velocity, 
     shapeDef.material.friction = 0.0F;
     b2CreatePolygonShape(body, &shapeDef, &box);
     ++bodyCount_;
+    ++shapeCount_;
+    return body;
+}
+
+b2BodyId PhysicsWorld::addStaticBody() {
+    b2BodyDef bodyDef = b2DefaultBodyDef();
+    bodyDef.type = b2_staticBody;
+    const b2BodyId body = b2CreateBody(id_, &bodyDef);
+    ++bodyCount_;
+    return body;
+}
+
+bool PhysicsWorld::addPolygonShape(b2BodyId body, std::span<const Vec2> points) {
+    // Box2D is a C library. It wants a plain array of its own b2Vec2 points,
+    // so copy ours into a fixed-size std::array first.
+    std::array<b2Vec2, B2_MAX_POLYGON_VERTICES> b2Points{};
+    if (!owns(body) || points.size() > b2Points.size()) {
+        return false;
+    }
+    std::ranges::transform(points, b2Points.begin(), toB2);
+
+    // A "hull" is the convex outline around the points. Box2D welds points
+    // that nearly touch and drops points that nearly line up. If fewer than
+    // 3 points are left, the hull is empty and there is no solid shape.
+    const b2Hull hull = b2ComputeHull(b2Points.data(), static_cast<int>(points.size()));
+    if (hull.count == 0) {
+        return false;
+    }
+    const b2Polygon polygon = b2MakePolygon(&hull, 0.0F);
+    const b2ShapeDef shapeDef = staticShapeDef();
+    b2CreatePolygonShape(body, &shapeDef, &polygon);
+    ++shapeCount_;
+    return true;
+}
+
+bool PhysicsWorld::addBoxShape(b2BodyId body, Vec2 center, Vec2 halfSize) {
+    if (!owns(body)) {
+        return false;
+    }
+    const b2Polygon box = b2MakeOffsetBox(halfSize.x, halfSize.y, toB2(center), b2Rot_identity);
+    const b2ShapeDef shapeDef = staticShapeDef();
+    b2CreatePolygonShape(body, &shapeDef, &box);
+    ++shapeCount_;
+    return true;
+}
+
+b2BodyId PhysicsWorld::addDynamicCircle(Vec2 center, float radius) {
+    b2BodyDef bodyDef = b2DefaultBodyDef();
+    bodyDef.type = b2_dynamicBody;
+    bodyDef.position = toB2(center);
+    const b2BodyId body = b2CreateBody(id_, &bodyDef);
+
+    const b2Circle circle{b2Vec2{0.0F, 0.0F}, radius};
+    b2ShapeDef shapeDef = b2DefaultShapeDef();
+    shapeDef.material.friction = 0.0F;
+    b2CreateCircleShape(body, &shapeDef, &circle);
+    ++bodyCount_;
+    ++shapeCount_;
     return body;
 }
 
