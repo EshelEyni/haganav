@@ -7,6 +7,7 @@ add_executable(haganav_tests
     test_canopy_textures.cpp
     test_city_map.cpp
     test_city_mesh.cpp
+    test_city_props.cpp
     test_collision_map.cpp
     test_color_grade.cpp
     test_drawn_height.cpp

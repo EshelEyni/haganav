@@ -150,14 +150,6 @@ KindSize sizeOf(PlantKind kind) {
     return {};
 }
 
-bool hasTrunk(PlantKind kind) {
-    return kind == PlantKind::Tree || kind == PlantKind::Palm;
-}
-
-float trunkWidth(PlantKind kind) {
-    return kind == PlantKind::Palm ? 0.4F : 0.35F;
-}
-
 // A seed for one spot, from the city seed and the spot's grid cell. Each
 // multiply-and-shift mixes the bits, so neighbor spots get unrelated numbers.
 std::uint32_t spotSeed(std::uint32_t seed, int column, int row) {
@@ -444,6 +436,17 @@ GroundBox reachOf(const Plant& plant) {
 }
 
 } // namespace
+
+bool hasTrunk(PlantKind kind) {
+    return kind == PlantKind::Tree || kind == PlantKind::Palm;
+}
+
+float trunkWidth(PlantKind kind) {
+    if (!hasTrunk(kind)) {
+        return 0.0F;
+    }
+    return kind == PlantKind::Palm ? kPalmTrunkWidth : kTreeTrunkWidth;
+}
 
 float roadClearance(const Road& road) {
     // streetStyle() decides how wide the drawn sidewalks are. Using it here

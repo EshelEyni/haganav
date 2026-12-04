@@ -172,7 +172,8 @@ void drawWorld(const core::World& world, float alpha) {
 
 } // namespace
 
-int runWindowed(core::World& world, const core::CityMap* map, const ScreenshotSettings& shot) {
+int runWindowed(core::World& world, const core::CityMap* map, const core::CityProps& props,
+                const ScreenshotSettings& shot) {
     int framesDrawn = 0;
     const bool screenshotMode = !shot.path.empty();
     const bool benchMode = screenshotMode && shot.benchFrames > 0;
@@ -193,7 +194,7 @@ int runWindowed(core::World& world, const core::CityMap* map, const ScreenshotSe
     std::optional<StreetNameLayer> streetNames;
     std::optional<Hud> cityHud; // the street plate and the minimap
     if (map != nullptr) {
-        city.emplace(*map);
+        city.emplace(*map, props);
         if (const auto fontPath = findAsset("fonts/DejaVuSans.ttf")) {
             constexpr int kFontAtlasSize = 32; // pixels; drawn smaller, so it stays sharp
             font.emplace(*fontPath, kFontAtlasSize);

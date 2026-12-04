@@ -4,6 +4,7 @@
 #include "core/collision_map.hpp"
 #include "core/input.hpp"
 #include "core/map/city_map.hpp"
+#include "core/map/city_props.hpp"
 #include "core/math.hpp"
 #include "core/physics_world.hpp"
 #include "core/walk_cycle.hpp"
@@ -44,8 +45,11 @@ public:
     // The test scene.
     World();
 
-    // A city. The world copies what it needs and keeps no reference to `map`.
-    explicit World(const CityMap& map);
+    // A city. `props` are the garden walls, plants and lamps placed on this
+    // map (placeCityProps). Their walls, trunks and poles become solid. Leave
+    // `props` out for a city of buildings only, as many tests do. The world
+    // copies what it needs and keeps no reference to `map` or `props`.
+    explicit World(const CityMap& map, const CityProps& props = {});
 
     // Advances the world by exactly one fixed simulation step:
     // the player's velocity comes from the input, then physics moves
@@ -100,8 +104,8 @@ public:
     [[nodiscard]] Vec2 previousCratePosition() const { return previousCratePosition_; }
     [[nodiscard]] static constexpr Vec2 crateHalfSize() { return {1.0F, 1.0F}; }
 
-    // What is solid in the city: buildings and the city edge. Empty in the
-    // test scene, whose boxes live only in the physics world.
+    // What is solid in the city: buildings, walls, trunks, poles and the city
+    // edge. Empty in the test scene, whose boxes live only in the physics world.
     [[nodiscard]] const std::optional<CollisionMap>& solids() const { return solids_; }
     // The city's physics shapes. All zero in the test scene.
     [[nodiscard]] const CityColliders& colliders() const { return colliders_; }

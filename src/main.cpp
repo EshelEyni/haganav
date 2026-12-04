@@ -1,5 +1,6 @@
 #include "core/headless.hpp"
 #include "core/map/city_map.hpp"
+#include "core/map/city_props.hpp"
 #include "core/options.hpp"
 #include "core/world.hpp"
 #include "game/window_app.hpp"
@@ -97,11 +98,16 @@ int run(int argc, char** argv) {
                   << map->buildings.size() << " buildings\n";
     }
 
+    // The garden walls, plants and lamps are placed once. The world makes
+    // the walls, trunks and poles solid, and the renderer draws them all, so
+    // both get the same list. The test scene has none.
+    const core::CityProps props = map ? core::placeCityProps(*map) : core::CityProps{};
+
     // std::optional<World> lets us choose the constructor at run time
     // without a heap allocation.
     std::optional<core::World> world;
     if (map) {
-        world.emplace(*map);
+        world.emplace(*map, props);
     } else {
         world.emplace();
     }
@@ -119,7 +125,7 @@ int run(int argc, char** argv) {
         std::cout << "HEADLESS_RESULT " << core::toJson(report) << '\n';
         return report.ok ? kExitOk : kExitInvariantBroken;
     }
-    return game::runWindowed(*world, map ? &*map : nullptr,
+    return game::runWindowed(*world, map ? &*map : nullptr, props,
                              game::ScreenshotSettings{options.screenshotPath, options.benchFrames});
 }
 
