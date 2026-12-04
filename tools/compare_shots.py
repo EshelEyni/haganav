@@ -6,11 +6,12 @@ breaks drawing in one build (such as white textures) shows up only here.
 
 Usage:
     python tools/compare_shots.py release.png debug.png [--tolerance 8]
-        [--ignore X,Y,W,H ...] [--no-default-ignore]
+        [--ignore X,Y,W,H ...] [--compare-live-text]
 
 A pixel differs when one of its color channels differs by more than the
-tolerance. By default the top-right HUD block is ignored: the FPS counter
-and the tick count change from run to run.
+tolerance. The FPS counter and the tick count change from run to run, so by
+default a change in that live text does not count. The tool finds the text
+by its color, not by its place, so it still works when the HUD moves.
 
 It prints one JSON line and exits 0 when no pixel differs, 1 when some do,
 and 2 when it cannot compare the files. It needs only the standard library.
@@ -28,11 +29,18 @@ from pathlib import Path
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
-# Width and height of the top-right block that holds the FPS counter and the
-# tick line (see src/game/window_app.cpp). Both text lines end near the right
-# edge, and the tick line is at most about 600 px wide.
-HUD_BLOCK_WIDTH = 640
-HUD_BLOCK_HEIGHT = 64
+# The colors of the live text: the HUD line with the tick count and raylib's
+# FPS counter. The game draws both after the color grade, with raylib's pixel
+# font and no smoothing. So every pixel of that text has exactly one of these
+# colors, wherever the HUD puts the text.
+LIVE_TEXT_COLORS = frozenset(
+    {
+        bytes((240, 232, 214)),  # kHudText in src/game/window_app.cpp
+        bytes((0, 158, 47)),  # raylib LIME: DrawFPS at 30 FPS or more
+        bytes((255, 161, 0)),  # raylib ORANGE: DrawFPS from 15 to 29 FPS
+        bytes((230, 41, 55)),  # raylib RED: DrawFPS under 15 FPS
+    }
+)
 
 
 class PngError(Exception):
@@ -155,15 +163,21 @@ def parse_tolerance(text: str) -> int:
     return value
 
 
-def hud_block(width: int) -> tuple[int, int, int, int]:
-    """The default ignored area: the FPS and tick text at the top right."""
-    return max(0, width - HUD_BLOCK_WIDTH), 0, HUD_BLOCK_WIDTH, HUD_BLOCK_HEIGHT
-
-
 def compare(
-    a: Image, b: Image, tolerance: int, ignore: list[tuple[int, int, int, int]]
+    a: Image,
+    b: Image,
+    tolerance: int,
+    ignore: list[tuple[int, int, int, int]],
+    live_text: frozenset[bytes] = frozenset(),
 ) -> dict[str, object]:
-    """Counts the pixels whose color differs by more than `tolerance`."""
+    """Counts the pixels whose color differs by more than `tolerance`.
+
+    A differing pixel whose color in either image is in `live_text` is text
+    that changed, such as a new tick count. It is counted in "live_text",
+    not in "differing". Text in one image covers the world in the other, so
+    a changed digit gives exactly such pixels. Where neither image has text,
+    both show the same world, and any difference there still counts.
+    """
     if (a.width, a.height) != (b.width, b.height):
         raise PngError(f"sizes differ: {a.width}x{a.height} and {b.width}x{b.height}")
 
@@ -172,6 +186,7 @@ def compare(
 
     compared = 0
     differing = 0
+    changed_text = 0
     max_diff = 0
     for y in range(a.height):
         row_a = a.rows[y]
@@ -182,11 +197,14 @@ def compare(
         for x in range(a.width):
             if ignored(x, y):
                 continue
-            compared += 1
             # Compare color only. Alpha is always 255 in a screenshot.
             pa = a.pixel(x, y)
             pb = b.pixel(x, y)
             diff = max(abs(pa[c] - pb[c]) for c in range(3))
+            if diff > tolerance and (pa[:3] in live_text or pb[:3] in live_text):
+                changed_text += 1
+                continue
+            compared += 1
             max_diff = max(max_diff, diff)
             if diff > tolerance:
                 differing += 1
@@ -195,6 +213,7 @@ def compare(
         "height": a.height,
         "compared": compared,
         "differing": differing,
+        "live_text": changed_text,
         "max_diff": max_diff,
         "tolerance": tolerance,
         "ok": differing == 0,
@@ -210,17 +229,17 @@ def main(argv: list[str] | None = None) -> int:
         "--ignore", type=parse_rect, action="append", default=[], help="X,Y,W,H to skip"
     )
     parser.add_argument(
-        "--no-default-ignore", action="store_true", help="also compare the FPS and tick text"
+        "--compare-live-text",
+        action="store_true",
+        help="also count changes in the FPS and tick text",
     )
     args = parser.parse_args(argv)
 
     try:
         first = read_png(args.first)
         second = read_png(args.second)
-        ignore = list(args.ignore)
-        if not args.no_default_ignore:
-            ignore.append(hud_block(first.width))
-        result = compare(first, second, args.tolerance, ignore)
+        live_text = frozenset() if args.compare_live_text else LIVE_TEXT_COLORS
+        result = compare(first, second, args.tolerance, args.ignore, live_text)
     except (OSError, PngError, zlib.error) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
