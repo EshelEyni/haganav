@@ -70,7 +70,8 @@ InputState scriptedInput(std::uint64_t frame) {
     return input;
 }
 
-HeadlessReport runHeadless(World& world, std::uint64_t frames, const ExtraCheck& extraCheck) {
+HeadlessReport runHeadless(World& world, std::uint64_t frames, const ExtraCheck& extraCheck,
+                           bool requireWallContact) {
     HeadlessReport report;
     report.framesRequested = frames;
     // Check the start before any step. The first step could push a player
@@ -104,10 +105,11 @@ HeadlessReport runHeadless(World& world, std::uint64_t frames, const ExtraCheck&
         report.ok = false;
         report.violations.emplace_back("tick count does not match frames run");
     }
-    // Every script cycle pushes the player into a wall, from almost any start.
-    // A full cycle with no contact means "not inside a solid" was never
-    // really tested, so the run fails.
-    if (report.ok && report.framesRun >= kScriptCycleFrames && report.wallContactFrames == 0) {
+    // From the default start, the first script cycle reaches a wall. A full
+    // cycle with no contact means "not inside a solid" was never really
+    // tested, so the run fails.
+    if (requireWallContact && report.ok && report.framesRun >= kScriptCycleFrames &&
+        report.wallContactFrames == 0) {
         report.ok = false;
         report.violations.emplace_back("the player never touched a solid in a full script cycle");
     }

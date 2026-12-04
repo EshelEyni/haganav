@@ -130,6 +130,14 @@ TEST_CASE("a full script cycle with no wall contact fails") {
     CHECK(report.wallContactFrames == 0);
     REQUIRE(report.violations.size() == 1);
     CHECK(report.violations.front() == "the player never touched a solid in a full script cycle");
+
+    // With the rule off (main() does this for --player-at), the same run is ok.
+    World freeStart(map);
+    const HeadlessReport allowed = runHeadless(freeStart, kScriptCycleFrames, {}, false);
+    CHECK(allowed.ok);
+    CHECK(allowed.framesRun == kScriptCycleFrames);
+    CHECK(allowed.wallContactFrames == 0);
+    CHECK(allowed.violations.empty());
 }
 
 TEST_CASE("a player that starts inside a solid fails before frame 0") {

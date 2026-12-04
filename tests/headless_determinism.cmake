@@ -1,6 +1,7 @@
 # Runs the city's headless script twice through the real game program, and
-# checks that both runs end in exactly the same state. The simulation must be
-# deterministic: the same inputs must give the same bits.
+# checks that both runs end in the same state. The simulation must be
+# deterministic. The summary line prints positions to 3 decimals, so this
+# test compares them to the millimeter.
 #
 # CTest runs this file as a script (cmake -P). tests/CMakeLists.txt passes:
 #   HAGANAV_EXE        the game program

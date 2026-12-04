@@ -57,11 +57,14 @@ using ExtraCheck = std::function<std::vector<std::string>(const World&, std::uin
 // It also checks:
 // - the world's invariants once before frame 0, so a player that starts
 //   inside a solid fails at once (the first step could push it out);
-// - that the player touched a solid at least once, when the run covers a
-//   full script cycle. The script pushes the player into a wall in every
-//   cycle, so a run with no contact did not really test the collisions.
+// - when `requireWallContact` is true, that the player touched a solid at
+//   least once in a run of a full script cycle. From the default start, the
+//   first cycle reaches a wall. A run with no contact did not really test
+//   the collisions. A start the user picked (--player-at) may be far from
+//   any wall, so main() turns the rule off for it.
 [[nodiscard]] HeadlessReport runHeadless(World& world, std::uint64_t frames,
-                                         const ExtraCheck& extraCheck = {});
+                                         const ExtraCheck& extraCheck = {},
+                                         bool requireWallContact = true);
 
 // One line of JSON. Agents and CI read it.
 [[nodiscard]] std::string toJson(const HeadlessReport& report);
