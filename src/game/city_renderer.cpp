@@ -31,6 +31,32 @@ namespace {
 // same on every run.
 constexpr std::uint32_t kTextureSeed = 1;
 
+// The canopy pixel shader, in GLSL: the GPU's own small C-like language.
+// raylib's default vertex shader runs first. It hands over each pixel's
+// texture coordinate and vertex color under these names.
+//
+// A pixel less than half solid is dropped ("discard"). It writes no color
+// and no depth, so what lies under it still shows. Every other pixel writes
+// depth, so it covers whatever is drawn under it later, at any height. Its
+// alpha still mixes it softly over what was drawn before.
+//
+// The C++ raw string literal R"(...)" keeps the GLSL as it is written:
+// line breaks and all, with no escapes needed.
+constexpr const char* kCanopyShader = R"(#version 330
+in vec2 fragTexCoord;
+in vec4 fragColor;
+uniform sampler2D texture0;
+uniform vec4 colDiffuse;
+out vec4 finalColor;
+void main() {
+    vec4 texel = texture(texture0, fragTexCoord);
+    if (texel.a < 0.5) {
+        discard;
+    }
+    finalColor = texel * colDiffuse * fragColor;
+}
+)";
+
 void drawModels(const std::vector<GpuModel>& models) {
     for (const GpuModel& model : models) {
         model.draw();
@@ -79,6 +105,49 @@ Texture2D uploadTexture(const core::ImageRgba& image) {
     return texture;
 }
 
+// Uploads `levels`, an image and its smaller copies, as one texture with
+// those mipmaps and no others. If the upload fails, the texture has id 0.
+Texture2D uploadMipChain(std::span<const core::ImageRgba> levels) {
+    Texture2D texture{};
+    if (levels.empty()) {
+        return texture;
+    }
+    const int width = levels.front().width();
+    const int height = levels.front().height();
+    // rlLoadTexture reads every level from one block of memory, biggest
+    // first, each half the size of the one before. So check the sizes, and
+    // copy the levels one after another into one vector.
+    std::vector<core::Rgba> pixels;
+    int levelWidth = width;
+    int levelHeight = height;
+    for (const core::ImageRgba& level : levels) {
+        if (level.width() != levelWidth || level.height() != levelHeight) {
+            TraceLog(LOG_WARNING,
+                     "TEXTURE: mipmap sizes do not halve, the surface draws untextured");
+            return texture;
+        }
+        pixels.insert(pixels.end(), level.pixels().begin(), level.pixels().end());
+        levelWidth = std::max(levelWidth / 2, 1);
+        levelHeight = std::max(levelHeight / 2, 1);
+    }
+    const auto count = static_cast<int>(levels.size());
+    texture.id =
+        rlLoadTexture(pixels.data(), width, height, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8, count);
+    if (texture.id == 0) {
+        TraceLog(LOG_WARNING, "TEXTURE: upload failed, the surface draws untextured");
+        return texture;
+    }
+    texture.width = width;
+    texture.height = height;
+    texture.mipmaps = count; // rlLoadTexture tells the GPU to use no smaller level
+    texture.format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8;
+    SetTextureFilter(texture, TEXTURE_FILTER_TRILINEAR);
+    // Clamp: a UV past an edge reads the edge pixel. With repeat, the GPU's
+    // blending at the left edge would read pixels from the right edge too.
+    SetTextureWrap(texture, TEXTURE_WRAP_CLAMP);
+    return texture;
+}
+
 } // namespace
 
 // The member initializer list builds texture_ from the uploaded texture.
@@ -88,9 +157,13 @@ Texture2D uploadTexture(const core::ImageRgba& image) {
 GpuTexture::GpuTexture(const core::ImageRgba& image) : texture_(uploadTexture(image)) {
 }
 
+GpuTexture::GpuTexture(std::span<const core::ImageRgba> levels) : texture_(uploadMipChain(levels)) {
+}
+
 // raylib frees mesh arrays with its own allocator in UnloadModel(), so the
 // arrays must come from raylib's MemAlloc(), not from new or std::vector.
-GpuModel::GpuModel(const core::MeshData& data, const GpuTexture* texture) {
+GpuModel::GpuModel(const core::MeshData& data, const GpuTexture* texture,
+                   const UniqueShader* shader) {
     if (data.positions.empty()) {
         return; // nothing to draw: stay invalid
     }
@@ -131,6 +204,10 @@ GpuModel::GpuModel(const core::MeshData& data, const GpuTexture* texture) {
     if (texture != nullptr && texture->texture().id != 0) {
         // A copy of the Texture2D struct: the model only borrows the GPU id.
         model_.materials[0].maps[MATERIAL_MAP_DIFFUSE].texture = texture->texture();
+    }
+    if (shader != nullptr && shader->valid()) {
+        // A copy of the Shader struct: the model only borrows the GPU program.
+        model_.materials[0].shader = shader->get();
     }
 }
 
@@ -213,28 +290,47 @@ CityRenderer::CityRenderer(const core::CityMap& map, const core::CityProps& prop
 }
 
 void CityRenderer::addPlants(std::span<const core::Plant> plants) {
+    // The GPU gets the atlas at a few sizes, and never a smaller one, so the
+    // pictures never bleed into each other (see core::kCanopyMipLevels).
     const core::ImageRgba atlas = core::makeCanopyAtlas(kTextureSeed);
-    canopyTexture_.emplace(atlas);
-    canopyShadowTexture_.emplace(core::canopySilhouette(atlas));
-    std::size_t triangles = 0;
-    for (const core::PlantTile& tile : core::buildPlantTiles(plants)) {
-        PlantTileModels& models = plantTiles_.emplace_back();
-        models.bounds = tile.bounds;
-        addModel(models.trunks, tile.meshes.trunks, nullptr);
-        addModel(models.canopies, tile.meshes.canopies, &*canopyTexture_);
-        addModel(models.shadows, tile.meshes.shadows, &*canopyShadowTexture_);
-        triangles += tile.meshes.trunks.triangleCount() + tile.meshes.canopies.triangleCount() +
-                     tile.meshes.shadows.triangleCount();
+    canopyTexture_.emplace(core::mipChain(atlas, core::kCanopyMipLevels));
+    canopyShadowTexture_.emplace(
+        core::mipChain(core::canopySilhouette(atlas), core::kCanopyMipLevels));
+    canopyShader_.emplace(kCanopyShader);
+    if (!canopyShader_->valid()) {
+        TraceLog(LOG_WARNING, "canopy shader did not compile: canopies write no depth");
     }
+    const std::size_t triangles = addPlantTiles(plantTiles_, plants, core::kPlantTileSize, true);
+    const std::size_t farTriangles =
+        addPlantTiles(farPlantTiles_, plants, core::kFarPlantTileSize, false);
     std::array<int, core::kPlantKindCount> kinds{};
     for (const core::Plant& plant : plants) {
         ++kinds.at(static_cast<std::size_t>(plant.kind));
     }
     TraceLog(LOG_INFO,
              "PLANTS: %d (%d trees, %d palms, %d bushes, %d bougainvillea), "
-             "%d triangles in %d tiles",
+             "%d triangles in %d tiles, far: %d triangles in %d tiles",
              static_cast<int>(plants.size()), kinds[0], kinds[1], kinds[2], kinds[3],
-             static_cast<int>(triangles), static_cast<int>(plantTiles_.size()));
+             static_cast<int>(triangles), static_cast<int>(plantTiles_.size()),
+             static_cast<int>(farTriangles), static_cast<int>(farPlantTiles_.size()));
+}
+
+std::size_t CityRenderer::addPlantTiles(std::vector<PlantTileModels>& tiles,
+                                        std::span<const core::Plant> plants, float tileSize,
+                                        bool withTrunks) {
+    std::size_t triangles = 0;
+    for (const core::PlantTile& tile : core::buildPlantTiles(plants, tileSize)) {
+        PlantTileModels& models = tiles.emplace_back();
+        models.bounds = tile.bounds;
+        if (withTrunks) {
+            addModel(models.trunks, tile.meshes.trunks, nullptr);
+            triangles += tile.meshes.trunks.triangleCount();
+        }
+        addModel(models.canopies, tile.meshes.canopies, &*canopyTexture_, &*canopyShader_);
+        addModel(models.shadows, tile.meshes.shadows, &*canopyShadowTexture_);
+        triangles += tile.meshes.canopies.triangleCount() + tile.meshes.shadows.triangleCount();
+    }
+    return triangles;
 }
 
 void CityRenderer::addWallsAndLamps(std::span<const core::GardenWall> walls,
@@ -272,10 +368,10 @@ void CityRenderer::addModel(std::vector<GpuModel>& models, const core::MaterialM
 }
 
 void CityRenderer::addModel(std::vector<GpuModel>& models, const core::MeshData& mesh,
-                            const GpuTexture* texture) {
+                            const GpuTexture* texture, const UniqueShader* shader) {
     // A local RAII object: if push_back below throws, the destructor still
     // frees the GPU memory.
-    GpuModel model(mesh, texture);
+    GpuModel model(mesh, texture, shader);
     if (model.valid()) {
         models.push_back(std::move(model));
     }
@@ -285,6 +381,10 @@ void CityRenderer::draw(const Camera3D& camera, const std::function<void()>& mor
     // Roof props, plants, walls and lamps are drawn only for the tiles the
     // camera can see.
     const core::GroundBox view = groundInView(camera);
+    // High up, the far plant tiles draw the same canopies and shadows with
+    // far fewer draw calls (see core::kFarPlantTileSize).
+    const std::vector<PlantTileModels>& plantTiles =
+        core::useFarPlantTiles(camera.position.y - camera.target.y) ? farPlantTiles_ : plantTiles_;
     const auto forTilesInView = [&](const auto& tiles, const auto& drawTile) {
         for (const auto& tile : tiles) {
             if (core::overlaps(tile.bounds, view)) {
@@ -301,7 +401,7 @@ void CityRenderer::draw(const Camera3D& camera, const std::function<void()>& mor
     if (hasShadows) {
         shadowMask_.render(camera, [&] {
             drawModels(shadowModels_);
-            forTilesInView(plantTiles_,
+            forTilesInView(plantTiles,
                            [](const PlantTileModels& tile) { drawModels(tile.shadows); });
             forTilesInView(wallLampTiles_,
                            [](const WallLampTileModels& tile) { drawModels(tile.shadows); });
@@ -338,15 +438,21 @@ void CityRenderer::draw(const Camera3D& camera, const std::function<void()>& mor
     BeginMode3D(camera);
     drawModels(solidModels_);
     forTilesInView(roofPropTiles_, [](const RoofPropTileModel& tile) { drawModels(tile.models); });
-    forTilesInView(plantTiles_, [](const PlantTileModels& tile) { drawModels(tile.trunks); });
+    forTilesInView(plantTiles, [](const PlantTileModels& tile) { drawModels(tile.trunks); });
     forTilesInView(wallLampTiles_, [](const WallLampTileModels& tile) { drawModels(tile.solids); });
     // 5. The canopies come after the mask, so their own shadow never darkens
-    // them. Their edges are see-through, so they write no depth: a clear
-    // corner must not hide a lower canopy drawn after it. Core sorts each
-    // tile's canopies lowest first, so a higher canopy still covers a lower
-    // one. They do test depth, so a higher roof still hides a canopy below it.
-    rlDisableDepthMask();
-    forTilesInView(plantTiles_, [](const PlantTileModels& tile) { drawModels(tile.canopies); });
+    // them. They test depth, so a higher roof still hides a canopy below it.
+    // The canopy shader drops their see-through pixels, and the rest write
+    // depth. So a higher canopy covers a lower one, even across two tiles,
+    // and a canopy hides what is drawn under it later, such as the player.
+    // If the shader did not compile, the canopies write no depth instead: a
+    // clear corner must not hide what is drawn after it. Core sorts each
+    // tile's canopies lowest first, so a higher one still covers a lower one.
+    const bool canopyDepth = canopyShader_.has_value() && canopyShader_->valid();
+    if (!canopyDepth) {
+        rlDisableDepthMask();
+    }
+    forTilesInView(plantTiles, [](const PlantTileModels& tile) { drawModels(tile.canopies); });
     rlEnableDepthMask();
     EndMode3D();
 }

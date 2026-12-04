@@ -492,6 +492,29 @@ TEST_CASE("plant tiles split plants by place and hold all their triangles") {
     CHECK(shadows == all.shadows.triangleCount());
 }
 
+TEST_CASE("a high camera draws the far plant tiles, a low one the near tiles") {
+    CHECK_FALSE(useFarPlantTiles(70.0F)); // the default view
+    CHECK_FALSE(useFarPlantTiles(kFarPlantHeight));
+    CHECK(useFarPlantTiles(kFarPlantHeight + 1.0F));
+    CHECK(useFarPlantTiles(1500.0F)); // the farthest zoom
+    // Far tiles are bigger, so they hold the same canopies in fewer tiles.
+    const std::vector<Plant> plants{plant(PlantKind::Tree, {10.0F, 10.0F}, 5.0F, 2.0F),
+                                    plant(PlantKind::Bush, {300.0F, 10.0F}, 1.0F, 1.0F),
+                                    plant(PlantKind::Palm, {2000.0F, 300.0F}, 8.0F, 2.5F)};
+    const auto canopyTriangles = [](const std::vector<PlantTile>& tiles) {
+        std::size_t count = 0;
+        for (const PlantTile& tile : tiles) {
+            count += tile.meshes.canopies.triangleCount();
+        }
+        return count;
+    };
+    const std::vector<PlantTile> near = buildPlantTiles(plants, kPlantTileSize);
+    const std::vector<PlantTile> far = buildPlantTiles(plants, kFarPlantTileSize);
+    CHECK(near.size() == 3);
+    CHECK(far.size() == 2);
+    CHECK(canopyTriangles(far) == canopyTriangles(near));
+}
+
 TEST_CASE("ground boxes overlap when they share area or touch") {
     const GroundBox a{{0.0F, 0.0F}, {10.0F, 10.0F}};
     CHECK(overlaps(a, {{5.0F, 5.0F}, {20.0F, 20.0F}}));

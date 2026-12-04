@@ -29,7 +29,7 @@ static_assert(sizeof(Rgba) == 4);
 // index y * width + x. raylib's Image uses the same layout.
 //
 // An image is as opaque as its fill color. blend() mixes colors and keeps
-// alpha as it is. Only setAlpha() changes it.
+// alpha as it is. Only setAlpha() and set() change it.
 class ImageRgba {
 public:
     // A picture filled with one color. A size below 1 becomes 1, so the
@@ -57,6 +57,9 @@ public:
     // to cut out their outline (see canopy_textures.hpp).
     void setAlpha(int x, int y, std::uint8_t alpha);
 
+    // Replaces pixel (x, y) with `color`, alpha too. Coordinates wrap like at().
+    void set(int x, int y, Rgba color);
+
 private:
     [[nodiscard]] std::size_t indexOf(int x, int y) const;
 
@@ -64,6 +67,20 @@ private:
     int height_;
     std::vector<Rgba> pixels_;
 };
+
+// The image at half its width and height. Each new pixel is the average of
+// a 2 x 2 block of old pixels, alpha too (a "box filter"). An odd last row
+// or column is dropped, and a side of 1 pixel stays 1.
+//
+// A block never reaches across a multiple of 2 pixels. So when an image is
+// made of pictures whose sides are powers of 2 (an atlas), each new pixel
+// still comes from one picture only.
+[[nodiscard]] ImageRgba halfSize(const ImageRgba& image);
+
+// `image` and its smaller copies, biggest first: `levels` images in all,
+// each half the size of the one before. The GPU calls these "mipmaps" and
+// draws a far-away surface from a small copy, so it does not shimmer.
+[[nodiscard]] std::vector<ImageRgba> mipChain(const ImageRgba& image, int levels);
 
 // The painters. Positions and sizes are in pixels, and fractions are fine:
 // a pixel that a shape only partly covers gets a lighter coat of paint

@@ -489,9 +489,10 @@ std::vector<Plant> placePlants(const CityMap& map, std::uint32_t seed,
 
 PlantMeshes buildPlantMeshes(std::span<const Plant> plants) {
     PlantMeshes meshes;
-    // Canopies go lowest first. They are drawn without writing depth, so a
-    // canopy only covers the ones before it. Straight down, a higher canopy
-    // is always nearer the camera, so it must come later.
+    // Canopies go lowest first. Straight down, a higher canopy is nearer the
+    // camera. The depth buffer keeps it in front either way, but its soft
+    // edge only mixes with what was drawn before it. So the lower canopy must
+    // already be there.
     std::vector<std::size_t> order(plants.size());
     std::iota(order.begin(), order.end(), std::size_t{0});
     std::ranges::stable_sort(order, {}, [&](std::size_t i) { return plants[i].height; });
@@ -513,6 +514,10 @@ PlantMeshes buildPlantMeshes(std::span<const Plant> plants) {
         addShadows(meshes.shadows, plant);
     }
     return meshes;
+}
+
+bool useFarPlantTiles(float cameraHeight) {
+    return cameraHeight > kFarPlantHeight;
 }
 
 std::vector<PlantTile> buildPlantTiles(std::span<const Plant> plants, float tileSize) {

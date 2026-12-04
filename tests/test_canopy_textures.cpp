@@ -7,6 +7,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 using namespace haganav::core;
 
@@ -118,5 +119,36 @@ TEST_CASE("the silhouette is white with the atlas alpha") {
     for (std::size_t i = 0; i < atlas.pixels().size(); ++i) {
         const Rgba p = white.pixels()[i];
         REQUIRE(p == Rgba{255, 255, 255, atlas.pixels()[i].a});
+    }
+}
+
+TEST_CASE("no canopy picture bleeds into its neighbor at any mipmap level") {
+    // The silhouette has the same alpha, so this covers the shadows too.
+    const std::vector<ImageRgba> levels = mipChain(makeCanopyAtlas(1U), kCanopyMipLevels);
+    REQUIRE(levels.size() == static_cast<std::size_t>(kCanopyMipLevels));
+    for (const ImageRgba& level : levels) {
+        // Every picture has the same number of pixels on each side.
+        REQUIRE(level.width() % kPlantKindCount == 0);
+        const int cellSize = level.width() / kPlantKindCount;
+        REQUIRE(level.height() == cellSize * kCanopyPictures);
+        for (const PlantKind kind : kKinds) {
+            for (int picture = 0; picture < kCanopyPictures; ++picture) {
+                const UvRect cell = canopyCell(kind, picture);
+                const auto x0 = static_cast<int>(cell.min.x * static_cast<float>(level.width()));
+                const auto y0 = static_cast<int>(cell.min.y * static_cast<float>(level.height()));
+                // The middle stays solid, so a far canopy still shows.
+                CHECK(level.at(x0 + (cellSize / 2), y0 + (cellSize / 2)).a >= 128);
+                // The outermost ring stays clear. The GPU blends each pixel
+                // it reads with the next one. At a picture's edge it then
+                // mixes two clear pixels, so nothing leaks over.
+                const int last = cellSize - 1;
+                for (int i = 0; i < cellSize; ++i) {
+                    CHECK(level.at(x0 + i, y0).a == 0);
+                    CHECK(level.at(x0 + i, y0 + last).a == 0);
+                    CHECK(level.at(x0, y0 + i).a == 0);
+                    CHECK(level.at(x0 + last, y0 + i).a == 0);
+                }
+            }
+        }
     }
 }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <raylib.h>
+#include <rlgl.h>
 
 #include <utility>
 
@@ -98,6 +99,42 @@ private:
     }
 
     Texture2D texture_{};
+};
+
+// Owns one raylib shader: a small program that the GPU runs for each pixel
+// it draws. Copies and moves are deleted, so a UniqueShader stays where it
+// was made. Models that use it only borrow it, so it must outlive them.
+class UniqueShader {
+public:
+    // Compiles `fragmentCode`, a pixel shader in GLSL, with raylib's default
+    // vertex shader. If it does not compile, valid() is false.
+    explicit UniqueShader(const char* fragmentCode) {
+        const Shader loaded = LoadShaderFromMemory(nullptr, fragmentCode);
+        // When a shader does not compile, raylib hands back its own default
+        // shader (or id 0) instead. That one is not ours to keep.
+        if (IsShaderValid(loaded) && loaded.id != rlGetShaderIdDefault()) {
+            shader_ = loaded;
+            return;
+        }
+        // Frees what the failed load made. raylib never frees its default shader here.
+        UnloadShader(loaded);
+    }
+    ~UniqueShader() {
+        if (valid()) {
+            UnloadShader(shader_);
+        }
+    }
+
+    UniqueShader(const UniqueShader&) = delete;
+    UniqueShader& operator=(const UniqueShader&) = delete;
+    UniqueShader(UniqueShader&&) = delete;
+    UniqueShader& operator=(UniqueShader&&) = delete;
+
+    [[nodiscard]] bool valid() const { return shader_.id != 0; }
+    [[nodiscard]] const Shader& get() const { return shader_; }
+
+private:
+    Shader shader_{}; // id 0 means "no shader"
 };
 
 } // namespace haganav::game
