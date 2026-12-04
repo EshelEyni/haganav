@@ -95,7 +95,7 @@ def test_reader_undoes_every_filter(tmp_path: Path, channels: int) -> None:
 def test_identical_images_pass(tmp_path: Path) -> None:
     a = write_png(tmp_path / "a.png", gradient(8, 6), filters=[1])
     b = write_png(tmp_path / "b.png", gradient(8, 6), filters=[4])  # same pixels, other filter
-    assert compare_shots.main([str(a), str(b), "--no-default-ignore"]) == 0
+    assert compare_shots.main([str(a), str(b), "--compare-live-text"]) == 0
 
 
 def test_tolerance_is_inclusive(tmp_path: Path) -> None:
@@ -133,15 +133,77 @@ def test_ignored_areas_are_skipped(tmp_path: Path) -> None:
     assert skipped["compared"] == 8 * 6 - 3 * 2
 
 
-def test_default_ignore_is_the_top_right_hud_block() -> None:
-    assert compare_shots.hud_block(1280) == (640, 0, 640, 64)
-    assert compare_shots.hud_block(100) == (0, 0, 640, 64)  # never off the left edge
+HUD_TEXT = (240, 232, 214, 255)  # kHudText in src/game/window_app.cpp
+
+
+def draw_text(pixels: Pixels, left: int, top: int, color: tuple[int, ...]) -> Pixels:
+    """Copies `pixels` and draws a 2 x 3 "digit" at (left, top) in `color`."""
+    out = [row[:] for row in pixels]
+    for y in range(top, top + 3):
+        for x in range(left, left + 2):
+            out[y][x] = color
+    return out
+
+
+@pytest.mark.parametrize("left, top", [(0, 0), (9, 4), (4, 8)])
+def test_moved_live_text_is_skipped_anywhere(tmp_path: Path, left: int, top: int) -> None:
+    # The tick count grew by a digit, so the text moved one place to the right.
+    # The tool must skip it wherever the HUD draws it, not only at the top right.
+    world = gradient(12, 11)
+    a = compare_shots.read_png(write_png(tmp_path / "a.png", draw_text(world, left, top, HUD_TEXT)))
+    b = compare_shots.read_png(write_png(tmp_path / "b.png", draw_text(world, left + 1, top, HUD_TEXT)))
+    skip = compare_shots.LIVE_TEXT_COLORS
+
+    strict = compare_shots.compare(a, b, 8, [])
+    assert strict["differing"] == 6  # a column of 3 on each side of the text
+    assert strict["live_text"] == 0
+
+    result = compare_shots.compare(a, b, 8, [], skip)
+    assert result["differing"] == 0
+    assert result["live_text"] == 6
+    assert result["compared"] == 12 * 11 - 6
+    assert result["ok"] is True
+
+
+@pytest.mark.parametrize("color", sorted(compare_shots.LIVE_TEXT_COLORS))
+def test_every_live_text_color_is_skipped(tmp_path: Path, color: bytes) -> None:
+    # The FPS counter changes color with the frame rate, so a debug build may
+    # draw it in another color than a release build.
+    world = gradient(6, 5)
+    a = compare_shots.read_png(write_png(tmp_path / "a.png", world))
+    b = compare_shots.read_png(write_png(tmp_path / "b.png", draw_text(world, 2, 1, (*color, 255))))
+    result = compare_shots.compare(a, b, 8, [], compare_shots.LIVE_TEXT_COLORS)
+    assert (result["differing"], result["live_text"]) == (0, 6)
+
+
+def test_world_changes_beside_live_text_still_count(tmp_path: Path) -> None:
+    world = gradient(10, 8)
+    text = draw_text(world, 3, 2, HUD_TEXT)
+    broken = [row[:] for row in text]
+    broken[2][5] = (0, 0, 0, 255)  # just right of the text: a world pixel
+    broken[6][1] = (241, 232, 214, 255)  # one level off the text color is not text
+    a = compare_shots.read_png(write_png(tmp_path / "a.png", text))
+    b = compare_shots.read_png(write_png(tmp_path / "b.png", broken))
+    result = compare_shots.compare(a, b, 0, [], compare_shots.LIVE_TEXT_COLORS)
+    assert result["differing"] == 2
+    assert result["live_text"] == 0
+    assert result["ok"] is False
+
+
+def test_main_skips_live_text_unless_asked(tmp_path: Path, capsys) -> None:
+    world = gradient(8, 6)
+    a = write_png(tmp_path / "a.png", draw_text(world, 1, 1, HUD_TEXT))
+    b = write_png(tmp_path / "b.png", draw_text(world, 5, 2, HUD_TEXT))
+    assert compare_shots.main([str(a), str(b)]) == 0
+    assert '"live_text": 12' in capsys.readouterr().out
+    assert compare_shots.main([str(a), str(b), "--compare-live-text"]) == 1
+    assert '"differing": 12' in capsys.readouterr().out
 
 
 def test_main_reports_differences_and_errors(tmp_path: Path, capsys) -> None:
     a = write_png(tmp_path / "a.png", gradient(8, 6))
     b = write_png(tmp_path / "b.png", [[(0, 0, 0, 255)] * 8 for _ in range(6)])
-    assert compare_shots.main([str(a), str(b), "--no-default-ignore"]) == 1
+    assert compare_shots.main([str(a), str(b), "--compare-live-text"]) == 1
     assert '"ok": false' in capsys.readouterr().out
 
     small = write_png(tmp_path / "small.png", gradient(4, 4))
