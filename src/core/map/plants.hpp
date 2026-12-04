@@ -89,8 +89,10 @@ struct PlantMeshes {
     // Trunks of trees and palms: thin 3D posts in vertex colors, no texture.
     MeshData trunks;
     // One flat quad per plant at its canopy height, textured with the canopy
-    // atlas. The lowest canopy comes first. The renderer draws them without
-    // writing depth, so a later (higher) canopy covers an earlier one.
+    // atlas. The renderer drops the see-through pixels and writes depth for
+    // the rest, so a higher canopy always covers a lower one. The lowest
+    // canopy still comes first: then the soft edge of a higher canopy is
+    // mixed over the lower one, not over the ground.
     MeshData canopies;
     // The shadows of canopies and trunks, flat on the ground, in
     // kShadowCoverage. Textured with the canopy silhouette, so each canopy
@@ -117,6 +119,20 @@ struct PlantTile {
 // Meters on each side of a plant tile. The default view (120 x 75 m) then
 // touches at most 4 tiles.
 inline constexpr float kPlantTileSize = 256.0F;
+
+// Far plant tiles: a cheaper way to draw plants when the camera is high up.
+//
+// At the farthest zoom the camera sees about 40% of the city: some 170
+// near tiles, with 3 draw calls each. Each draw call has a fixed cost, so
+// far tiles are 4 times as wide (16 times the area), and they leave out the
+// trunks. A trunk is 0.35 m wide, under one pixel from this height, and its
+// canopy covers it anyway. The canopies and shadows stay, so the city looks
+// the same.
+inline constexpr float kFarPlantTileSize = 1024.0F;
+inline constexpr float kFarPlantHeight = 400.0F; // meters; the default view is 70 m up
+
+// Whether a camera `cameraHeight` meters up draws the far plant tiles.
+[[nodiscard]] bool useFarPlantTiles(float cameraHeight);
 
 // Sorts plants into square tiles by where they stand, and builds each
 // tile's meshes. Tiles with no plants are left out. The tiles always come

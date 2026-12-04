@@ -16,6 +16,7 @@
 #include <raylib.h>
 #include <rlgl.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <format>
@@ -120,17 +121,39 @@ void waitForGpu() {
 // Draws a small mesh that changes every frame, such as the posed player.
 // It goes through raylib's batch of shapes, so it needs no GPU buffer of its
 // own. Call it inside BeginMode3D(), or in a shadow mask pass.
-void drawTriangles(const core::MeshData& mesh) {
+// `opacity` (0 to 1) scales the alpha of every vertex color.
+void drawTriangles(const core::MeshData& mesh, float opacity = 1.0F) {
+    const float alphaScale = std::clamp(opacity, 0.0F, 1.0F);
     // Make room in the batch first, so the triangles are not split.
     rlCheckRenderBatchLimit(static_cast<int>(mesh.positions.size()));
     rlBegin(RL_TRIANGLES);
     for (std::size_t i = 0; i < mesh.positions.size(); ++i) {
         const core::Rgba color = mesh.colors[i];
-        rlColor4ub(color.r, color.g, color.b, color.a);
+        const auto alpha = static_cast<unsigned char>(static_cast<float>(color.a) * alphaScale);
+        rlColor4ub(color.r, color.g, color.b, alpha);
         const core::Vec3 p = mesh.positions[i];
         rlVertex3f(p.x, p.y, p.z);
     }
     rlEnd();
+}
+
+// How strongly the player shows through a tree canopy above them.
+constexpr float kHiddenPlayerOpacity = 0.5F;
+
+// Tree canopies write depth, so a canopy hides the player who walks under
+// it, as it should (#77). But the player must stay easy to find. So a faint
+// copy of the player is drawn first, over everything. The normal player
+// drawn next covers this copy wherever the player is in plain view. So the
+// faint copy is only seen where something hides the player.
+// Call it inside BeginMode3D(), right before drawing the body.
+void drawHiddenPlayer(const core::MeshData& body) {
+    // raylib collects shapes in a batch and draws them later. Send what is
+    // queued first, so the depth test is off for these triangles only.
+    rlDrawRenderBatchActive();
+    rlDisableDepthTest(); // with the test off, nothing is written to depth either
+    drawTriangles(body, kHiddenPlayerOpacity);
+    rlDrawRenderBatchActive();
+    rlEnableDepthTest();
 }
 
 void drawWorld(const core::World& world, float alpha) {
@@ -270,6 +293,7 @@ int runWindowed(core::World& world, const core::CityMap* map, const core::CityPr
             // shadow mask, and the player stands in the sun after it.
             city->draw(camera, [&figure] { drawTriangles(figure.shadow); });
             BeginMode3D(camera);
+            drawHiddenPlayer(figure.body);
             drawTriangles(figure.body);
             EndMode3D();
         } else {

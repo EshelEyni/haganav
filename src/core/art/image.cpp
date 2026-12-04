@@ -1,8 +1,10 @@
 #include "core/art/image.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
+#include <vector>
 
 namespace haganav::core {
 
@@ -69,6 +71,10 @@ void ImageRgba::setAlpha(int x, int y, std::uint8_t alpha) {
     pixels_[indexOf(x, y)].a = alpha;
 }
 
+void ImageRgba::set(int x, int y, Rgba color) {
+    pixels_[indexOf(x, y)] = color;
+}
+
 std::size_t ImageRgba::indexOf(int x, int y) const {
     // In C++, -1 % 128 is -1, not 127. Adding the size once more and taking
     // % again turns any int into 0 .. size - 1.
@@ -76,6 +82,44 @@ std::size_t ImageRgba::indexOf(int x, int y) const {
     const int wrappedY = ((y % height_) + height_) % height_;
     return (static_cast<std::size_t>(wrappedY) * static_cast<std::size_t>(width_)) +
            static_cast<std::size_t>(wrappedX);
+}
+
+ImageRgba halfSize(const ImageRgba& image) {
+    const int width = std::max(image.width() / 2, 1);
+    const int height = std::max(image.height() / 2, 1);
+    // An image 1 pixel wide or high has no second column or row to average.
+    // Then the block reads the same column or row twice.
+    const int stepX = image.width() > 1 ? 1 : 0;
+    const int stepY = image.height() > 1 ? 1 : 0;
+    ImageRgba half(width, height, Rgba{});
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const std::array block{image.at(2 * x, 2 * y), image.at((2 * x) + stepX, 2 * y),
+                                   image.at(2 * x, (2 * y) + stepY),
+                                   image.at((2 * x) + stepX, (2 * y) + stepY)};
+            // The average of four bytes, rounded to the nearest whole number.
+            // The member pointer picks one channel, so one lambda serves all four.
+            const auto average = [&block](std::uint8_t Rgba::* channel) {
+                int sum = 2; // half of 4, so the division below rounds
+                for (const Rgba& p : block) {
+                    sum += p.*channel;
+                }
+                return static_cast<std::uint8_t>(sum / 4);
+            };
+            half.set(
+                x, y,
+                Rgba{average(&Rgba::r), average(&Rgba::g), average(&Rgba::b), average(&Rgba::a)});
+        }
+    }
+    return half;
+}
+
+std::vector<ImageRgba> mipChain(const ImageRgba& image, int levels) {
+    std::vector<ImageRgba> chain{image};
+    for (int i = 1; i < levels; ++i) {
+        chain.push_back(halfSize(chain.back()));
+    }
+    return chain;
 }
 
 void fillRect(ImageRgba& image, PixelVec topLeft, PixelVec size, Rgba color) {

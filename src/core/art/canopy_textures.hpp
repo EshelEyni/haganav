@@ -27,6 +27,18 @@ inline constexpr int kCanopyAtlasHeight = kCanopyCellSize * kCanopyPictures;
 // bleeding into the next when the GPU blends nearby pixels.
 inline constexpr float kCanopyFill = 0.9F;
 
+// How many sizes of the atlas the GPU gets (see mipChain() in image.hpp):
+// 128, 64 and 32 pixels per picture. A far-away canopy is drawn from the
+// smallest one, never from a smaller copy.
+//
+// Why stop there? At 32 pixels, the see-through margin is still more than
+// one pixel wide. The GPU blends each pixel it reads with its neighbors, so
+// at a picture's edge it mixes two clear pixels: nothing from the next
+// picture leaks in. At 16 pixels the margin is under one pixel, and at 4 a
+// whole picture is one pixel. Then a tree would get a purple rim from the
+// bougainvillea next to it in the atlas (#77).
+inline constexpr int kCanopyMipLevels = 3;
+
 // One picture in the atlas, as texture coordinates from 0 to 1. `min` is
 // its top-left (north-west) corner, and `max` its bottom-right corner.
 struct UvRect {

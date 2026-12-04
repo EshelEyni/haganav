@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <set>
+#include <vector>
 
 using namespace haganav::core;
 
@@ -235,4 +236,48 @@ TEST_CASE("speckle only mixes the base with its colors, and repeats with its see
     Mulberry32 rngB{9U};
     speckle(second, rngB, 200, colors, 1.0F, 2.0F);
     CHECK(std::ranges::equal(first.pixels(), second.pixels()));
+}
+
+TEST_CASE("halfSize averages each 2 x 2 block, alpha too, and rounds") {
+    ImageRgba image(4, 2, Rgba{0, 0, 0, 0});
+    // The left block: two white pixels and two clear black ones.
+    image.set(0, 0, kWhite);
+    image.set(1, 1, kWhite);
+    // The right block: one pixel of 3, the rest 0. 3 / 4 rounds to 1.
+    image.set(3, 0, Rgba{3, 3, 3, 3});
+    const ImageRgba half = halfSize(image);
+    REQUIRE(half.width() == 2);
+    REQUIRE(half.height() == 1);
+    CHECK(half.at(0, 0) == Rgba{128, 128, 128, 128}); // (255 + 255 + 2) / 4
+    CHECK(half.at(1, 0) == Rgba{1, 1, 1, 1});
+}
+
+TEST_CASE("halfSize keeps a side of 1 pixel and drops an odd last row") {
+    ImageRgba line(4, 1, kBlack);
+    line.set(0, 0, kWhite);
+    const ImageRgba half = halfSize(line);
+    CHECK(half.width() == 2);
+    CHECK(half.height() == 1);
+    CHECK(half.at(0, 0).r == 128); // white and black, each read twice
+    const ImageRgba odd = halfSize(ImageRgba(3, 5, kWhite));
+    CHECK(odd.width() == 1);
+    CHECK(odd.height() == 2);
+    CHECK(halfSize(ImageRgba(1, 1, kWhite)).at(0, 0) == kWhite);
+}
+
+TEST_CASE("mipChain starts with the image and halves it at each level") {
+    ImageRgba image(8, 4, kBlack);
+    image.set(5, 2, kWhite);
+    const std::vector<ImageRgba> chain = mipChain(image, 3);
+    REQUIRE(chain.size() == 3);
+    CHECK(std::ranges::equal(chain[0].pixels(), image.pixels()));
+    CHECK(chain[1].width() == 4);
+    CHECK(chain[1].height() == 2);
+    CHECK(chain[2].width() == 2);
+    CHECK(chain[2].height() == 1);
+    // The white pixel stays in its own corner of each smaller copy.
+    CHECK(chain[1].at(2, 1).r > 0);
+    CHECK(chain[2].at(0, 0).r == 0);
+    CHECK(chain[2].at(1, 0).r > 0);
+    CHECK(mipChain(image, 0).size() == 1); // always at least the image itself
 }

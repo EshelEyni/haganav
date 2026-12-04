@@ -12,6 +12,7 @@
 
 #include <raylib.h>
 
+#include <cstddef>
 #include <functional>
 #include <map>
 #include <optional>
@@ -30,6 +31,12 @@ public:
     // camera is far away, so the texture does not shimmer. The texture
     // repeats past its edges and is filtered smoothly.
     explicit GpuTexture(const core::ImageRgba& image);
+    // Uploads ready-made mipmaps: `levels` is an image and its smaller copies,
+    // biggest first (core::mipChain). The GPU uses these sizes and no smaller
+    // ones. The texture stops at its edges instead of repeating, and is
+    // filtered smoothly. The canopy atlas uses this, so its pictures never
+    // bleed into each other (see core::kCanopyMipLevels).
+    explicit GpuTexture(std::span<const core::ImageRgba> levels);
     ~GpuTexture() = default;
 
     GpuTexture(const GpuTexture&) = delete;
@@ -52,7 +59,11 @@ public:
     // Uploads `data`, to draw with `texture` times the vertex colors. A null
     // texture draws the vertex colors alone. Check valid() afterwards: it is
     // false for an empty mesh, or when raylib cannot get the memory.
-    GpuModel(const core::MeshData& data, const GpuTexture* texture);
+    // `shader`, if set and valid, draws the model instead of raylib's default
+    // shader. Like the texture, the model only borrows it: it must outlive
+    // the model.
+    GpuModel(const core::MeshData& data, const GpuTexture* texture,
+             const UniqueShader* shader = nullptr);
     ~GpuModel();
 
     GpuModel(const GpuModel&) = delete;
@@ -104,10 +115,11 @@ private:
     const GpuTexture* textureFor(core::Material material);
     // Uploads one mesh, with its material's texture, to the end of `models`.
     void addModel(std::vector<GpuModel>& models, const core::MaterialMesh& part);
-    // Uploads one mesh, drawn with `texture` (null: none), to the end of `models`.
+    // Uploads one mesh, drawn with `texture` (null: none) and `shader` (null:
+    // raylib's default), to the end of `models`.
     static void addModel(std::vector<GpuModel>& models, const core::MeshData& mesh,
-                         const GpuTexture* texture);
-    // Uploads the plants' meshes and textures.
+                         const GpuTexture* texture, const UniqueShader* shader = nullptr);
+    // Uploads the plants' meshes, textures and canopy shader.
     void addPlants(std::span<const core::Plant> plants);
     // Uploads the garden walls' and street lamps' meshes.
     void addWallsAndLamps(std::span<const core::GardenWall> walls,
@@ -121,6 +133,10 @@ private:
         std::vector<GpuModel> canopies;
         std::vector<GpuModel> shadows;
     };
+    // Uploads plant tiles `tileSize` meters wide to the end of `tiles`, with
+    // or without trunks. Returns how many triangles they hold.
+    std::size_t addPlantTiles(std::vector<PlantTileModels>& tiles,
+                              std::span<const core::Plant> plants, float tileSize, bool withTrunks);
     // The models of one wall and lamp tile (see core::WallLampTile).
     struct WallLampTileModels {
         core::GroundBox bounds;
@@ -133,10 +149,16 @@ private:
     std::map<core::SurfaceTexture, GpuTexture> textures_;
     std::optional<GpuTexture> canopyTexture_;       // the canopy atlas
     std::optional<GpuTexture> canopyShadowTexture_; // its white silhouette, for the mask
+    // Drops the see-through canopy pixels, so canopies can write depth.
+    // Declared before the models that borrow it, like the textures.
+    std::optional<UniqueShader> canopyShader_;
     std::vector<GpuModel> flatModels_;   // ground, land use, sidewalks, curbs, roads, paint
     std::vector<GpuModel> solidModels_;  // buildings
     std::vector<GpuModel> shadowModels_; // shadow shapes, drawn only into the mask
+    // The plant tiles near the ground, with everything. Then the far ones for
+    // a high camera: bigger, with no trunks (see core::kFarPlantTileSize).
     std::vector<PlantTileModels> plantTiles_;
+    std::vector<PlantTileModels> farPlantTiles_;
     // The rooftop props of one tile (see core::RoofPropTile): one model.
     struct RoofPropTileModel {
         core::GroundBox bounds;
