@@ -107,6 +107,22 @@ MeshData buildShadowMesh(std::span<const MapBuilding> buildings) {
     return mesh;
 }
 
+MeshData shadowOfMesh(const MeshData& mesh) {
+    // A render-space point back on the ground plane (render z is minus
+    // north), then moved along the sun's direction by its height.
+    const auto press = [](Vec3 p) { return shadowPoint({p.x, -p.z}, p.y); };
+    std::vector<GroundTriangle> triangles;
+    for (std::size_t i = 0; i + 2 < mesh.positions.size(); i += 3) {
+        addCounterClockwise(triangles, press(mesh.positions[i]), press(mesh.positions[i + 1]),
+                            press(mesh.positions[i + 2]));
+    }
+    MeshData shadow;
+    for (const GroundTriangle& t : triangles) {
+        shadow.addGroundTriangle(t.a, t.b, t.c, 0.0F, kShadowCoverage);
+    }
+    return shadow;
+}
+
 float sunShade(Vec2 facing) {
     // Shadows fall away from the sun, so the sun lies the other way.
     constexpr Vec2 kTowardSun{-kShadowPerMeter.x, -kShadowPerMeter.y};

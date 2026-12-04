@@ -94,13 +94,14 @@ World::World() : buildings_(makeTestScene()) {
     addPlayer(kTestPlayerStart);
 }
 
-World::World(const CityMap& map) : areaMin_(map.city.boundsMin), areaMax_(map.city.boundsMax) {
+World::World(const CityMap& map, const CityProps& props)
+    : areaMin_(map.city.boundsMin), areaMax_(map.city.boundsMax) {
     // The camera distance is not set here, so it keeps its default from
     // world.hpp. The city opens at the same close, straight-down view as play.
 
-    // Buildings and the city edge become solid. Nothing moves yet, so the
-    // static shapes go in first, as PhysicsWorld::addStaticBody() asks.
-    solids_ = makeCollisionMap(map);
+    // Buildings, solid props and the city edge become solid. Nothing moves
+    // yet, so the static shapes go in first, as addStaticBody() asks.
+    solids_ = makeCollisionMap(map, props);
     colliders_ = addCityColliders(physics_, *solids_);
 
     // The player starts on the sidewalk closest to the city center (the map
@@ -118,6 +119,8 @@ void World::placePlayer(Vec2 at) {
     physics_.teleport(player_, at);
     playerPosition_ = physics_.position(player_);
     previousPlayerPosition_ = playerPosition_;
+    playerWalk_ = WalkState{}; // standing still: the neutral pose
+    previousPlayerWalk_ = playerWalk_;
     if (!freeCamera_) {
         cameraFocus_ = clampToBox(playerPosition_, areaMin_, areaMax_);
         previousCameraFocus_ = cameraFocus_;
@@ -145,6 +148,7 @@ void World::update(const InputState& input) {
     previousCratePosition_ = cratePosition().value_or(Vec2{});
     previousPlayerPosition_ = playerPosition_;
     previousPlayerFacing_ = playerFacing_;
+    previousPlayerWalk_ = playerWalk_;
 
     if (input.toggleFreeCamera) {
         freeCamera_ = !freeCamera_;
@@ -164,6 +168,11 @@ void World::update(const InputState& input) {
 
     physics_.step(kStep);
     playerPosition_ = physics_.position(player_);
+    // The walk cycle moves by how far the body really went. Against a wall
+    // the body stays put, so the legs stop too.
+    const Vec2 moved{playerPosition_.x - previousPlayerPosition_.x,
+                     playerPosition_.y - previousPlayerPosition_.y};
+    playerWalk_ = advanceWalk(playerWalk_, std::hypot(moved.x, moved.y), kStep);
 
     if (freeCamera_) {
         // clampMove() keeps a diagonal pan as fast as a straight one.
@@ -237,6 +246,11 @@ std::vector<std::string> World::checkInvariants() const {
     if (!insideArea(playerPosition_)) {
         broken.emplace_back("player is outside the area or not finite");
     }
+    // NaN fails both compares, so a NaN phase is not "in range" either.
+    const bool phaseInRange = playerWalk_.phase >= 0.0F && playerWalk_.phase < 1.0F;
+    if (!phaseInRange || !std::isfinite(playerWalk_.stride)) {
+        broken.emplace_back("player walk cycle is out of range or not finite");
+    }
     if (physics_.shapesOn(player_) != 1) {
         broken.emplace_back("player body is missing from the physics world");
     }
@@ -247,12 +261,8 @@ std::vector<std::string> World::checkInvariants() const {
     }
     // The speed comes from the distance moved in the last step, not from the
     // body's velocity. Box2D pushes a body out of a wall by moving it, and
-    // that push does not always stay in the velocity. The "not <=" form
-    // also reports a NaN speed.
-    const float speed = std::hypot(playerPosition_.x - previousPlayerPosition_.x,
-                                   playerPosition_.y - previousPlayerPosition_.y) /
-                        kStep;
-    if (!(speed <= kRunSpeed + kPlayerSpeedTolerance)) {
+    // that push does not always stay in the velocity.
+    if (fasterThanRun(previousPlayerPosition_, playerPosition_)) {
         broken.emplace_back("player moves faster than a run");
     }
     if (const std::optional<Vec2> crate = cratePosition()) {
@@ -271,11 +281,13 @@ std::vector<std::string> World::checkInvariants() const {
         broken.emplace_back("physics body count does not match the scene");
     }
     // The test scene has one shape per body. In the city, ask Box2D itself
-    // how many shapes the static body holds: one per footprint triangle,
-    // plus the edge boxes. That also catches a shape Box2D did not make.
+    // how many shapes the static body holds: one per polygon triangle, one
+    // per circle, plus the edge boxes. That also catches a shape Box2D did
+    // not make.
     const int shapes = solids_ ? physics_.shapesOn(colliders_.body) : physics_.shapeCount();
     const int expectedShapes =
-        solids_ ? colliders_.triangleShapes + kCityEdgeBoxes : expectedBodies;
+        solids_ ? colliders_.triangleShapes + colliders_.circleShapes + kCityEdgeBoxes
+                : expectedBodies;
     if (shapes != expectedShapes) {
         broken.emplace_back("physics shape count does not match the scene");
     }

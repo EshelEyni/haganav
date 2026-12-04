@@ -126,6 +126,18 @@ bool PhysicsWorld::addBoxShape(b2BodyId body, Vec2 center, Vec2 halfSize) {
     return true;
 }
 
+bool PhysicsWorld::addCircleShape(b2BodyId body, Vec2 center, float radius) {
+    // "not above 0" also catches NaN, because every compare with NaN is false.
+    if (!owns(body) || !(radius > 0.0F)) {
+        return false;
+    }
+    const b2Circle circle{toB2(center), radius};
+    const b2ShapeDef shapeDef = staticShapeDef();
+    b2CreateCircleShape(body, &shapeDef, &circle);
+    ++shapeCount_;
+    return true;
+}
+
 b2BodyId PhysicsWorld::addDynamicCircle(Vec2 center, float radius, float density) {
     b2BodyDef bodyDef = b2DefaultBodyDef();
     bodyDef.type = b2_dynamicBody;

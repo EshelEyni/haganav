@@ -56,6 +56,11 @@ public:
     // Returns false if `body` is not in this world.
     bool addBoxShape(b2BodyId body, Vec2 center, Vec2 halfSize);
 
+    // Adds a circle with its center at `center` (relative to the body) to
+    // `body`, such as a tree trunk. Returns false, and adds nothing, if
+    // `body` is not in this world or the radius is not above 0.
+    bool addCircleShape(b2BodyId body, Vec2 center, float radius);
+
     // Adds a round body that moves, such as the player. It does not bounce
     // and has no friction, so it slides along walls. It never spins: a
     // person who brushes a wall should not start to rotate. density is in

@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <optional>
 #include <span>
 #include <utility>
@@ -29,10 +30,6 @@ namespace {
 // Every surface texture is painted from this seed, so the city looks the
 // same on every run.
 constexpr std::uint32_t kTextureSeed = 1;
-// The plants grow from this seed, so they stand in the same spots every run.
-constexpr std::uint32_t kPlantSeed = 1;
-// The garden walls get their colors and heights from this seed.
-constexpr std::uint32_t kWallSeed = 1;
 
 void drawModels(const std::vector<GpuModel>& models) {
     for (const GpuModel& model : models) {
@@ -165,7 +162,7 @@ void GpuModel::draw() const {
     DrawModel(model_, Vector3{0.0F, 0.0F, 0.0F}, 1.0F, WHITE);
 }
 
-CityRenderer::CityRenderer(const core::CityMap& map) {
+CityRenderer::CityRenderer(const core::CityMap& map, const core::CityProps& props) {
     // The flat layers, bottom to top.
     addModel(flatModels_, core::buildGroundMesh(map.city));
     for (const core::MaterialMesh& part : core::buildLandUseMeshes(map.landuse)) {
@@ -199,9 +196,8 @@ CityRenderer::CityRenderer(const core::CityMap& map) {
              static_cast<int>(roofPropTiles_.size()));
     // The shadow shapes only need coverage, so they have no texture.
     addModel(shadowModels_, {core::Material::Plain, core::buildShadowMesh(map.buildings)});
-    // Walls go first: plants keep out of them.
-    const std::vector<core::GardenWall> walls = addWallsAndLamps(map);
-    addPlants(map, walls);
+    addWallsAndLamps(props.walls, props.lamps);
+    addPlants(props.plants);
     // One draw call per model. Weak GPUs (such as Intel UHD 630) need this to stay small.
     // Plant tiles add up to 3 more each, roof prop tiles 1 more each, and
     // wall and lamp tiles up to 2 more each, but only for the few tiles in view.
@@ -216,10 +212,7 @@ CityRenderer::CityRenderer(const core::CityMap& map) {
                  uploaded(canopyShadowTexture_));
 }
 
-void CityRenderer::addPlants(const core::CityMap& map, std::span<const core::GardenWall> walls) {
-    const double start = GetTime();
-    const std::vector<core::Plant> plants = core::placePlants(map, kPlantSeed, walls);
-    const double placed = GetTime();
+void CityRenderer::addPlants(std::span<const core::Plant> plants) {
     const core::ImageRgba atlas = core::makeCanopyAtlas(kTextureSeed);
     canopyTexture_.emplace(atlas);
     canopyShadowTexture_.emplace(core::canopySilhouette(atlas));
@@ -238,18 +231,14 @@ void CityRenderer::addPlants(const core::CityMap& map, std::span<const core::Gar
         ++kinds.at(static_cast<std::size_t>(plant.kind));
     }
     TraceLog(LOG_INFO,
-             "PLANTS: %d (%d trees, %d palms, %d bushes, %d bougainvillea) placed in %.0f ms, "
+             "PLANTS: %d (%d trees, %d palms, %d bushes, %d bougainvillea), "
              "%d triangles in %d tiles",
              static_cast<int>(plants.size()), kinds[0], kinds[1], kinds[2], kinds[3],
-             (placed - start) * 1000.0, static_cast<int>(triangles),
-             static_cast<int>(plantTiles_.size()));
+             static_cast<int>(triangles), static_cast<int>(plantTiles_.size()));
 }
 
-std::vector<core::GardenWall> CityRenderer::addWallsAndLamps(const core::CityMap& map) {
-    const double start = GetTime();
-    std::vector<core::GardenWall> walls = core::placeGardenWalls(map, kWallSeed);
-    const std::vector<core::StreetLamp> lamps = core::placeStreetLamps(map);
-    const double placed = GetTime();
+void CityRenderer::addWallsAndLamps(std::span<const core::GardenWall> walls,
+                                    std::span<const core::StreetLamp> lamps) {
     std::size_t triangles = 0;
     for (const core::WallLampTile& tile : core::buildWallLampTiles(walls, lamps)) {
         WallLampTileModels& models = wallLampTiles_.emplace_back();
@@ -258,12 +247,9 @@ std::vector<core::GardenWall> CityRenderer::addWallsAndLamps(const core::CityMap
         addModel(models.shadows, tile.meshes.shadows, nullptr);
         triangles += tile.meshes.solids.triangleCount() + tile.meshes.shadows.triangleCount();
     }
-    TraceLog(LOG_INFO,
-             "WALLS AND LAMPS: %d wall runs, %d lamps placed in %.0f ms, %d triangles in %d tiles",
+    TraceLog(LOG_INFO, "WALLS AND LAMPS: %d wall runs, %d lamps, %d triangles in %d tiles",
              static_cast<int>(walls.size()), static_cast<int>(lamps.size()),
-             (placed - start) * 1000.0, static_cast<int>(triangles),
-             static_cast<int>(wallLampTiles_.size()));
-    return walls;
+             static_cast<int>(triangles), static_cast<int>(wallLampTiles_.size()));
 }
 
 const GpuTexture* CityRenderer::textureFor(core::Material material) {
@@ -295,7 +281,7 @@ void CityRenderer::addModel(std::vector<GpuModel>& models, const core::MeshData&
     }
 }
 
-void CityRenderer::draw(const Camera3D& camera) {
+void CityRenderer::draw(const Camera3D& camera, const std::function<void()>& moreShadows) {
     // Roof props, plants, walls and lamps are drawn only for the tiles the
     // camera can see.
     const core::GroundBox view = groundInView(camera);
@@ -307,10 +293,11 @@ void CityRenderer::draw(const Camera3D& camera) {
         }
     };
 
-    // 1. Every building, plant, wall and lamp shadow goes into one mask, as
-    // plain coverage. A map with nothing that casts a shadow skips the mask.
-    const bool hasShadows =
-        !shadowModels_.empty() || !plantTiles_.empty() || !wallLampTiles_.empty();
+    // 1. Every building, plant, wall, lamp and player shadow goes into one
+    // mask, as plain coverage. With nothing that casts a shadow, skip the mask.
+    // A std::function converts to true when it holds something to call.
+    const bool hasShadows = !shadowModels_.empty() || !plantTiles_.empty() ||
+                            !wallLampTiles_.empty() || static_cast<bool>(moreShadows);
     if (hasShadows) {
         shadowMask_.render(camera, [&] {
             drawModels(shadowModels_);
@@ -318,6 +305,9 @@ void CityRenderer::draw(const Camera3D& camera) {
                            [](const PlantTileModels& tile) { drawModels(tile.shadows); });
             forTilesInView(wallLampTiles_,
                            [](const WallLampTileModels& tile) { drawModels(tile.shadows); });
+            if (moreShadows) {
+                moreShadows();
+            }
         });
     }
 

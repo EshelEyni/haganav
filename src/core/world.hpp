@@ -5,9 +5,11 @@
 #include "core/fixed_timestep.hpp"
 #include "core/input.hpp"
 #include "core/map/city_map.hpp"
+#include "core/map/city_props.hpp"
 #include "core/math.hpp"
 #include "core/physics_world.hpp"
 #include "core/player.hpp"
+#include "core/walk_cycle.hpp"
 
 #include <cstdint>
 #include <optional>
@@ -45,10 +47,6 @@ inline constexpr Vec2 kTestPlayerStart{0.0F, 0.0F};
 // means the player really got inside a solid.
 inline constexpr float kSolidOverlapTolerance = kRunSpeed * static_cast<float>(kSimStepSeconds);
 
-// How much faster than a run the player may move in one step before
-// checkInvariants() complains. It leaves room for rounding.
-inline constexpr float kPlayerSpeedTolerance = 0.1F; // meters per second
-
 // The whole game state. It runs in one of two modes:
 // - Test scene: some box buildings, walls, and one bouncing physics crate.
 // - City: a loaded city map. The player can walk the whole map.
@@ -58,8 +56,11 @@ public:
     // The test scene.
     World();
 
-    // A city. The world copies what it needs and keeps no reference to `map`.
-    explicit World(const CityMap& map);
+    // A city. `props` are the garden walls, plants and lamps placed on this
+    // map (placeCityProps). Their walls, trunks and poles become solid. Leave
+    // `props` out for a city of buildings only, as many tests do. The world
+    // copies what it needs and keeps no reference to `map` or `props`.
+    explicit World(const CityMap& map, const CityProps& props = {});
 
     // Advances the world by exactly one fixed simulation step:
     // the player's velocity comes from the input, then physics moves
@@ -105,6 +106,9 @@ public:
     [[nodiscard]] Vec2 previousPlayerPosition() const { return previousPlayerPosition_; }
     [[nodiscard]] float playerFacing() const { return playerFacing_; }
     [[nodiscard]] float previousPlayerFacing() const { return previousPlayerFacing_; }
+    // The player's walk cycle, now and one step ago (see walk_cycle.hpp).
+    [[nodiscard]] WalkState playerWalk() const { return playerWalk_; }
+    [[nodiscard]] WalkState previousPlayerWalk() const { return previousPlayerWalk_; }
 
     // Moves the player at once to `at`, standing still. The previous state
     // is set too, so the renderer does not glide from the old place. A
@@ -113,9 +117,9 @@ public:
     // placeStartPlayer() in spawn.hpp, which finds a free spot first.
     void placePlayer(Vec2 at);
 
-    // True if a circle touches a solid: a building or the city edge in a
-    // city, a box or the walls in the test scene. Just touching counts, and
-    // so does a center that is not finite (see CollisionMap::overlaps()).
+    // True if a circle touches a solid: a building, a garden wall, a trunk,
+    // a pole or the city edge in a city, a box or the walls in the test scene. Just touching
+    // counts, and so does a center that is not finite (see CollisionMap::overlaps()).
     [[nodiscard]] bool touchesSolid(Vec2 center, float radius) const;
 
     // The physics crate exists only in the test scene.
@@ -123,8 +127,8 @@ public:
     [[nodiscard]] Vec2 previousCratePosition() const { return previousCratePosition_; }
     [[nodiscard]] static constexpr Vec2 crateHalfSize() { return {1.0F, 1.0F}; }
 
-    // What is solid in the city: buildings and the city edge. Empty in the
-    // test scene, whose boxes live only in the physics world.
+    // What is solid in the city: buildings, walls, trunks, poles and the city
+    // edge. Empty in the test scene, whose boxes live only in the physics world.
     [[nodiscard]] const std::optional<CollisionMap>& solids() const { return solids_; }
     // The city's physics shapes. All zero in the test scene.
     [[nodiscard]] const CityColliders& colliders() const { return colliders_; }
@@ -148,6 +152,8 @@ private:
     Vec2 previousPlayerPosition_;
     float playerFacing_ = 0.0F; // east
     float previousPlayerFacing_ = 0.0F;
+    WalkState playerWalk_;
+    WalkState previousPlayerWalk_;
     bool freeCamera_ = false;
     std::optional<CollisionMap> solids_;
     CityColliders colliders_;

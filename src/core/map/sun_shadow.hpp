@@ -75,6 +75,14 @@ struct GroundTriangle {
 // kShadowCoverage.
 [[nodiscard]] MeshData buildShadowMesh(std::span<const MapBuilding> buildings);
 
+// The shadow of any mesh in render space, such as a person: each triangle
+// pressed flat onto the ground along the sun's direction. The shadow of a
+// solid is the ground its faces cover that way, so together these flat
+// triangles cover the whole shadow. They lie at height 0, all in
+// kShadowCoverage and counter-clockwise seen from above. Triangles that
+// press down to a line are left out: they cover nothing.
+[[nodiscard]] MeshData shadowOfMesh(const MeshData& mesh);
+
 // A wall or roof face turned fully away from the sun is this much darker.
 inline constexpr float kMaxSunDarkening = 0.28F;
 

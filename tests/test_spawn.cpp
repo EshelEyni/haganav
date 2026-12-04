@@ -1,5 +1,6 @@
 #include "core/collision_map.hpp"
 #include "core/map/city_map.hpp"
+#include "core/map/city_props.hpp"
 #include "core/map/prop_geometry.hpp"
 #include "core/map/street_details.hpp"
 #include "core/player.hpp"
@@ -8,10 +9,12 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <limits>
 #include <optional>
+#include <utility>
 
 using namespace haganav::core;
 
@@ -116,6 +119,27 @@ TEST_CASE("a building on the closest sidewalk spot moves the spawn to the next f
     CHECK_FALSE(onAsphalt(map, *spot));
     CHECK_FALSE(solids.overlaps(*spot, kSpawnClearance));
     CHECK_FALSE((spot->x == doctest::Approx(0.0F) && spot->y == doctest::Approx(-7.775F)));
+}
+
+TEST_CASE("walls, trunks and poles count as solid for the spawn") {
+    const CityMap map = sampleMap();
+    SUBCASE("a lamp pole on the closest sidewalk spot moves the spawn") {
+        CityProps props;
+        props.lamps.push_back(StreetLamp{{0.0F, -7.775F}, {0.0F, 1.0F}});
+        const CollisionMap solids = makeCollisionMap(map, props);
+        const std::optional<Vec2> spot = findSpawnPoint(map, solids, {0.0F, 0.0F});
+        REQUIRE(spot);
+        CHECK_FALSE(solids.overlaps(*spot, kSpawnClearance));
+        CHECK_FALSE((spot->x == doctest::Approx(0.0F) && spot->y == doctest::Approx(-7.775F)));
+    }
+    SUBCASE("with the map's own props, the world starts the player clear of all of them") {
+        const CityProps props = placeCityProps(map);
+        const World world(map, props);
+        REQUIRE(world.solids().has_value());
+        CHECK_FALSE(world.solids()->overlaps(world.playerPosition(), kSpawnClearance));
+        CHECK(onSidewalk(map, world.playerPosition()));
+        CHECK(world.checkInvariants().empty());
+    }
 }
 
 TEST_CASE("no sidewalk within the search radius gives no spawn point") {

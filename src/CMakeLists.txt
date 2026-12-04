@@ -2,6 +2,7 @@
 add_library(haganav_core STATIC
     core/art/canopy_textures.cpp
     core/art/image.cpp
+    core/art/person_mesh.cpp
     core/art/surface_textures.cpp
     core/camera_rig.cpp
     core/collision_map.cpp
@@ -15,6 +16,7 @@ add_library(haganav_core STATIC
     core/map/building_shape.cpp
     core/map/city_mesh.cpp
     core/map/city_map.cpp
+    core/map/city_props.cpp
     core/map/plants.cpp
     core/map/prop_geometry.cpp
     core/map/rooftop_props.cpp
@@ -28,8 +30,10 @@ add_library(haganav_core STATIC
     core/options.cpp
     core/physics_world.cpp
     core/player.cpp
+    core/player_figure.cpp
     core/spawn.cpp
     core/text/bidi.cpp
+    core/walk_cycle.cpp
     core/world.cpp
 )
 target_include_directories(haganav_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

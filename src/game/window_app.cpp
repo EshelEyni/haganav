@@ -4,7 +4,9 @@
 #include "core/fixed_timestep.hpp"
 #include "core/frame_stats.hpp"
 #include "core/input.hpp"
+#include "core/map/city_mesh.hpp"
 #include "core/player.hpp"
+#include "core/player_figure.hpp"
 #include "game/asset_finder.hpp"
 #include "game/city_renderer.hpp"
 #include "game/grade_pass.hpp"
@@ -15,6 +17,7 @@
 #include <rlgl.h>
 
 #include <array>
+#include <cstddef>
 #include <format>
 #include <iostream>
 #include <memory>
@@ -32,8 +35,6 @@ constexpr Color kGround{205, 192, 164, 255};
 constexpr Color kWall{120, 104, 86, 255};
 constexpr Color kCrate{232, 120, 52, 255};
 constexpr Color kOutline{40, 36, 44, 255};
-constexpr Color kPlayerBody{38, 34, 40, 255}; // the placeholder player: a dark cylinder
-constexpr Color kPlayerRim{226, 214, 186, 255};
 constexpr Color kHudText{240, 232, 214, 255};
 constexpr std::array<Color, 4> kBuildingPalette{{
     {94, 140, 136, 255},  // weathered teal
@@ -116,18 +117,20 @@ void waitForGpu() {
                                                                    &MemFree);
 }
 
-// A stand-in for the player until the real figure is drawn: a dark
-// cylinder as wide as the physics circle and about as tall as a person.
-// It shows where the body is. It has no face, so it does not show facing.
-// Call it inside BeginMode3D().
-void drawPlayer(const core::World& world, float alpha) {
-    constexpr float kHeight = 1.7F; // meters
-    constexpr int kSlices = 16;
-    const core::Vec2 at = core::lerp(world.previousPlayerPosition(), world.playerPosition(), alpha);
-    const Vector3 base = toRaylib(core::groundToRender(at, 0.0F));
-    DrawCylinder(base, core::kPlayerRadius, core::kPlayerRadius, kHeight, kSlices, kPlayerBody);
-    // A light rim, so the dark top stands out on dark asphalt.
-    DrawCylinderWires(base, core::kPlayerRadius, core::kPlayerRadius, kHeight, kSlices, kPlayerRim);
+// Draws a small mesh that changes every frame, such as the posed player.
+// It goes through raylib's batch of shapes, so it needs no GPU buffer of its
+// own. Call it inside BeginMode3D(), or in a shadow mask pass.
+void drawTriangles(const core::MeshData& mesh) {
+    // Make room in the batch first, so the triangles are not split.
+    rlCheckRenderBatchLimit(static_cast<int>(mesh.positions.size()));
+    rlBegin(RL_TRIANGLES);
+    for (std::size_t i = 0; i < mesh.positions.size(); ++i) {
+        const core::Rgba color = mesh.colors[i];
+        rlColor4ub(color.r, color.g, color.b, color.a);
+        const core::Vec3 p = mesh.positions[i];
+        rlVertex3f(p.x, p.y, p.z);
+    }
+    rlEnd();
 }
 
 void drawWorld(const core::World& world, float alpha) {
@@ -169,7 +172,8 @@ void drawWorld(const core::World& world, float alpha) {
 
 } // namespace
 
-int runWindowed(core::World& world, const core::CityMap* map, const ScreenshotSettings& shot) {
+int runWindowed(core::World& world, const core::CityMap* map, const core::CityProps& props,
+                const ScreenshotSettings& shot) {
     int framesDrawn = 0;
     const bool screenshotMode = !shot.path.empty();
     const bool benchMode = screenshotMode && shot.benchFrames > 0;
@@ -190,7 +194,7 @@ int runWindowed(core::World& world, const core::CityMap* map, const ScreenshotSe
     std::optional<StreetNameLayer> streetNames;
     std::optional<Hud> cityHud; // the street plate and the minimap
     if (map != nullptr) {
-        city.emplace(*map);
+        city.emplace(*map, props);
         if (const auto fontPath = findAsset("fonts/DejaVuSans.ttf")) {
             constexpr int kFontAtlasSize = 32; // pixels; drawn smaller, so it stays sharp
             font.emplace(*fontPath, kFontAtlasSize);
@@ -257,17 +261,21 @@ int runWindowed(core::World& world, const core::CityMap* map, const ScreenshotSe
         camera.fovy = core::kCameraFovyDegrees;
         camera.projection = CAMERA_PERSPECTIVE;
 
+        const core::PlayerFigure figure = core::buildPlayerFigure(world, alpha);
+
         BeginDrawing();
         ClearBackground(kSky);
         if (city) {
-            city->draw(camera); // runs its own 3D passes, with the sun shadows
+            // The city runs its own 3D passes. The player's shadow joins its
+            // shadow mask, and the player stands in the sun after it.
+            city->draw(camera, [&figure] { drawTriangles(figure.shadow); });
             BeginMode3D(camera);
-            drawPlayer(world, alpha);
+            drawTriangles(figure.body);
             EndMode3D();
         } else {
             BeginMode3D(camera);
             drawWorld(world, alpha);
-            drawPlayer(world, alpha);
+            drawTriangles(figure.body); // the test scene has no shadows yet
             EndMode3D();
         }
         // Grade the world image. Everything drawn after this stays crisp.
