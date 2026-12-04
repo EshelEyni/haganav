@@ -41,7 +41,8 @@ Run the game without a window and check that the simulation stays healthy.
    build\debug\haganav.exe --map data\rosh-haayin.json --look-at -156.8,134.7 --screenshot debug.png
    python tools/compare_shots.py release.png debug.png
    ```
-   - `compare_shots.py` skips the top-right block with the FPS and tick text. That text changes on every run.
+   - `compare_shots.py` skips the live HUD text (the tick count and the FPS counter). That text changes on every run.
+     The tool finds it by its exact color, wherever it is on the screen. It reports those pixels as `live_text`.
    - Everywhere else, no pixel may differ by more than 8 levels in any color channel.
    - It prints one `COMPARE_RESULT` JSON line. Report `differing` (the count of differing pixels) and `max_diff`.
      Exit code 0 means no pixel differs by more than the tolerance. Exit code 1 means some do: open a bug with the `COMPARE_RESULT` line and both commands.
