@@ -30,6 +30,11 @@ bool isDirectionMark(char32_t c) {
     return c == kLeftToRightMark || c == kRightToLeftMark;
 }
 
+// Characters that can sit inside a number: 1.5, 1,500, 12:30, 1/2, 1-3.
+bool isNumberSeparator(char32_t c) {
+    return c == U'.' || c == U',' || c == U':' || c == U'/' || c == U'+' || c == U'-';
+}
+
 Direction directionOf(char32_t c) {
     if (isRtlLetter(c) || c == kRightToLeftMark) {
         return Direction::Rtl;
@@ -224,7 +229,18 @@ std::u32string toVisualOrder(std::u32string_view logical) {
     std::vector<Direction> dirs(n);
     std::ranges::transform(logical, dirs.begin(), directionOf);
 
-    // Step 1: a number after a Latin letter belongs to the Latin text, as in
+    // Step 1: one separator between two digits is part of the number, as in
+    // 1.5, 1,500 or 12:30. Without this, the dot would be a neutral. Inside
+    // Hebrew it would turn RTL and cut the number in two, so "1.5" would
+    // draw as "5.1". Two separators in a row ("1..5") do not join.
+    for (std::size_t k = 1; k + 1 < n; ++k) {
+        if (dirs[k - 1] == Direction::Number && dirs[k + 1] == Direction::Number &&
+            isNumberSeparator(logical[k])) {
+            dirs[k] = Direction::Number;
+        }
+    }
+
+    // Step 2: a number after a Latin letter belongs to the Latin text, as in
     // "Route 66". The start of the line counts as a letter of the paragraph
     // direction.
     Direction lastLetter = paragraph;
@@ -236,12 +252,12 @@ std::u32string toVisualOrder(std::u32string_view logical) {
         }
     }
 
-    // Step 2: a run of neutral characters takes the direction of the
+    // Step 3: a run of neutral characters takes the direction of the
     // characters on both sides, if they agree. Otherwise it takes the
     // paragraph direction. Past either end of the line, the paragraph
     // direction counts as the neighbor. So in "Main St." the final dot sits
     // between a Latin letter and the end of an LTR line: it stays LTR.
-    // A number not taken by Latin text in step 1 counts as RTL here, as in
+    // A number not taken by Latin text in step 2 counts as RTL here, as in
     // the Unicode rules.
     const auto asNeighbor = [](Direction d) { return d == Direction::Number ? Direction::Rtl : d; };
     std::size_t i = 0;
@@ -262,7 +278,7 @@ std::u32string toVisualOrder(std::u32string_view logical) {
         i = end;
     }
 
-    // Step 3: give every character a level. Mirror brackets on odd (RTL)
+    // Step 4: give every character a level. Mirror brackets on odd (RTL)
     // levels: "(" in Hebrew text must be drawn as ")" once reversed. Drop
     // the direction marks: their work is done, and they have no glyph.
     std::u32string visual;
@@ -278,7 +294,7 @@ std::u32string toVisualOrder(std::u32string_view logical) {
         levels.push_back(level);
     }
 
-    // Step 4: reverse from the highest level down to level 1. Reversing the
+    // Step 5: reverse from the highest level down to level 1. Reversing the
     // level-2 islands first means the level-1 pass flips them back, so they
     // end up in their own left-to-right order.
     reverseRuns(visual, levels, 2);

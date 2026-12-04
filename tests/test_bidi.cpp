@@ -50,6 +50,28 @@ TEST_CASE("numbers inside Hebrew keep their own order") {
     CHECK(toVisualOrder(std::u32string_view(U"א 1948 ב")) == U"ב 1948 א");
 }
 
+TEST_CASE("one separator between two digits keeps the number whole") {
+    // Before this rule, the dot turned RTL and cut "1.5" into "5.1".
+    CHECK(toVisualOrder(std::u32string_view(U"א 1.5")) == U"1.5 א");
+    CHECK(toVisualOrder(std::u32string_view(U"אב 1-3")) == U"1-3 בא");
+    CHECK(toVisualOrder(std::u32string_view(U"שעה 12:30")) == U"12:30 העש");
+    CHECK(toVisualOrder(std::u32string_view(U"א 1/2 ב")) == U"ב 1/2 א");
+    CHECK(toVisualOrder(std::u32string_view(U"אב 1,500")) == U"1,500 בא");
+    CHECK(toVisualOrder(std::u32string_view(U"אב 1,500,000")) == U"1,500,000 בא");
+    // The same inside Hebrew in an LTR line, and in Latin text.
+    CHECK(toVisualOrder(std::u32string_view(U"Hi אב 1.5 גד")) == U"Hi דג 1.5 בא");
+    CHECK(toVisualOrder(std::u32string_view(U"Route 1.5")) == U"Route 1.5");
+}
+
+TEST_CASE("a separator that is not between two digits stays neutral") {
+    // The dash touches a Hebrew letter, so it follows the Hebrew text.
+    CHECK(toVisualOrder(std::u32string_view(U"אב-12")) == U"12-בא");
+    // Two separators in a row do not join, as in the Unicode rules.
+    CHECK(toVisualOrder(std::u32string_view(U"א 1..5")) == U"5..1 א");
+    // A dot at the end of a number is the end of the sentence.
+    CHECK(toVisualOrder(std::u32string_view(U"אב 12.")) == U".12 בא");
+}
+
 TEST_CASE("Latin words inside Hebrew keep their order, with the spaces between them") {
     CHECK(toVisualOrder(std::u32string_view(U"א New York ב")) == U"ב New York א");
 }
