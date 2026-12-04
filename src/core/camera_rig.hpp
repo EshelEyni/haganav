@@ -60,4 +60,21 @@ struct CameraPose {
 // the same whether you are close or far.
 [[nodiscard]] float applyZoom(float distance, float zoomInput);
 
+// How far the follow camera trails the player, in seconds. After this long
+// the camera has closed about 63% of the gap (1 - 1/e). A short lag hides
+// small jerks in the player's path, but the player never leaves the screen.
+inline constexpr float kCameraFollowLag = 0.15F;
+
+// When the focus is this close to its target, it jumps the rest of the way.
+// Without it, float rounding could leave the focus a hair short forever.
+inline constexpr float kCameraSnapDistance = 0.001F; // meters (1 mm)
+
+// Moves the camera focus toward `target` for `dt` seconds of game time.
+// Each call closes the fraction 1 - exp(-dt / kCameraFollowLag) of the gap,
+// so the camera moves fast when far behind and slows as it arrives
+// (exponential smoothing). The fraction is always below 1, so the focus
+// never overshoots. It uses only `dt`, never the clock, so the simulation
+// stays deterministic. A `dt` that is zero, negative, or NaN moves nothing.
+[[nodiscard]] Vec2 followFocus(Vec2 focus, Vec2 target, float dt);
+
 } // namespace haganav::core

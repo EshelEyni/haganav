@@ -50,4 +50,11 @@ inline constexpr float kPlayerDensity = 250.0F; // kg per square meter
 // The result is always between -pi and pi.
 [[nodiscard]] float turnToward(float facing, Vec2 direction, float dt);
 
+// Blends two facings: t = 0 gives `from`, t = 1 gives `to`. The renderer
+// uses it to draw the facing between two simulation steps. A plain lerp()
+// would go the long way round from just below pi to just above -pi, and
+// spin the player for one frame. This takes the short way round.
+// The result is always between -pi and pi.
+[[nodiscard]] float lerpFacing(float from, float to, float t);
+
 } // namespace haganav::core

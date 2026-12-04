@@ -10,9 +10,13 @@ namespace haganav::core {
 struct InputState {
     // The direction the player wants to go. Each axis is -1 to +1.
     // x points east and y points north, like every ground vector.
+    // In free camera it pans the camera instead.
     Vec2 move;
     bool run = false;  // true while the run key is held down
     float zoom = 0.0F; // wheel notches, positive zooms in
+    // True for one step when the debug view key (F3) is pressed. It switches
+    // between the follow camera and the free camera.
+    bool toggleFreeCamera = false;
 };
 
 // Caps the length of a move vector at 1.
