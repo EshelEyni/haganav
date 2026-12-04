@@ -15,6 +15,7 @@ add_library(haganav_core STATIC
     core/map/building_shape.cpp
     core/map/city_mesh.cpp
     core/map/city_map.cpp
+    core/map/city_props.cpp
     core/map/plants.cpp
     core/map/prop_geometry.cpp
     core/map/rooftop_props.cpp

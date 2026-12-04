@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <utility>
 
@@ -23,6 +24,21 @@ bool touchesPolygon(const SolidPolygon& solid, Vec2 center, float radius) {
         return false;
     }
     return insidePolygon(solid.ring, center) || distanceToRing(solid.ring, center) <= radius;
+}
+
+// True if two circles touch: their centers are no farther apart than their
+// two radii added up.
+bool touchesCircle(const SolidCircle& solid, Vec2 center, float radius) {
+    const float dx = center.x - solid.center.x;
+    const float dy = center.y - solid.center.y;
+    const float reach = solid.radius + radius;
+    // Compare squares, so there is no square root to take.
+    return (dx * dx) + (dy * dy) <= reach * reach;
+}
+
+// The bounding box of a circle.
+GrowingBox boxOf(const SolidCircle& circle) {
+    return GrowingBox{circle.center, circle.center}.grown(circle.radius);
 }
 
 } // namespace
@@ -52,6 +68,16 @@ void CollisionMap::addPolygon(std::span<const Vec2> ring) {
     polygons_.push_back(std::move(solid));
 }
 
+void CollisionMap::addCircle(Vec2 center, float radius) {
+    if (!isFinite(center) || !std::isfinite(radius) || !(radius > 0.0F)) {
+        return;
+    }
+    const SolidCircle solid{center, radius};
+    const std::size_t index = circles_.size();
+    grid_.forCells(boxOf(solid), [index](Cell& cell) { cell.circles.push_back(index); });
+    circles_.push_back(solid);
+}
+
 bool CollisionMap::overlaps(Vec2 center, float radius) const {
     if (!isFinite(center)) {
         return true;
@@ -70,9 +96,9 @@ bool CollisionMap::overlaps(Vec2 center, float radius) const {
         return true;
     }
 
-    // Check only the polygons listed in the cells the circle's box touches.
-    // A polygon can be listed in more than one of them, so the same polygon
-    // may be checked twice. That is fine for a yes-or-no answer.
+    // Check only the solids listed in the cells the circle's box touches.
+    // A solid can be listed in more than one of them, so the same solid may
+    // be checked twice. That is fine for a yes-or-no answer.
     const GrowingBox query = GrowingBox{center, center}.grown(radius);
     bool hit = false;
     grid_.forCells(query, [&](const Cell& cell) {
@@ -82,14 +108,31 @@ bool CollisionMap::overlaps(Vec2 center, float radius) const {
         hit = std::ranges::any_of(cell.polygons, [&](std::size_t i) {
             return touchesPolygon(polygons_[i], center, radius);
         });
+        hit = hit || std::ranges::any_of(cell.circles, [&](std::size_t i) {
+                  return touchesCircle(circles_[i], center, radius);
+              });
     });
     return hit;
 }
 
-CollisionMap makeCollisionMap(const CityMap& map) {
+CollisionMap makeCollisionMap(const CityMap& map, const CityProps& props) {
     CollisionMap solids(map.city.boundsMin, map.city.boundsMax);
     for (const MapBuilding& building : map.buildings) {
         solids.addPolygon(building.footprint);
+    }
+    for (const GardenWall& wall : props.walls) {
+        // A wall with no length has no box. The renderer skips it too.
+        if (std::hypot(wall.b.x - wall.a.x, wall.b.y - wall.a.y) > 0.0F) {
+            solids.addPolygon(wallOutline(wall));
+        }
+    }
+    for (const Plant& plant : props.plants) {
+        // A plant with no trunk gets radius 0, which addCircle() ignores.
+        // So bushes and bougainvillea stay walk-through.
+        solids.addCircle(plant.position, trunkWidth(plant.kind) / 2.0F);
+    }
+    for (const StreetLamp& lamp : props.lamps) {
+        solids.addCircle(lamp.foot, kLampPoleWidth / 2.0F);
     }
     return solids;
 }
@@ -108,6 +151,12 @@ CityColliders addCityColliders(PhysicsWorld& physics, const CollisionMap& solids
             } else {
                 ++result.skippedSlivers;
             }
+        }
+    }
+    for (const SolidCircle& circle : solids.circles()) {
+        // addCircle() already checked the radius, so this always succeeds.
+        if (physics.addCircleShape(result.body, circle.center, circle.radius)) {
+            ++result.circleShapes;
         }
     }
 

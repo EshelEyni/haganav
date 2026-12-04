@@ -3,7 +3,10 @@
 #include "core/art/surface_textures.hpp"
 #include "core/map/city_map.hpp"
 #include "core/map/city_mesh.hpp"
+#include "core/map/city_props.hpp"
 #include "core/map/garden_wall.hpp"
+#include "core/map/plants.hpp"
+#include "core/map/walls_and_lamps.hpp"
 #include "game/gpu_resources.hpp"
 #include "game/shadow_mask.hpp"
 
@@ -77,7 +80,10 @@ private:
 // (RAII). Copying is deleted, so the memory can never be freed twice.
 class CityRenderer {
 public:
-    explicit CityRenderer(const core::CityMap& map);
+    // `props` are the walls, plants and lamps placed on `map`
+    // (core::placeCityProps). The world gets the same props, so what the
+    // player bumps into is what the screen shows.
+    CityRenderer(const core::CityMap& map, const core::CityProps& props);
 
     CityRenderer(const CityRenderer&) = delete;
     CityRenderer& operator=(const CityRenderer&) = delete;
@@ -98,12 +104,11 @@ private:
     // Uploads one mesh, drawn with `texture` (null: none), to the end of `models`.
     static void addModel(std::vector<GpuModel>& models, const core::MeshData& mesh,
                          const GpuTexture* texture);
-    // Places the plants, out of the garden walls, and uploads their meshes
-    // and textures.
-    void addPlants(const core::CityMap& map, std::span<const core::GardenWall> walls);
-    // Places the garden walls and street lamps and uploads their meshes.
-    // Returns the walls, so the plants can keep out of them.
-    std::vector<core::GardenWall> addWallsAndLamps(const core::CityMap& map);
+    // Uploads the plants' meshes and textures.
+    void addPlants(std::span<const core::Plant> plants);
+    // Uploads the garden walls' and street lamps' meshes.
+    void addWallsAndLamps(std::span<const core::GardenWall> walls,
+                          std::span<const core::StreetLamp> lamps);
 
     // The models of one plant tile (see core::PlantTile). Each list holds one
     // model, or none when the tile has nothing of that sort.

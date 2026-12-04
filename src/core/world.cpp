@@ -65,13 +65,14 @@ World::World() : buildings_(makeTestScene()) {
     addPlayer(kTestPlayerStart);
 }
 
-World::World(const CityMap& map) : areaMin_(map.city.boundsMin), areaMax_(map.city.boundsMax) {
+World::World(const CityMap& map, const CityProps& props)
+    : areaMin_(map.city.boundsMin), areaMax_(map.city.boundsMax) {
     // The camera distance is not set here, so it keeps its default from
     // world.hpp. The city opens at the same close, straight-down view as play.
 
-    // Buildings and the city edge become solid. Nothing moves yet, so the
-    // static shapes go in first, as PhysicsWorld::addStaticBody() asks.
-    solids_ = makeCollisionMap(map);
+    // Buildings, solid props and the city edge become solid. Nothing moves
+    // yet, so the static shapes go in first, as addStaticBody() asks.
+    solids_ = makeCollisionMap(map, props);
     colliders_ = addCityColliders(physics_, *solids_);
 
     // For now the player starts at the city center (the map origin), or as
@@ -191,11 +192,13 @@ std::vector<std::string> World::checkInvariants() const {
         broken.emplace_back("physics body count does not match the scene");
     }
     // The test scene has one shape per body. In the city, ask Box2D itself
-    // how many shapes the static body holds: one per footprint triangle,
-    // plus the edge boxes. That also catches a shape Box2D did not make.
+    // how many shapes the static body holds: one per polygon triangle, one
+    // per circle, plus the edge boxes. That also catches a shape Box2D did
+    // not make.
     const int shapes = solids_ ? physics_.shapesOn(colliders_.body) : physics_.shapeCount();
     const int expectedShapes =
-        solids_ ? colliders_.triangleShapes + kCityEdgeBoxes : expectedBodies;
+        solids_ ? colliders_.triangleShapes + colliders_.circleShapes + kCityEdgeBoxes
+                : expectedBodies;
     if (shapes != expectedShapes) {
         broken.emplace_back("physics shape count does not match the scene");
     }

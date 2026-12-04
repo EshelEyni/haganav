@@ -745,11 +745,6 @@ void addBoxShadow(MeshData& mesh, const std::array<Vec2, 4>& outline, float heig
     }
 }
 
-std::array<Vec2, 4> wallOutline(const GardenWall& wall) {
-    const Vec2 d = wall.b - wall.a;
-    return rectangle(wall.a, d * (1.0F / length(d)), 0.0F, length(d), -kHalfWall, kHalfWall);
-}
-
 void addWall(WallLampMeshes& meshes, const GardenWall& wall) {
     if (!(length(wall.b - wall.a) > 0.0F)) {
         return;
@@ -830,6 +825,11 @@ GrowingBox reachOf(const StreetLamp& lamp) {
 }
 
 } // namespace
+
+std::array<Vec2, 4> wallOutline(const GardenWall& wall) {
+    const Vec2 d = wall.b - wall.a;
+    return rectangle(wall.a, d * (1.0F / length(d)), 0.0F, length(d), -kHalfWall, kHalfWall);
+}
 
 bool isHousePlot(const MapBuilding& building) {
     if (building.footprint.size() < 3) {

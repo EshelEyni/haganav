@@ -50,6 +50,18 @@ inline constexpr float kSidewalkGap = 0.6F;    // from a trunk to the nearest si
 inline constexpr float kRoadEdgeGap = 0.3F;    // from a canopy's edge to the road's edge
 inline constexpr float kStreetEdgeBand = 2.5F; // palms like spots this close to a sidewalk
 
+// How wide a trunk is drawn, in meters. The trunk is solid too: the player
+// bumps into a circle this wide (see collision_map.hpp).
+inline constexpr float kTreeTrunkWidth = 0.35F;
+inline constexpr float kPalmTrunkWidth = 0.4F;
+
+// Whether a plant has a trunk. Trees and palms do. Bushes and bougainvillea
+// do not, so the player can walk through them.
+[[nodiscard]] bool hasTrunk(PlantKind kind);
+
+// The width of a plant's trunk, in meters. 0 for a plant with no trunk.
+[[nodiscard]] float trunkWidth(PlantKind kind);
+
 // How far from a road's center line its road and sidewalk reach, in meters.
 // Plants keep their trunks out of this band. The sidewalk widths come from
 // streetStyle() (street_details.hpp), the same widths the renderer draws.

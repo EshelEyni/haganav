@@ -58,6 +58,12 @@ struct StreetLamp {
     Vec2 toRoad; // unit vector from the pole toward the road: the way the arm points
 };
 
+// The four corners of a wall's box on the ground: the wall's length by
+// kWallThickness, centered on its center line. The renderer draws this box,
+// and the collision map makes the same box solid. The wall must have some
+// length: a wall with a == b gives points that are not finite.
+[[nodiscard]] std::array<Vec2, 4> wallOutline(const GardenWall& wall);
+
 // Whether a building gets a walled garden: whether it is a house. Most of
 // Rosh HaAyin is tagged building=yes, so the tag says little. A low
 // building with a house-sized footprint counts as a house.
