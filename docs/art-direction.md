@@ -19,7 +19,7 @@ with a few strong colors that matter for play.
 
 1. **Daylight is the default.** Do not make the city dark to make it feel serious. Night can come later as a time of day.
 2. **Muted, not candy.** No bright greens, pure whites or saturated primaries in the world.
-   Bright color is reserved for things the player must spot: police lights, the player's car, the HUD.
+   Bright color is reserved for things the player must spot: police lights, the player (on foot or in their car), the HUD.
 3. **Grit everywhere.** No large flat fills. Every surface gets texture: speckle, stains, patches, cracks, grime.
 4. **Real places, own style.** Geometry comes from OpenStreetMap. Details come from how Israeli towns really look.
    Nothing comes from another game: no copied art, HUD, icons, fonts or layouts.
@@ -95,10 +95,29 @@ clothes `#7a3030` `#c8c4ba` `#3e5568` `#8a7440` `#4f5a3a` `#4a3e58` `#2a2a2e` `#
 Car details: headlights `#fff6c8`, tail lights `#d23030`, taxi roof sign `#ffd400`.
 Police cars: body `#f2f4f7` with a `#1f4fd1` stripe.
 
-Reserved accents: the player's car `#c8641c`, police light bar blue `#2c6cff` and red `#ff3b3b`.
+Reserved accents: the player `#c8641c` (the shirt on foot, and the player's car), police light bar blue `#2c6cff` and red `#ff3b3b`.
 
 The tables list the main colors. Texture generators may add a few nearby shades for variety.
 They must not add a new hue.
+
+## Player on foot
+
+The player is a simple person made in code from low-poly shapes. No sprite, art or pose comes from another game.
+
+- Parts: two legs with shoes, a body, two arms (short sleeves, bare forearms), a neck and a head with hair.
+- Size: 1.75 m tall and 0.6 m across the shoulders with the arms, the width of the physics circle.
+  The body is a little deeper than a real chest, so from above it shows as a ring of shirt around the head.
+- It is drawn **1.3 times larger** than life, so it reads at the default zoom (about 8 pixels across).
+  The physics circle keeps its real size.
+- Colors: shirt `#c8641c` (the player accent, the same as the minimap arrow), trousers `#3e5568`,
+  shoes `#2a2a2e`, skin `#a87e60`, hair `#3f3128`.
+  Side faces are up to 25% darker than faces that look straight up.
+- Walk: the legs swing opposite each other, and each arm swings opposite its own leg.
+  The cycle moves with the distance walked (one cycle of two steps per 2.0 m walking, 3.6 m running), so the feet do not slide.
+  Running swings the limbs 1.5 times as far. Standing still gives a neutral pose: straight legs, arms down.
+- The body dips a little at the widest step, so the lower foot always stands on the ground.
+- Its sun shadow goes into the one shadow mask, like every other shadow.
+  The player is drawn after the mask, so the shadow never falls on the player.
 
 ## Color grade
 

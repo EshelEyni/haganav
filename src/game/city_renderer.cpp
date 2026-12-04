@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <optional>
 #include <span>
 #include <utility>
@@ -295,7 +296,7 @@ void CityRenderer::addModel(std::vector<GpuModel>& models, const core::MeshData&
     }
 }
 
-void CityRenderer::draw(const Camera3D& camera) {
+void CityRenderer::draw(const Camera3D& camera, const std::function<void()>& moreShadows) {
     // Roof props, plants, walls and lamps are drawn only for the tiles the
     // camera can see.
     const core::GroundBox view = groundInView(camera);
@@ -307,10 +308,11 @@ void CityRenderer::draw(const Camera3D& camera) {
         }
     };
 
-    // 1. Every building, plant, wall and lamp shadow goes into one mask, as
-    // plain coverage. A map with nothing that casts a shadow skips the mask.
-    const bool hasShadows =
-        !shadowModels_.empty() || !plantTiles_.empty() || !wallLampTiles_.empty();
+    // 1. Every building, plant, wall, lamp and player shadow goes into one
+    // mask, as plain coverage. With nothing that casts a shadow, skip the mask.
+    // A std::function converts to true when it holds something to call.
+    const bool hasShadows = !shadowModels_.empty() || !plantTiles_.empty() ||
+                            !wallLampTiles_.empty() || static_cast<bool>(moreShadows);
     if (hasShadows) {
         shadowMask_.render(camera, [&] {
             drawModels(shadowModels_);
@@ -318,6 +320,9 @@ void CityRenderer::draw(const Camera3D& camera) {
                            [](const PlantTileModels& tile) { drawModels(tile.shadows); });
             forTilesInView(wallLampTiles_,
                            [](const WallLampTileModels& tile) { drawModels(tile.shadows); });
+            if (moreShadows) {
+                moreShadows();
+            }
         });
     }
 

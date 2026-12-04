@@ -94,6 +94,7 @@ void World::update(const InputState& input) {
     previousCratePosition_ = cratePosition().value_or(Vec2{});
     previousPlayerPosition_ = playerPosition_;
     previousPlayerFacing_ = playerFacing_;
+    previousPlayerWalk_ = playerWalk_;
 
     cameraDistance_ = applyZoom(cameraDistance_, input.zoom);
 
@@ -107,6 +108,11 @@ void World::update(const InputState& input) {
 
     physics_.step(kStep);
     playerPosition_ = physics_.position(player_);
+    // The walk cycle moves by how far the body really went. Against a wall
+    // the body stays put, so the legs stop too.
+    const Vec2 moved{playerPosition_.x - previousPlayerPosition_.x,
+                     playerPosition_.y - previousPlayerPosition_.y};
+    playerWalk_ = advanceWalk(playerWalk_, std::hypot(moved.x, moved.y), kStep);
 
     // Until the follow camera lands, the camera simply sits over the player.
     if (!cameraPinned_) {
@@ -171,6 +177,11 @@ std::vector<std::string> World::checkInvariants() const {
     }
     if (!insideArea(playerPosition_)) {
         broken.emplace_back("player is outside the area or not finite");
+    }
+    // NaN fails both compares, so a NaN phase is not "in range" either.
+    const bool phaseInRange = playerWalk_.phase >= 0.0F && playerWalk_.phase < 1.0F;
+    if (!phaseInRange || !std::isfinite(playerWalk_.stride)) {
+        broken.emplace_back("player walk cycle is out of range or not finite");
     }
     if (physics_.shapesOn(player_) != 1) {
         broken.emplace_back("player body is missing from the physics world");
