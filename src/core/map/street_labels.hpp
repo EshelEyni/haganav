@@ -32,6 +32,7 @@ constexpr float kStreetLabelMinRoadLength = 40.0F; // meters
 // Picks where to put Hebrew street names. Each named road piece is a
 // candidate at its middle. Long pieces come first, and a name is skipped
 // when the same name already has a label closer than `spacing` meters.
+// A name the label font cannot draw (see labelFontCanDraw) gets no label.
 // The result is sorted from the most important label (longest street piece)
 // to the least, so a renderer that runs out of room keeps the best ones.
 // The output is deterministic: same map in, same labels out.

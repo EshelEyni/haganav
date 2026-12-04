@@ -35,6 +35,7 @@ add_library(haganav_core STATIC
     core/player_figure.cpp
     core/spawn.cpp
     core/text/bidi.cpp
+    core/text/label_font.cpp
     core/walk_cycle.cpp
     core/world.cpp
 )
