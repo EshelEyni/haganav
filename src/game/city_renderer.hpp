@@ -9,6 +9,7 @@
 
 #include <raylib.h>
 
+#include <functional>
 #include <map>
 #include <optional>
 #include <span>
@@ -88,7 +89,9 @@ public:
     // Draws the city seen from `camera`, with the sun shadows on the ground.
     // Call it between BeginDrawing() and EndDrawing(), outside BeginMode3D:
     // it runs its own 3D passes, with the shadow mask between them.
-    void draw(const Camera3D& camera);
+    // `moreShadows`, if set, draws more shadow shapes into the same mask,
+    // such as the player's. So they never darken the ground twice either.
+    void draw(const Camera3D& camera, const std::function<void()>& moreShadows = {});
 
 private:
     // The texture for `material`, uploaded on first use. Null for Plain.

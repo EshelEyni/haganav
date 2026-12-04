@@ -80,6 +80,33 @@ TEST_CASE("the player cannot leave the test area") {
     CHECK(world.checkInvariants().empty());
 }
 
+TEST_CASE("the walk cycle moves with the player and stops at a wall") {
+    World world;
+    CHECK(world.playerWalk().stride == 0.0F); // a new player stands still
+    InputState north;
+    north.move.y = 1.0F;
+    for (int i = 0; i < 30; ++i) {
+        world.update(north);
+    }
+    // Half a second at walk speed is 1.75 m, less than one 2 m cycle. The
+    // first steps are a little slower, so the phase is a bit under 0.875.
+    CHECK(world.playerWalk().stride == doctest::Approx(1.0F).epsilon(0.02));
+    CHECK(world.playerWalk().phase > 0.75F);
+    CHECK(world.playerWalk().phase < 0.875F);
+    CHECK(world.previousPlayerWalk().phase < world.playerWalk().phase);
+
+    // Run into the north wall and keep pushing: the legs stop.
+    north.run = true;
+    for (int i = 0; i < 1500; ++i) {
+        world.update(north);
+    }
+    const WalkState stuck = world.playerWalk();
+    world.update(north);
+    CHECK(world.playerWalk().stride < 0.05F);
+    CHECK(world.playerWalk().phase == doctest::Approx(stuck.phase).epsilon(0.01));
+    CHECK(world.checkInvariants().empty());
+}
+
 TEST_CASE("the wheel zooms the camera while it follows the player") {
     World world;
     InputState zoomIn;

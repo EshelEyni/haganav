@@ -16,8 +16,10 @@ add_executable(haganav_tests
     test_input.cpp
     test_minimap.cpp
     test_options.cpp
+    test_person_mesh.cpp
     test_physics_world.cpp
     test_player.cpp
+    test_player_figure.cpp
     test_plants.cpp
     test_rooftop_props.cpp
     test_stop_word.cpp
@@ -27,6 +29,7 @@ add_executable(haganav_tests
     test_surface_textures.cpp
     test_sun_shadow.cpp
     test_triangulate.cpp
+    test_walk_cycle.cpp
     test_walls_and_lamps.cpp
     test_world.cpp
 )

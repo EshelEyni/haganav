@@ -1,0 +1,213 @@
+#include "core/art/person_mesh.hpp"
+#include "core/map/city_mesh.hpp"
+#include "core/player.hpp"
+#include "core/walk_cycle.hpp"
+
+#include <doctest/doctest.h>
+
+#include <cmath>
+#include <cstddef>
+#include <numbers>
+
+using namespace haganav::core;
+
+namespace {
+
+// The mesh's volume, counted with a sign. Each triangle and the origin make
+// a small pyramid. When every triangle is counter-clockwise seen from
+// outside, the pyramids add up to the volume, and it is positive. A piece
+// built inside out would count as negative volume.
+float signedVolume(const MeshData& mesh) {
+    float volume = 0.0F;
+    for (std::size_t i = 0; i + 2 < mesh.positions.size(); i += 3) {
+        const Vec3 a = mesh.positions[i];
+        const Vec3 b = mesh.positions[i + 1];
+        const Vec3 c = mesh.positions[i + 2];
+        // a . (b x c) / 6
+        volume += ((a.x * ((b.y * c.z) - (b.z * c.y))) + (a.y * ((b.z * c.x) - (b.x * c.z))) +
+                   (a.z * ((b.x * c.y) - (b.y * c.x)))) /
+                  6.0F;
+    }
+    return volume;
+}
+
+// The lowest and highest height, and the furthest any point is from the
+// upright line through the feet.
+struct Extent {
+    float lowest = 1e9F;
+    float highest = -1e9F;
+    float widest = 0.0F;   // distance from the upright line, on the ground
+    float furthest = 0.0F; // how far forward or back (render x)
+    float sideways = 0.0F; // how far to either side (render z)
+};
+
+Extent extentOf(const MeshData& mesh) {
+    Extent e;
+    for (const Vec3 p : mesh.positions) {
+        e.lowest = std::fmin(e.lowest, p.y);
+        e.highest = std::fmax(e.highest, p.y);
+        e.widest = std::fmax(e.widest, std::hypot(p.x, p.z));
+        e.furthest = std::fmax(e.furthest, std::abs(p.x));
+        e.sideways = std::fmax(e.sideways, std::abs(p.z));
+    }
+    return e;
+}
+
+bool sameMesh(const MeshData& a, const MeshData& b) {
+    if (a.positions.size() != b.positions.size() || a.colors != b.colors) {
+        return false;
+    }
+    for (std::size_t i = 0; i < a.positions.size(); ++i) {
+        const Vec3 p = a.positions[i];
+        const Vec3 q = b.positions[i];
+        if (p.x != q.x || p.y != q.y || p.z != q.z) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool closeMesh(const MeshData& a, const MeshData& b) {
+    if (a.positions.size() != b.positions.size()) {
+        return false;
+    }
+    constexpr float kTolerance = 1e-4F; // meters
+    for (std::size_t i = 0; i < a.positions.size(); ++i) {
+        const Vec3 p = a.positions[i];
+        const Vec3 q = b.positions[i];
+        if (std::abs(p.x - q.x) > kTolerance || std::abs(p.y - q.y) > kTolerance ||
+            std::abs(p.z - q.z) > kTolerance) {
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+TEST_CASE("the person is a closed solid with every face turned outward") {
+    for (const float phase : {0.0F, 0.1F, 0.25F, 0.6F, 0.75F}) {
+        const MeshData mesh = buildPersonMesh(phase, kRunStride, kPlayerColors);
+        REQUIRE(mesh.triangleCount() > 50);
+        CHECK(mesh.positions.size() == mesh.colors.size());
+        CHECK(mesh.positions.size() == mesh.uvs.size());
+        // A real person is about 0.07 cubic meters. This blocky one has
+        // about 0.1. A piece turned inside out would count as minus its
+        // volume, so the total would drop a lot.
+        const float volume = signedVolume(mesh);
+        CHECK(volume > 0.06F);
+        CHECK(volume < 0.15F);
+    }
+}
+
+TEST_CASE("the neutral pose fits inside the player's circle and height") {
+    const Extent e = extentOf(buildPersonMesh(0.0F, 0.0F, kPlayerColors));
+    CHECK(e.lowest == doctest::Approx(0.0F)); // the feet stand on the ground
+    CHECK(e.highest == doctest::Approx(kPersonHeight));
+    CHECK(e.widest <= kPlayerRadius + 1e-4F);
+    // About as wide as the shoulders, with the arms.
+    CHECK(2.0F * e.sideways == doctest::Approx(kPersonShoulderWidth).epsilon(0.05));
+}
+
+TEST_CASE("a walking pose stays inside its size and on the ground") {
+    for (int i = 0; i < 40; ++i) {
+        const float phase = static_cast<float>(i) / 40.0F;
+        const Extent e = extentOf(buildPersonMesh(phase, kRunStride, kPlayerColors));
+        CHECK(e.lowest >= -1e-5F); // no foot sinks into the ground
+        CHECK(e.lowest <= 1e-5F);  // and one foot always touches it
+        CHECK(e.highest <= kPersonHeight + 1e-5F);
+        CHECK(e.sideways <= kPersonShoulderWidth / 2.0F + 1e-4F);
+        CHECK(e.furthest < 0.8F); // the feet reach out in front and behind
+    }
+}
+
+TEST_CASE("at phase 0 the person stands in the neutral pose") {
+    // At phase 0 the limbs pass each other, so the stride does not matter.
+    const MeshData neutral = buildPersonMesh(0.0F, 0.0F, kPlayerColors);
+    CHECK(closeMesh(buildPersonMesh(0.0F, 1.0F, kPlayerColors), neutral));
+    CHECK(closeMesh(buildPersonMesh(0.0F, kRunStride, kPlayerColors), neutral));
+    // A stride of 0 is the neutral pose at any phase.
+    CHECK(closeMesh(buildPersonMesh(0.37F, 0.0F, kPlayerColors), neutral));
+    // Walking moves the limbs.
+    CHECK_FALSE(closeMesh(buildPersonMesh(0.25F, 1.0F, kPlayerColors), neutral));
+}
+
+TEST_CASE("the walk cycle repeats every phase of 1") {
+    for (const float phase : {0.1F, 0.25F, 0.5F, 0.8F}) {
+        const MeshData a = buildPersonMesh(phase, 1.0F, kPlayerColors);
+        CHECK(closeMesh(buildPersonMesh(phase + 1.0F, 1.0F, kPlayerColors), a));
+    }
+}
+
+TEST_CASE("the legs swing opposite each other") {
+    // The middle of the points low on one side, below the knee: that is the
+    // lower leg and the shoe. `side` is -1 for the left (north, -z) and +1
+    // for the right. It returns how far forward that foot is (render x).
+    const auto footForward = [](const MeshData& mesh, float side) {
+        float sum = 0.0F;
+        int count = 0;
+        for (const Vec3 p : mesh.positions) {
+            if (p.y < 0.3F && p.z * side > 0.02F) {
+                sum += p.x;
+                ++count;
+            }
+        }
+        REQUIRE(count > 0);
+        return sum / static_cast<float>(count);
+    };
+    // At 0.25 the left foot is forward and the right one is back.
+    const MeshData a = buildPersonMesh(0.25F, 1.0F, kPlayerColors);
+    CHECK(footForward(a, -1.0F) > 0.1F);
+    CHECK(footForward(a, 1.0F) < -0.1F);
+    // Half a cycle later they have changed places.
+    const MeshData b = buildPersonMesh(0.75F, 1.0F, kPlayerColors);
+    CHECK(footForward(b, -1.0F) < -0.1F);
+    CHECK(footForward(b, 1.0F) > 0.1F);
+}
+
+TEST_CASE("the same inputs give the same mesh") {
+    const MeshData a = buildPersonMesh(0.4F, 1.2F, kPlayerColors);
+    const MeshData b = buildPersonMesh(0.4F, 1.2F, kPlayerColors);
+    CHECK(sameMesh(a, b));
+}
+
+TEST_CASE("the shirt is the player accent and seen from above") {
+    // Looked at from straight above, the biggest color is the shirt.
+    const MeshData mesh = buildPersonMesh(0.0F, 0.0F, kPlayerColors);
+    bool shirtOnTop = false;
+    for (std::size_t i = 0; i < mesh.positions.size(); ++i) {
+        // A top face is full bright, so its color is the shirt color itself.
+        shirtOnTop =
+            shirtOnTop || (mesh.colors[i] == kPlayerColors.shirt && mesh.positions[i].y > 1.4F);
+    }
+    CHECK(shirtOnTop);
+    CHECK(kPlayerColors.shirt == Rgba{0xc8, 0x64, 0x1c, 255});
+}
+
+TEST_CASE("placeMesh turns, grows and moves the person") {
+    const MeshData person = buildPersonMesh(0.0F, 0.0F, kPlayerColors);
+    const Vec2 at{10.0F, -4.0F};
+    constexpr float kHalfPi = std::numbers::pi_v<float> / 2.0F;
+
+    // Facing east with scale 1 only moves it.
+    const MeshData east = placeMesh(person, at, 0.0F, 1.0F);
+    REQUIRE(east.positions.size() == person.positions.size());
+    CHECK(east.positions[0].x == doctest::Approx(person.positions[0].x + at.x));
+    CHECK(east.positions[0].z == doctest::Approx(person.positions[0].z - at.y));
+    CHECK(east.colors == person.colors);
+
+    // Facing north: the person's forward (+x) becomes north (-z).
+    const MeshData north = placeMesh(person, {}, kHalfPi, 1.0F);
+    for (std::size_t i = 0; i < person.positions.size(); ++i) {
+        CHECK(north.positions[i].z == doctest::Approx(-person.positions[i].x).epsilon(1e-4));
+        CHECK(north.positions[i].y == doctest::Approx(person.positions[i].y));
+    }
+
+    // Scale grows the height too, and keeps the faces turned outward.
+    const MeshData big = placeMesh(person, at, 1.0F, 1.3F);
+    CHECK(extentOf(placeMesh(person, {}, 0.0F, 1.3F)).highest ==
+          doctest::Approx(kPersonHeight * 1.3F));
+    CHECK(signedVolume(placeMesh(person, {}, 2.0F, 1.3F)) ==
+          doctest::Approx(signedVolume(person) * 1.3F * 1.3F * 1.3F).epsilon(1e-3));
+    CHECK(big.positions.size() == person.positions.size());
+}

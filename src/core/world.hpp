@@ -6,6 +6,7 @@
 #include "core/map/city_map.hpp"
 #include "core/math.hpp"
 #include "core/physics_world.hpp"
+#include "core/walk_cycle.hpp"
 
 #include <cstdint>
 #include <optional>
@@ -90,6 +91,9 @@ public:
     [[nodiscard]] Vec2 previousPlayerPosition() const { return previousPlayerPosition_; }
     [[nodiscard]] float playerFacing() const { return playerFacing_; }
     [[nodiscard]] float previousPlayerFacing() const { return previousPlayerFacing_; }
+    // The player's walk cycle, now and one step ago (see walk_cycle.hpp).
+    [[nodiscard]] WalkState playerWalk() const { return playerWalk_; }
+    [[nodiscard]] WalkState previousPlayerWalk() const { return previousPlayerWalk_; }
 
     // The physics crate exists only in the test scene.
     [[nodiscard]] std::optional<Vec2> cratePosition() const;
@@ -121,6 +125,8 @@ private:
     Vec2 previousPlayerPosition_;
     float playerFacing_ = 0.0F; // east
     float previousPlayerFacing_ = 0.0F;
+    WalkState playerWalk_;
+    WalkState previousPlayerWalk_;
     bool freeCamera_ = false;
     std::optional<CollisionMap> solids_;
     CityColliders colliders_;

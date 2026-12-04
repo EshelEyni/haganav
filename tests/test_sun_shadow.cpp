@@ -283,3 +283,45 @@ TEST_CASE("the shadow mask is 2x up to 1920 x 1200 and 1x on bigger windows") {
     // A huge size does not overflow: the product is computed in 64 bits.
     CHECK(shadowMaskScale(100000, 100000) == 1);
 }
+
+TEST_CASE("shadowOfMesh presses a solid flat along the sun") {
+    // A 1 m cube standing on the ground at the origin, from a box mesh:
+    // 12 triangles, each counter-clockwise seen from outside.
+    MeshData cube;
+    const auto corner = [](float x, float y, float h) { return groundToRender({x, y}, h); };
+    const auto quad = [&](Vec3 a, Vec3 b, Vec3 c, Vec3 d) {
+        cube.addTriangle(a, b, c, Rgba{});
+        cube.addTriangle(a, c, d, Rgba{});
+    };
+    quad(corner(0, 0, 1), corner(1, 0, 1), corner(1, 1, 1), corner(0, 1, 1)); // top
+    quad(corner(0, 0, 0), corner(0, 1, 0), corner(1, 1, 0), corner(1, 0, 0)); // bottom
+    quad(corner(0, 0, 0), corner(1, 0, 0), corner(1, 0, 1), corner(0, 0, 1)); // south
+    quad(corner(1, 0, 0), corner(1, 1, 0), corner(1, 1, 1), corner(1, 0, 1)); // east
+    quad(corner(1, 1, 0), corner(0, 1, 0), corner(0, 1, 1), corner(1, 1, 1)); // north
+    quad(corner(0, 1, 0), corner(0, 0, 0), corner(0, 0, 1), corner(0, 1, 1)); // west
+
+    const MeshData shadow = shadowOfMesh(cube);
+    REQUIRE(shadow.triangleCount() > 0);
+    std::vector<GroundTriangle> triangles;
+    for (std::size_t i = 0; i + 2 < shadow.positions.size(); i += 3) {
+        const auto ground = [&](std::size_t k) {
+            const Vec3 p = shadow.positions[k];
+            CHECK(p.y == 0.0F); // flat on the ground
+            return Vec2{p.x, -p.z};
+        };
+        const GroundTriangle t{ground(i), ground(i + 1), ground(i + 2)};
+        CHECK(area2(t.a, t.b, t.c) > 0.0F); // faces up, toward the camera
+        triangles.push_back(t);
+    }
+    for (const Rgba c : shadow.colors) {
+        CHECK(c == kShadowCoverage);
+    }
+    // The foot of the cube, its top moved by the sun, and the band between
+    // them are all in shadow. A point just past the top's shadow is not.
+    const Vec2 top = shadowPoint({1.0F, 1.0F}, 1.0F);
+    CHECK(covered(triangles, {0.5F, 0.5F}));
+    CHECK(covered(triangles, {top.x - 0.1F, top.y - 0.1F}));
+    CHECK(covered(triangles, {1.2F, 1.1F}));
+    CHECK_FALSE(covered(triangles, {top.x + 0.1F, top.y + 0.1F}));
+    CHECK_FALSE(covered(triangles, {-0.1F, 0.5F})); // the sun side stays lit
+}
