@@ -183,3 +183,72 @@ TEST_CASE("the ground in view is a box of the view size around the camera") {
     CHECK(view.min.y == doctest::Approx(50.0F - (size.y / 2.0F)));
     CHECK(view.max.y == doctest::Approx(50.0F + (size.y / 2.0F)));
 }
+
+namespace {
+
+constexpr float kTestStep = 1.0F / 60.0F; // one simulation step, in seconds
+
+float distanceBetween(Vec2 a, Vec2 b) {
+    return std::hypot(b.x - a.x, b.y - a.y);
+}
+
+} // namespace
+
+TEST_CASE("followFocus gets closer every step and never overshoots") {
+    const Vec2 target{40.0F, -25.0F};
+    Vec2 focus{-10.0F, 30.0F};
+    float gap = distanceBetween(focus, target);
+    for (int i = 0; i < 600; ++i) {
+        const Vec2 next = followFocus(focus, target, kTestStep);
+        const float nextGap = distanceBetween(next, target);
+        if (gap > 0.0F) {
+            CHECK(nextGap < gap); // closer every step, until it arrives
+        }
+        // Never past the target: each axis stays on the near side.
+        CHECK(next.x <= target.x);
+        CHECK(next.y >= target.y);
+        focus = next;
+        gap = nextGap;
+    }
+}
+
+TEST_CASE("followFocus reaches a target that stands still") {
+    const Vec2 target{1234.5F, -678.9F};
+    Vec2 focus{0.0F, 0.0F};
+    // 10 s of steps is plenty: the gap shrinks by e (about 2.7) every 0.15 s.
+    for (int i = 0; i < 600; ++i) {
+        focus = followFocus(focus, target, kTestStep);
+    }
+    CHECK(focus.x == target.x); // exact, thanks to the snap
+    CHECK(focus.y == target.y);
+}
+
+TEST_CASE("followFocus trails by about the lag") {
+    // After one lag of time, 1 - 1/e (about 63%) of the gap is closed.
+    const Vec2 focus = followFocus({0.0F, 0.0F}, {100.0F, 0.0F}, kCameraFollowLag);
+    CHECK(focus.x == doctest::Approx(100.0F * (1.0F - std::exp(-1.0F))));
+    CHECK(focus.y == 0.0F);
+    // A lag of about 0.15 s: one step closes about a tenth of the gap.
+    const Vec2 oneStep = followFocus({0.0F, 0.0F}, {100.0F, 0.0F}, kTestStep);
+    CHECK(oneStep.x > 9.0F);
+    CHECK(oneStep.x < 12.0F);
+}
+
+TEST_CASE("followFocus does not depend on how time is cut into steps") {
+    const Vec2 start{0.0F, 0.0F};
+    const Vec2 target{50.0F, 20.0F};
+    const Vec2 twoSteps = followFocus(followFocus(start, target, kTestStep), target, kTestStep);
+    const Vec2 oneStep = followFocus(start, target, 2.0F * kTestStep);
+    CHECK(twoSteps.x == doctest::Approx(oneStep.x));
+    CHECK(twoSteps.y == doctest::Approx(oneStep.y));
+}
+
+TEST_CASE("followFocus does not move with no time or bad time") {
+    const Vec2 focus{3.0F, 4.0F};
+    const Vec2 target{30.0F, 40.0F};
+    for (const float dt : {0.0F, -1.0F, std::nanf("")}) {
+        const Vec2 result = followFocus(focus, target, dt);
+        CHECK(result.x == focus.x);
+        CHECK(result.y == focus.y);
+    }
+}

@@ -8,13 +8,10 @@
 #include <doctest/doctest.h>
 
 #include <cmath>
-#include <numbers>
 
 using namespace haganav::core;
 
 namespace {
-
-constexpr float kPi = std::numbers::pi_v<float>;
 
 // The middle of a mesh's points on the ground plane (x east, y north).
 Vec2 groundCenter(const MeshData& mesh) {
@@ -28,16 +25,6 @@ Vec2 groundCenter(const MeshData& mesh) {
 }
 
 } // namespace
-
-TEST_CASE("lerpAngle turns the short way round") {
-    CHECK(lerpAngle(0.0F, 1.0F, 0.5F) == doctest::Approx(0.5F));
-    CHECK(lerpAngle(0.3F, 0.3F, 0.7F) == doctest::Approx(0.3F));
-    // From just under pi to just over -pi: both point west. Halfway is pi
-    // (west again), not 0 (east).
-    const float halfway = lerpAngle(kPi - 0.1F, -kPi + 0.1F, 0.5F);
-    CHECK(std::cos(halfway) == doctest::Approx(-1.0F));
-    CHECK(lerpAngle(kPi - 0.1F, -kPi + 0.1F, 1.0F) == doctest::Approx(kPi + 0.1F));
-}
 
 TEST_CASE("the figure stands where the player is, with its shadow to the north-east") {
     World world;

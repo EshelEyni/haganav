@@ -150,4 +150,21 @@ std::optional<Vec2> rayGroundHit(Vec3 origin, Vec3 direction) {
     return hit;
 }
 
+MinimapArrow minimapArrow(float facing) {
+    // Two unit vectors on the screen: `ahead` points the way the player
+    // faces, `rightHand` points to the player's right. Screen y grows down,
+    // so a ground direction (cos, sin) becomes (cos, -sin) on screen.
+    const float c = std::cos(facing);
+    const float s = std::sin(facing);
+    const Vec2 ahead{c, -s};
+    const Vec2 rightHand{s, c};
+    // A corner `forward` pixels ahead of the center and `side` pixels to
+    // the right. At facing pi/2 (north) these are the old fixed corners.
+    const auto at = [&](float forward, float side) {
+        return Vec2{(ahead.x * forward) + (rightHand.x * side),
+                    (ahead.y * forward) + (rightHand.y * side)};
+    };
+    return {at(9.0F, 0.0F), at(-7.0F, -7.0F), at(-3.0F, 0.0F), at(-7.0F, 7.0F)};
+}
+
 } // namespace haganav::core

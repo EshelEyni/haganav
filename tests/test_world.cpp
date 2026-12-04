@@ -3,9 +3,25 @@
 
 #include <doctest/doctest.h>
 
+#include <cmath>
 #include <string>
 
 using namespace haganav::core;
+
+namespace {
+
+float distanceBetween(Vec2 a, Vec2 b) {
+    return std::hypot(b.x - a.x, b.y - a.y);
+}
+
+// Runs `steps` simulation steps with the same input.
+void run(World& world, const InputState& input, int steps) {
+    for (int i = 0; i < steps; ++i) {
+        world.update(input);
+    }
+}
+
+} // namespace
 
 TEST_CASE("the test scene has buildings with positive sizes") {
     const auto buildings = makeTestScene();
@@ -29,16 +45,21 @@ TEST_CASE("update advances the tick, and the camera follows the player") {
     CHECK(world.cameraFocus().y == world.playerPosition().y);
     InputState east;
     east.move.x = 1.0F;
-    for (int i = 0; i < 30; ++i) {
-        world.update(east);
-    }
+    run(world, east, 30);
     CHECK(world.tick() == 30);
     CHECK(world.playerPosition().x > 0.0F);
     CHECK(world.previousPlayerPosition().x < world.playerPosition().x);
-    // The camera sits right over the player, now and one step ago.
+    // The camera trails the walking player a little: behind it, but close.
+    CHECK(world.cameraFocus().x > 0.0F);
+    CHECK(world.cameraFocus().x < world.playerPosition().x);
+    CHECK(distanceBetween(world.cameraFocus(), world.playerPosition()) < 1.0F);
+    CHECK(world.previousCameraFocus().x < world.cameraFocus().x);
+
+    // Once the player stops, the camera catches up exactly.
+    run(world, {}, 300);
     CHECK(world.cameraFocus().x == world.playerPosition().x);
     CHECK(world.cameraFocus().y == world.playerPosition().y);
-    CHECK(world.previousCameraFocus().x == world.previousPlayerPosition().x);
+    CHECK_FALSE(world.freeCamera());
 }
 
 TEST_CASE("the player cannot leave the test area") {
@@ -55,7 +76,7 @@ TEST_CASE("the player cannot leave the test area") {
     const float top = world.playerPosition().y + kPlayerRadius;
     CHECK(top <= kTestAreaHalfSize + 0.02F);
     CHECK(top > kTestAreaHalfSize - 0.02F);
-    CHECK(world.cameraFocus().y == world.playerPosition().y);
+    CHECK(distanceBetween(world.cameraFocus(), world.playerPosition()) < 0.01F);
     CHECK(world.checkInvariants().empty());
 }
 
@@ -154,7 +175,40 @@ TEST_CASE("the player can walk to the city edge but not past it") {
     CHECK(world.playerPosition().y - kPlayerRadius >= -400.0F - kSkin);
     CHECK(world.playerPosition().x < -499.0F); // it really reached the corner
     CHECK(world.playerPosition().y < -399.0F);
-    CHECK(world.cameraFocus().x == world.playerPosition().x);
+    CHECK(distanceBetween(world.cameraFocus(), world.playerPosition()) < 0.01F);
+    CHECK(world.checkInvariants().empty());
+}
+
+TEST_CASE("the camera focus never leaves the city, even at its edge") {
+    World world(smallCity());
+    const auto insideCity = [&world] {
+        const Vec2 f = world.cameraFocus();
+        return f.x >= world.areaMin().x && f.x <= world.areaMax().x && f.y >= world.areaMin().y &&
+               f.y <= world.areaMax().y;
+    };
+    // Run south to the city edge (400 m away), then keep pushing into it: 60 s.
+    InputState south;
+    south.move.y = -1.0F;
+    south.run = true;
+    for (int i = 0; i < 3600; ++i) {
+        world.update(south);
+        REQUIRE(insideCity());
+    }
+    CHECK(world.playerPosition().y < -399.0F); // it really reached the edge
+
+    // The free camera cannot pan out of the city either. Pan to the
+    // south-east corner and keep pushing: 1500 steps (25 s) is plenty.
+    InputState pan;
+    pan.toggleFreeCamera = true;
+    pan.move = {1.0F, -1.0F};
+    world.update(pan);
+    pan.toggleFreeCamera = false;
+    for (int i = 0; i < 1500; ++i) {
+        world.update(pan);
+        REQUIRE(insideCity());
+    }
+    CHECK(world.cameraFocus().x == world.areaMax().x);
+    CHECK(world.cameraFocus().y == world.areaMin().y);
     CHECK(world.checkInvariants().empty());
 }
 
@@ -188,29 +242,61 @@ TEST_CASE("placeCamera moves the camera at once") {
     CHECK(world.previousCameraDistance() == doctest::Approx(90.0F));
     CHECK(world.checkInvariants().empty());
 
-    // The camera is not pinned, so on the next step it is back over the
-    // player. The zoom stays.
-    CHECK_FALSE(world.cameraPinned());
+    // The free camera is off, so from the next step the camera glides back
+    // to the player. The zoom stays.
+    CHECK_FALSE(world.freeCamera());
+    const float gap = distanceBetween(world.cameraFocus(), world.playerPosition());
     world.update({});
+    CHECK(distanceBetween(world.cameraFocus(), world.playerPosition()) < gap);
+    run(world, {}, 300);
     CHECK(world.cameraFocus().x == world.playerPosition().x);
     CHECK(world.cameraFocus().y == world.playerPosition().y);
     CHECK(world.cameraDistance() == doctest::Approx(90.0F));
 }
 
-TEST_CASE("a pinned camera stays put while the player walks") {
+TEST_CASE("F3 switches the free camera on and off") {
     World world;
-    world.placeCamera({30.0F, -40.0F}, 90.0F);
-    world.pinCamera();
-    CHECK(world.cameraPinned());
+    CHECK_FALSE(world.freeCamera()); // a new world follows the player
+    InputState f3;
+    f3.toggleFreeCamera = true;
+    world.update(f3);
+    CHECK(world.freeCamera());
+    world.update({}); // no press: the mode stays
+    CHECK(world.freeCamera());
+    world.update(f3);
+    CHECK_FALSE(world.freeCamera());
+}
+
+TEST_CASE("in free camera the keys pan the camera, and the player stands still") {
+    World world;
+    const Vec2 start = world.playerPosition();
+    const float facing = world.playerFacing();
+    InputState f3;
+    f3.toggleFreeCamera = true;
+    world.update(f3);
+
     InputState east;
     east.move.x = 1.0F;
-    for (int i = 0; i < 60; ++i) {
-        world.update(east);
-    }
-    CHECK(world.playerPosition().x > 1.0F);
-    CHECK(world.cameraFocus().x == 30.0F);
-    CHECK(world.cameraFocus().y == -40.0F);
+    east.run = true;
+    run(world, east, 60);
+    // The player did not move or turn.
+    CHECK(world.playerPosition().x == start.x);
+    CHECK(world.playerPosition().y == start.y);
+    CHECK(world.playerFacing() == facing);
+    // The camera panned east for 1 s at 0.8 m/s per meter of distance:
+    // 70 m away, that is 56 m/s.
+    CHECK(world.cameraFocus().x == doctest::Approx(start.x + 56.0F).epsilon(1e-4));
+    CHECK(world.cameraFocus().y == start.y);
     CHECK(world.checkInvariants().empty());
+
+    // F3 again: the camera glides back to the player.
+    world.update(f3);
+    CHECK_FALSE(world.freeCamera());
+    CHECK(world.cameraFocus().x < start.x + 56.0F);
+    CHECK(world.cameraFocus().x > start.x + 40.0F); // a glide, not a jump
+    run(world, {}, 300);
+    CHECK(world.cameraFocus().x == world.playerPosition().x);
+    CHECK(world.cameraFocus().y == world.playerPosition().y);
 }
 
 TEST_CASE("placeCamera keeps the camera inside the area and the zoom limits") {
@@ -235,7 +321,7 @@ TEST_CASE("placeStartCamera reports only the values it had to clamp") {
         CHECK_FALSE(clamps.height);
         CHECK(world.cameraFocus().x == focus.x);
         CHECK(world.cameraDistance() == kCameraDefaultDistance);
-        CHECK_FALSE(world.cameraPinned()); // the camera follows the player
+        CHECK_FALSE(world.freeCamera()); // the camera follows the player
     }
     SUBCASE("values in range are used as given") {
         World world;
@@ -244,7 +330,12 @@ TEST_CASE("placeStartCamera reports only the values it had to clamp") {
         CHECK_FALSE(clamps.height);
         CHECK(world.cameraFocus().x == 30.0F);
         CHECK(world.cameraDistance() == 90.0F);
-        CHECK(world.cameraPinned()); // --look-at keeps the camera on its place
+        CHECK(world.freeCamera()); // --look-at starts in free camera
+        // With no keys pressed (as in a --screenshot run), the camera stays
+        // on the asked place.
+        run(world, {}, 60);
+        CHECK(world.cameraFocus().x == 30.0F);
+        CHECK(world.cameraFocus().y == -40.0F);
     }
     SUBCASE("a look-at point outside the area is clamped") {
         World world;
@@ -260,6 +351,6 @@ TEST_CASE("placeStartCamera reports only the values it had to clamp") {
         CHECK_FALSE(clamps.focus);
         REQUIRE(clamps.height);
         CHECK(*clamps.height == kCameraMinDistance);
-        CHECK_FALSE(world.cameraPinned()); // --camera-height alone only zooms
+        CHECK_FALSE(world.freeCamera()); // --camera-height alone only zooms
     }
 }

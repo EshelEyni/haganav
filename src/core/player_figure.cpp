@@ -3,22 +3,15 @@
 #include "core/art/person_mesh.hpp"
 #include "core/map/sun_shadow.hpp"
 #include "core/math.hpp"
+#include "core/player.hpp"
 #include "core/walk_cycle.hpp"
-
-#include <cmath>
-#include <numbers>
 
 namespace haganav::core {
 
-float lerpAngle(float from, float to, float t) {
-    // std::remainder brings the turn into -pi to pi: the short way round.
-    const float turn = std::remainder(to - from, 2.0F * std::numbers::pi_v<float>);
-    return from + (turn * t);
-}
-
 PlayerFigure buildPlayerFigure(const World& world, float alpha) {
     const Vec2 position = lerp(world.previousPlayerPosition(), world.playerPosition(), alpha);
-    const float facing = lerpAngle(world.previousPlayerFacing(), world.playerFacing(), alpha);
+    // The short way round, so the figure never spins at the -pi/pi seam.
+    const float facing = lerpFacing(world.previousPlayerFacing(), world.playerFacing(), alpha);
     const WalkState walk = lerpWalk(world.previousPlayerWalk(), world.playerWalk(), alpha);
 
     PlayerFigure figure;

@@ -5,6 +5,7 @@
 #include "core/frame_stats.hpp"
 #include "core/input.hpp"
 #include "core/map/city_mesh.hpp"
+#include "core/player.hpp"
 #include "core/player_figure.hpp"
 #include "game/asset_finder.hpp"
 #include "game/city_renderer.hpp"
@@ -206,6 +207,9 @@ int runWindowed(core::World& world, const core::CityMap* map, const ScreenshotSe
     }
     core::FixedTimestep timestep;
     float pendingZoom = 0.0F;
+    // An F3 press waits here for the next sim step, like the wheel. A frame
+    // may run no step at all, and then the press would be lost.
+    bool pendingFreeCameraToggle = false;
 
     // --screenshot: let the first frames settle, then save one frame and quit.
     // --bench times its frames after those warmup frames, so the shot waits.
@@ -222,12 +226,19 @@ int runWindowed(core::World& world, const core::CityMap* map, const ScreenshotSe
         if (IsKeyPressed(KEY_F2)) {
             grade.toggle();
         }
+        // F3 is the debug view key. For now it switches the free camera.
+        if (IsKeyPressed(KEY_F3)) {
+            pendingFreeCameraToggle = !pendingFreeCameraToggle; // two quick presses cancel out
+        }
 
         // 2. Simulation: zero or more fixed 60 Hz steps.
         const int steps = timestep.advance(static_cast<double>(GetFrameTime()));
         for (int i = 0; i < steps; ++i) {
-            input.zoom = pendingZoom; // the wheel is applied once, in the first step
+            // The wheel and F3 are applied once, in the first step.
+            input.zoom = pendingZoom;
+            input.toggleFreeCamera = pendingFreeCameraToggle;
             pendingZoom = 0.0F;
+            pendingFreeCameraToggle = false;
             world.update(input);
         }
 
@@ -249,21 +260,21 @@ int runWindowed(core::World& world, const core::CityMap* map, const ScreenshotSe
         camera.fovy = core::kCameraFovyDegrees;
         camera.projection = CAMERA_PERSPECTIVE;
 
-        const core::PlayerFigure player = core::buildPlayerFigure(world, alpha);
+        const core::PlayerFigure figure = core::buildPlayerFigure(world, alpha);
 
         BeginDrawing();
         ClearBackground(kSky);
         if (city) {
             // The city runs its own 3D passes. The player's shadow joins its
             // shadow mask, and the player stands in the sun after it.
-            city->draw(camera, [&player] { drawTriangles(player.shadow); });
+            city->draw(camera, [&figure] { drawTriangles(figure.shadow); });
             BeginMode3D(camera);
-            drawTriangles(player.body);
+            drawTriangles(figure.body);
             EndMode3D();
         } else {
             BeginMode3D(camera);
             drawWorld(world, alpha);
-            drawTriangles(player.body); // the test scene has no shadows yet
+            drawTriangles(figure.body); // the test scene has no shadows yet
             EndMode3D();
         }
         // Grade the world image. Everything drawn after this stays crisp.
@@ -272,12 +283,18 @@ int runWindowed(core::World& world, const core::CityMap* map, const ScreenshotSe
             streetNames->draw(camera, distance);
         }
         if (cityHud) {
-            cityHud->draw(camera, focus);
+            // The HUD follows the player, not the camera, which trails it.
+            const core::Vec2 player =
+                core::lerp(world.previousPlayerPosition(), world.playerPosition(), alpha);
+            const float facing =
+                core::lerpFacing(world.previousPlayerFacing(), world.playerFacing(), alpha);
+            cityHud->draw(camera, player, facing);
         }
 
         const std::string place = map != nullptr ? map->city.name : std::string("test scene");
-        const std::string hud = std::format(
-            "Haganav - {}   tick {}   WASD walk, Shift run, wheel zoom", place, world.tick());
+        const std::string hud =
+            std::format("Haganav - {}   tick {}   WASD walk, Shift run, wheel zoom, F3 free camera",
+                        place, world.tick());
         // In a city the street plate holds the top-left corner, so this line
         // moves to the top right, under the frame counter.
         const int hudX = cityHud ? GetScreenWidth() - MeasureText(hud.c_str(), 20) - 12 : 12;

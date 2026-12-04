@@ -16,11 +16,6 @@ namespace haganav::core {
 // real size (kPlayerRadius).
 inline constexpr float kPlayerDrawScale = 1.3F;
 
-// The angle between `from` and `to` (radians), going the short way round.
-// t = 0 gives `from` and t = 1 gives `to`. So a turn from just under pi to
-// just over -pi (both point west) stays a small turn, not a full spin.
-[[nodiscard]] float lerpAngle(float from, float to, float t);
-
 // The two meshes of the figure, both in render space.
 struct PlayerFigure {
     MeshData body;   // the person, in its own colors

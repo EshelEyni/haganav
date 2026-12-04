@@ -153,7 +153,7 @@ std::string_view usageText() {
            "               data/rosh-haayin.json if it can find it.\n"
            "  --test-scene Show the small test scene instead of a city.\n"
            "  --look-at X,Y\n"
-           "               Start the camera over the ground point (X, Y), in map meters.\n"
+           "               Start in free camera over the ground point (X, Y), in map meters.\n"
            "               X points east and Y points north. No spaces around the comma.\n"
            "  --camera-height H\n"
            "               Start the camera H meters above the ground (default 70).\n"
