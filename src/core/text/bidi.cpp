@@ -11,24 +11,39 @@ namespace haganav::core {
 namespace {
 
 constexpr char32_t kReplacement = 0xFFFD;
+constexpr char32_t kLeftToRightMark = 0x200E; // LRM: invisible, acts as a Latin letter
+constexpr char32_t kRightToLeftMark = 0x200F; // RLM: invisible, acts as a Hebrew letter
 
 // The direction class of one character, simplified.
 enum class Direction : std::uint8_t {
-    Rtl,     // Hebrew letters
-    Ltr,     // Latin letters and digits: keep left-to-right order
+    Rtl,     // Hebrew letters and RLM
+    Ltr,     // Latin letters and LRM
+    Number,  // digits: always read left to right, but they can sit inside Hebrew
     Neutral, // spaces and punctuation: take the direction of their neighbors
 };
 
-bool isAsciiAlnum(char32_t c) {
-    return (c >= U'0' && c <= U'9') || (c >= U'a' && c <= U'z') || (c >= U'A' && c <= U'Z');
+bool isAsciiLetter(char32_t c) {
+    return (c >= U'a' && c <= U'z') || (c >= U'A' && c <= U'Z');
+}
+
+bool isDirectionMark(char32_t c) {
+    return c == kLeftToRightMark || c == kRightToLeftMark;
+}
+
+// Characters that can sit inside a number: 1.5, 1,500, 12:30, 1/2, 1-3.
+bool isNumberSeparator(char32_t c) {
+    return c == U'.' || c == U',' || c == U':' || c == U'/' || c == U'+' || c == U'-';
 }
 
 Direction directionOf(char32_t c) {
-    if (isRtlLetter(c)) {
+    if (isRtlLetter(c) || c == kRightToLeftMark) {
         return Direction::Rtl;
     }
-    if (isAsciiAlnum(c)) {
+    if (isAsciiLetter(c) || c == kLeftToRightMark) {
         return Direction::Ltr;
+    }
+    if (c >= U'0' && c <= U'9') {
+        return Direction::Number;
     }
     // Other letters above ASCII (Latin with accents, Cyrillic, ...) are LTR.
     // Below U+00C0 are mostly symbols and punctuation, so they are neutral.
@@ -36,6 +51,48 @@ Direction directionOf(char32_t c) {
         return Direction::Ltr;
     }
     return Direction::Neutral;
+}
+
+Direction toDirection(TextDirection d) {
+    return d == TextDirection::Rtl ? Direction::Rtl : Direction::Ltr;
+}
+
+// The "embedding level" of a character. Even levels run left to right, odd
+// levels right to left. A higher level sits inside a lower one: digits in
+// Hebrew text are a small left-to-right island in a right-to-left line.
+int levelOf(Direction d, Direction paragraph) {
+    if (paragraph == Direction::Ltr) {
+        switch (d) {
+        case Direction::Rtl:
+            return 1;
+        case Direction::Number:
+            return 2; // a number inside Hebrew inside an LTR line
+        default:
+            return 0;
+        }
+    }
+    return d == Direction::Rtl ? 1 : 2;
+}
+
+// Reverses every run of characters whose level is at least minLevel. The
+// levels move with their characters, so a later pass still sees them.
+void reverseRuns(std::u32string& text, std::vector<int>& levels, int minLevel) {
+    std::size_t i = 0;
+    while (i < text.size()) {
+        if (levels[i] < minLevel) {
+            ++i;
+            continue;
+        }
+        std::size_t end = i;
+        while (end < text.size() && levels[end] >= minLevel) {
+            ++end;
+        }
+        std::reverse(text.begin() + static_cast<std::ptrdiff_t>(i),
+                     text.begin() + static_cast<std::ptrdiff_t>(end));
+        std::reverse(levels.begin() + static_cast<std::ptrdiff_t>(i),
+                     levels.begin() + static_cast<std::ptrdiff_t>(end));
+        i = end;
+    }
 }
 
 char32_t mirrored(char32_t c) {
@@ -153,20 +210,56 @@ std::string encodeUtf8(std::u32string_view text) {
     return out;
 }
 
-std::u32string toVisualOrderRtl(std::u32string_view logical) {
-    const std::size_t n = logical.size();
-
-    // Step 1: decide the direction of every character. A neutral character
-    // is LTR only when the nearest strong characters on both sides are LTR.
-    // Otherwise it follows the paragraph, which is RTL.
-    std::vector<Direction> dirs(n);
-    std::ranges::transform(logical, dirs.begin(), directionOf);
-    std::vector<bool> ltr(n, false);
-    for (std::size_t i = 0; i < n; ++i) {
-        if (dirs[i] == Direction::Ltr) {
-            ltr[i] = true;
+TextDirection paragraphDirection(std::u32string_view text) {
+    for (const char32_t c : text) {
+        const Direction d = directionOf(c);
+        if (d == Direction::Rtl) {
+            return TextDirection::Rtl;
+        }
+        if (d == Direction::Ltr) {
+            return TextDirection::Ltr;
         }
     }
+    return TextDirection::Ltr;
+}
+
+std::u32string toVisualOrder(std::u32string_view logical) {
+    const std::size_t n = logical.size();
+    const Direction paragraph = toDirection(paragraphDirection(logical));
+    std::vector<Direction> dirs(n);
+    std::ranges::transform(logical, dirs.begin(), directionOf);
+
+    // Step 1: one separator between two digits is part of the number, as in
+    // 1.5, 1,500 or 12:30. Without this, the dot would be a neutral. Inside
+    // Hebrew it would turn RTL and cut the number in two, so "1.5" would
+    // draw as "5.1". Two separators in a row ("1..5") do not join.
+    for (std::size_t k = 1; k + 1 < n; ++k) {
+        if (dirs[k - 1] == Direction::Number && dirs[k + 1] == Direction::Number &&
+            isNumberSeparator(logical[k])) {
+            dirs[k] = Direction::Number;
+        }
+    }
+
+    // Step 2: a number after a Latin letter belongs to the Latin text, as in
+    // "Route 66". The start of the line counts as a letter of the paragraph
+    // direction.
+    Direction lastLetter = paragraph;
+    for (Direction& d : dirs) {
+        if (d == Direction::Rtl || d == Direction::Ltr) {
+            lastLetter = d;
+        } else if (d == Direction::Number && lastLetter == Direction::Ltr) {
+            d = Direction::Ltr;
+        }
+    }
+
+    // Step 3: a run of neutral characters takes the direction of the
+    // characters on both sides, if they agree. Otherwise it takes the
+    // paragraph direction. Past either end of the line, the paragraph
+    // direction counts as the neighbor. So in "Main St." the final dot sits
+    // between a Latin letter and the end of an LTR line: it stays LTR.
+    // A number not taken by Latin text in step 2 counts as RTL here, as in
+    // the Unicode rules.
+    const auto asNeighbor = [](Direction d) { return d == Direction::Number ? Direction::Rtl : d; };
     std::size_t i = 0;
     while (i < n) {
         if (dirs[i] != Direction::Neutral) {
@@ -177,41 +270,40 @@ std::u32string toVisualOrderRtl(std::u32string_view logical) {
         while (end < n && dirs[end] == Direction::Neutral) {
             ++end;
         }
-        const bool leftLtr = i > 0 && dirs[i - 1] == Direction::Ltr;
-        const bool rightLtr = end < n && dirs[end] == Direction::Ltr;
-        if (leftLtr && rightLtr) {
-            std::fill(ltr.begin() + static_cast<std::ptrdiff_t>(i),
-                      ltr.begin() + static_cast<std::ptrdiff_t>(end), true);
-        }
+        const Direction left = i > 0 ? asNeighbor(dirs[i - 1]) : paragraph;
+        const Direction right = end < n ? asNeighbor(dirs[end]) : paragraph;
+        std::fill(dirs.begin() + static_cast<std::ptrdiff_t>(i),
+                  dirs.begin() + static_cast<std::ptrdiff_t>(end),
+                  left == right ? left : paragraph);
         i = end;
     }
 
-    // Step 2: reverse the whole line. RTL text is now in visual order, but
-    // each LTR run is backwards too.
-    std::u32string visual(logical.rbegin(), logical.rend());
-    std::vector<bool> visualLtr(ltr.rbegin(), ltr.rend());
-
-    // Step 3: flip each LTR run back, and mirror brackets in RTL parts.
-    i = 0;
-    while (i < n) {
-        if (!visualLtr[i]) {
-            visual[i] = mirrored(visual[i]);
-            ++i;
+    // Step 4: give every character a level. Mirror brackets on odd (RTL)
+    // levels: "(" in Hebrew text must be drawn as ")" once reversed. Drop
+    // the direction marks: their work is done, and they have no glyph.
+    std::u32string visual;
+    std::vector<int> levels;
+    visual.reserve(n);
+    levels.reserve(n);
+    for (std::size_t k = 0; k < n; ++k) {
+        if (isDirectionMark(logical[k])) {
             continue;
         }
-        std::size_t end = i;
-        while (end < n && visualLtr[end]) {
-            ++end;
-        }
-        std::reverse(visual.begin() + static_cast<std::ptrdiff_t>(i),
-                     visual.begin() + static_cast<std::ptrdiff_t>(end));
-        i = end;
+        const int level = levelOf(dirs[k], paragraph);
+        visual.push_back(level % 2 == 1 ? mirrored(logical[k]) : logical[k]);
+        levels.push_back(level);
     }
+
+    // Step 5: reverse from the highest level down to level 1. Reversing the
+    // level-2 islands first means the level-1 pass flips them back, so they
+    // end up in their own left-to-right order.
+    reverseRuns(visual, levels, 2);
+    reverseRuns(visual, levels, 1);
     return visual;
 }
 
-std::string toVisualOrderRtl(std::string_view logicalUtf8) {
-    return encodeUtf8(toVisualOrderRtl(decodeUtf8(logicalUtf8)));
+std::string toVisualOrder(std::string_view logicalUtf8) {
+    return encodeUtf8(toVisualOrder(decodeUtf8(logicalUtf8)));
 }
 
 } // namespace haganav::core

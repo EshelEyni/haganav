@@ -1,3 +1,4 @@
+#include "core/file_io.hpp"
 #include "core/headless.hpp"
 #include "core/map/city_map.hpp"
 #include "core/map/city_props.hpp"
@@ -14,6 +15,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 namespace {
@@ -23,6 +25,11 @@ constexpr int kExitOk = 0;
 constexpr int kExitInvariantBroken = 1;
 constexpr int kExitBadArguments = 2;
 constexpr int kExitCrash = 3;
+
+// The folder must be a u8"..." (UTF-8) literal. A plain literal would be read
+// in the system code page and garble a non-ASCII folder (see src/CMakeLists.txt).
+static_assert(std::is_same_v<std::remove_cvref_t<decltype(HAGANAV_DATA_DIR[0])>, char8_t>,
+              "HAGANAV_DATA_DIR must be a u8 literal (see src/CMakeLists.txt)");
 
 // Where to look for the default city when no --map is given: first the
 // current folder, then the repo's data folder (known at build time).
@@ -101,13 +108,15 @@ int run(int argc, char** argv) {
     if (mapPath) {
         core::MapLoadResult loaded = core::loadCityMap(*mapPath);
         if (!loaded.map) {
-            std::cerr << "error: cannot load map " << mapPath->string() << ": " << loaded.error
-                      << '\n';
+            std::cerr << "error: cannot load map " << core::pathToUtf8(*mapPath) << ": "
+                      << loaded.error << '\n';
             return kExitBadArguments;
         }
         map = std::move(loaded.map);
-        std::cerr << "loaded " << mapPath->string() << ": " << map->roads.size() << " roads, "
-                  << map->buildings.size() << " buildings\n";
+        // pathToUtf8, not string(): string() throws for a folder name with
+        // letters outside the system code page.
+        std::cerr << "loaded " << core::pathToUtf8(*mapPath) << ": " << map->roads.size()
+                  << " roads, " << map->buildings.size() << " buildings\n";
     }
 
     // The garden walls, plants and lamps are placed once. The world makes

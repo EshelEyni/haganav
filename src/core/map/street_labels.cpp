@@ -83,7 +83,7 @@ std::vector<StreetLabel> buildStreetLabels(const CityMap& map, float spacing) {
             continue;
         }
         kept.push_back(c.position);
-        labels.push_back(StreetLabel{c.position, toVisualOrderRtl(road.nameHe), c.length});
+        labels.push_back(StreetLabel{c.position, toVisualOrder(road.nameHe), c.length});
     }
     return labels;
 }

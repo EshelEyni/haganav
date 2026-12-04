@@ -22,6 +22,7 @@ add_executable(haganav_tests
     test_player.cpp
     test_player_figure.cpp
     test_plants.cpp
+    test_file_io.cpp
     test_rooftop_props.cpp
     test_spawn.cpp
     test_stop_word.cpp
@@ -41,5 +42,6 @@ haganav_set_warnings(haganav_tests)
 add_test(NAME haganav_tests COMMAND haganav_tests)
 
 # Tests read sample files (such as data/sample_map.json) from this folder.
+# u8: a UTF-8 path, so a folder with non-ASCII letters works (see src/CMakeLists.txt).
 target_compile_definitions(haganav_tests PRIVATE
-    HAGANAV_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
+    HAGANAV_TEST_DATA_DIR=u8"${CMAKE_CURRENT_SOURCE_DIR}/data")

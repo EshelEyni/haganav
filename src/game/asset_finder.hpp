@@ -3,8 +3,14 @@
 #include <filesystem>
 #include <optional>
 #include <system_error>
+#include <type_traits>
 
 namespace haganav::game {
+
+// The folder must be a u8"..." (UTF-8) literal. A plain literal would be read
+// in the system code page and garble a non-ASCII folder (see src/CMakeLists.txt).
+static_assert(std::is_same_v<std::remove_cvref_t<decltype(HAGANAV_ASSETS_DIR[0])>, char8_t>,
+              "HAGANAV_ASSETS_DIR must be a u8 literal (see src/CMakeLists.txt)");
 
 // Finds a file in the assets folder, such as "fonts/DejaVuSans.ttf".
 // It looks first under ./assets, so a game folder with its own assets

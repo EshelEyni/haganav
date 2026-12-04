@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <string_view>
 
@@ -14,7 +15,9 @@ namespace haganav::core {
 //
 // This is a small, simplified version of the Unicode Bidirectional
 // Algorithm. It is enough for street names: Hebrew words, spaces, digits,
-// some Latin letters and punctuation. It does not handle embedding marks.
+// some Latin letters and punctuation. It understands the two invisible
+// direction marks, LRM (U+200E) and RLM (U+200F). It does not handle the
+// embedding and isolate controls (U+202A to U+202E, U+2066 to U+2069).
 
 // Decodes UTF-8 into Unicode codepoints. Bad bytes become U+FFFD.
 [[nodiscard]] std::u32string decodeUtf8(std::string_view text);
@@ -26,12 +29,27 @@ namespace haganav::core {
 // presentation forms).
 [[nodiscard]] bool isRtlLetter(char32_t c);
 
-// Reorders one line of text, in an RTL paragraph, from logical to visual
-// order. Hebrew runs are reversed. Runs of digits and Latin letters keep
-// their left-to-right order. Brackets inside RTL runs are mirrored.
-[[nodiscard]] std::u32string toVisualOrderRtl(std::u32string_view logical);
+// The base direction of a line of text.
+enum class TextDirection : std::uint8_t {
+    Ltr, // left to right, like English
+    Rtl, // right to left, like Hebrew
+};
+
+// The direction of the first "strong" letter: a Hebrew letter or RLM gives
+// RTL, a Latin letter or LRM gives LTR. Digits and punctuation are not
+// strong, so "12 הרצל" is RTL. Text with no strong letter at all is LTR, as
+// in the Unicode rules.
+[[nodiscard]] TextDirection paragraphDirection(std::u32string_view text);
+
+// Reorders one line of text from logical to visual order. The line's base
+// direction comes from paragraphDirection(). Hebrew runs are reversed. Runs
+// of digits and Latin letters keep their left-to-right order. A number with
+// one separator inside, such as 1.5 or 12:30, stays whole. Brackets in
+// Hebrew runs are mirrored. LRM and RLM steer the order, then are dropped:
+// the font has no picture for them, so they would draw as boxes.
+[[nodiscard]] std::u32string toVisualOrder(std::u32string_view logical);
 
 // The same, for UTF-8 text in and out.
-[[nodiscard]] std::string toVisualOrderRtl(std::string_view logicalUtf8);
+[[nodiscard]] std::string toVisualOrder(std::string_view logicalUtf8);
 
 } // namespace haganav::core

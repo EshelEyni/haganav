@@ -279,11 +279,11 @@ Hud::Hud(const core::CityMap& map, const TextFont* font)
       image_(core::fitMinimapImage(map, kStreetMapPixelsPerMeter, kStreetMapMaxSize)) {
     streetNames_.reserve(map.roads.size());
     for (const core::Road& road : map.roads) {
-        streetNames_.push_back(core::toVisualOrderRtl(std::string_view(road.nameHe)));
+        streetNames_.push_back(core::toVisualOrder(std::string_view(road.nameHe)));
     }
     // The Hebrew city name, or the English one if the map has no Hebrew name.
     areaName_ = map.city.nameHe.empty() ? map.city.name
-                                        : core::toVisualOrderRtl(std::string_view(map.city.nameHe));
+                                        : core::toVisualOrder(std::string_view(map.city.nameHe));
 
     // Bake the street map once. Each frame then only cuts a circle out of it.
     // The move assignment hands the new texture to streetMap_.
