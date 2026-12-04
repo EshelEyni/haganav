@@ -6,7 +6,7 @@ never guessed.
 
 from __future__ import annotations
 
-from .geometry import clean_ring
+from .geometry import Box, clean_ring, clip_ring_to_box, signed_area
 from .osm import OsmData
 from .projection import LocalProjection
 
@@ -48,13 +48,24 @@ def landuse_kind(tags: dict) -> str | None:
     return None
 
 
-def extract_landuse(osm: OsmData, proj: LocalProjection) -> list[dict]:
+def extract_landuse(osm: OsmData, proj: LocalProjection, box: Box) -> list[dict]:
+    """Land use areas, cut to the city box.
+
+    Overpass sends every area that touches the box, whole. One farm field
+    can reach kilometers past the city. Cutting keeps the map (and its
+    bounds) close to the city.
+    """
     areas: list[dict] = []
 
     def add(osm_id: int, kind: str, node_ids: list[int]) -> None:
-        ring = clean_ring(osm.project_nodes(node_ids, proj))
-        if ring is not None:
-            areas.append({"osm_id": osm_id, "kind": kind, "polygon": ring})
+        # Clipping needs a CCW ring, so clean (and orient) it first.
+        whole = clean_ring(osm.project_nodes(node_ids, proj))
+        if whole is None:
+            return
+        for part in clip_ring_to_box([(p[0], p[1]) for p in whole], box):
+            ring = clean_ring(part)
+            if ring is not None:
+                areas.append({"osm_id": osm_id, "kind": kind, "polygon": ring})
 
     for way_id in sorted(osm.ways):
         way = osm.ways[way_id]
@@ -77,6 +88,4 @@ def extract_landuse(osm: OsmData, proj: LocalProjection) -> list[dict]:
 
 
 def _area(polygon: list[list[float]]) -> float:
-    from .geometry import signed_area
-
     return abs(signed_area([(p[0], p[1]) for p in polygon]))

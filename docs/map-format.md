@@ -99,7 +99,11 @@ Other `"kind"` heights (such as 15 m for apartments) are kept.
 | --- | --- | --- |
 | `osm_id` | int | OSM way or relation id. |
 | `kind` | string | One of `"residential"`, `"commercial"`, `"industrial"`, `"park"`, `"grass"`, `"forest"`, `"farmland"`, `"water"`. |
-| `polygon` | `[[x, y], ...]` | Counter-clockwise, no repeated last point. |
+| `polygon` | `[[x, y], ...]` | Counter-clockwise, no repeated last point. Holes are dropped. |
+
+The pipeline cuts every area to the city's download box (its `bbox` in `cities.toml`).
+One OSM area can reach kilometers past the city. Without the cut, it would stretch `bounds` far beyond the city.
+A cut area keeps its `osm_id`. One OSM area can give several entries, one per piece or outer ring.
 
 ## `graph`
 

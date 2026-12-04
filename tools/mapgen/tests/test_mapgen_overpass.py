@@ -23,6 +23,14 @@ def test_query_uses_the_city_bbox(city):
     assert query.strip().endswith("out body qt;")
 
 
+def test_query_asks_for_park_and_forest_multipolygons(city):
+    # Big parks and woods are often relations, not ways. Without these
+    # lines Overpass never sends them.
+    query = build_query(city)
+    assert 'relation["leisure"~"^(park|garden|playground|pitch)$"]' in query
+    assert 'relation["natural"~"^(water|wood|scrub|grassland)$"]' in query
+
+
 def test_download_is_cached_and_reused(city, tmp_path):
     calls = []
 
