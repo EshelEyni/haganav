@@ -149,6 +149,10 @@ bool PhysicsWorld::owns(b2BodyId body) const {
     return world.index1 == id_.index1 && world.generation == id_.generation;
 }
 
+int PhysicsWorld::shapesOn(b2BodyId body) const {
+    return owns(body) ? b2Body_GetShapeCount(body) : 0;
+}
+
 Vec2 PhysicsWorld::position(b2BodyId body) const {
     if (!owns(body)) {
         return kInvalidVec2;

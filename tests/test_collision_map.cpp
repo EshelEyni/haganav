@@ -61,6 +61,11 @@ TEST_CASE("in the sample city, a street is free and a building is solid") {
     CHECK(solids.overlaps({15.0F, 10.0F}, kRadius));  // inside the house
     CHECK(solids.overlaps({-20.0F, 15.0F}, kRadius)); // inside the triangle block
 
+    // A broken radius is treated as 0, so a point inside the house is still
+    // solid.
+    CHECK(solids.overlaps({15.0F, 10.0F}, std::numeric_limits<float>::quiet_NaN()));
+    CHECK(solids.overlaps({15.0F, 10.0F}, -1.0F));
+
     // A circle that only just reaches the wall counts. One that stops short
     // does not.
     CHECK(solids.overlaps({21.0F, 10.0F}, 1.0F));
@@ -88,6 +93,7 @@ TEST_CASE("both arms of an L-shaped building are solid, and the inner corner is 
     CHECK(colliders.triangleShapes == 4); // 6 corners make 4 triangles
     CHECK(colliders.skippedSlivers == 0);
     CHECK(physics.shapeCount() == 4 + kCityEdgeBoxes);
+    CHECK(physics.shapesOn(colliders.body) == 4 + kCityEdgeBoxes); // Box2D agrees
     const b2BodyId body = physics.addDynamicCircle({14.0F, 14.0F}, kRadius);
     const Vec2 end = push(physics, body, {0.0F, 0.0F}, 1.0F);
     CHECK(end.x == doctest::Approx(14.0F));

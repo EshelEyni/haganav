@@ -56,7 +56,13 @@ bool CollisionMap::overlaps(Vec2 center, float radius) const {
     if (!isFinite(center)) {
         return true;
     }
-    radius = std::max(radius, 0.0F); // also turns a NaN radius into 0
+    // A negative or NaN radius becomes 0. The test is written as "not above
+    // 0" on purpose: every compare with NaN is false, so NaN lands here too.
+    // (std::max(radius, 0.0F) would not work: it returns its first argument
+    // when neither is less than the other, so it would keep the NaN.)
+    if (!(radius > 0.0F)) {
+        radius = 0.0F;
+    }
 
     // The city edge: everything outside the bounds is solid.
     if (center.x - radius <= boundsMin_.x || center.x + radius >= boundsMax_.x ||

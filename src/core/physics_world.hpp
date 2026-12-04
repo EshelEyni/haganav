@@ -69,6 +69,9 @@ public:
     [[nodiscard]] int bodyCount() const { return bodyCount_; }
     // Every shape on every body. Each add...() call above adds at most one.
     [[nodiscard]] int shapeCount() const { return shapeCount_; }
+    // The shapes Box2D really holds on one body, or 0 for a body that is not
+    // in this world.
+    [[nodiscard]] int shapesOn(b2BodyId body) const;
 
 private:
     b2WorldId id_{};

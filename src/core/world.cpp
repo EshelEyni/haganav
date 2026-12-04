@@ -153,11 +153,13 @@ std::vector<std::string> World::checkInvariants() const {
     if (physics_.bodyCount() != expectedBodies) {
         broken.emplace_back("physics body count does not match the scene");
     }
-    // The test scene has one shape per body. The city has one per footprint
-    // triangle, plus the edge boxes.
+    // The test scene has one shape per body. In the city, ask Box2D itself
+    // how many shapes the static body holds: one per footprint triangle,
+    // plus the edge boxes. That also catches a shape Box2D did not make.
+    const int shapes = solids_ ? physics_.shapesOn(colliders_.body) : physics_.shapeCount();
     const int expectedShapes =
         solids_ ? colliders_.triangleShapes + kCityEdgeBoxes : expectedBodies;
-    if (physics_.shapeCount() != expectedShapes) {
+    if (shapes != expectedShapes) {
         broken.emplace_back("physics shape count does not match the scene");
     }
     return broken;
