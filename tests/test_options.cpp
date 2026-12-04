@@ -195,3 +195,17 @@ TEST_CASE("the help text shows the real camera limits") {
     CHECK(help.find(std::format("({:g} to {:g})", kCameraMinDistance, kCameraMaxDistance)) !=
           std::string_view::npos);
 }
+
+TEST_CASE("--player-at X,Y is parsed as a ground point") {
+    CHECK_FALSE(parse({}).options->playerAt); // not given: the usual start
+    const auto result = parse({"--player-at", "15,10", "--headless"});
+    REQUIRE(result.options);
+    REQUIRE(result.options->playerAt);
+    CHECK(result.options->playerAt->x == doctest::Approx(15.0F));
+    CHECK(result.options->playerAt->y == doctest::Approx(10.0F));
+
+    CHECK_FALSE(parse({"--player-at"}).options);        // missing
+    CHECK_FALSE(parse({"--player-at", "12"}).options);  // no comma
+    CHECK_FALSE(parse({"--player-at", "a,b"}).options); // not numbers
+    CHECK(haganav::core::usageText().find("--player-at X,Y") != std::string_view::npos);
+}

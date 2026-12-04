@@ -98,6 +98,18 @@ ParseResult parseOptions(std::span<const std::string_view> args) {
                                           std::string(args[i]) + "'"};
             }
             options.lookAt = point;
+        } else if (arg == "--player-at") {
+            if (i + 1 >= args.size()) {
+                return {std::nullopt, "--player-at needs a ground point X,Y in meters"};
+            }
+            ++i;
+            const auto point = parsePoint(args[i]);
+            if (!point) {
+                return {std::nullopt, "--player-at needs a ground point X,Y in meters, such as "
+                                      "-156.8,134.7, got '" +
+                                          std::string(args[i]) + "'"};
+            }
+            options.playerAt = point;
         } else if (arg == "--camera-height") {
             if (i + 1 >= args.size()) {
                 return {std::nullopt, "--camera-height needs a number of meters"};
@@ -144,7 +156,7 @@ ParseResult parseOptions(std::span<const std::string_view> args) {
 
 std::string_view usageText() {
     return "Usage: haganav [--map PATH | --test-scene] [--headless [--frames N]]\n"
-           "               [--look-at X,Y] [--camera-height H]\n"
+           "               [--look-at X,Y] [--camera-height H] [--player-at X,Y]\n"
            "               [--screenshot PATH [--bench N]] [--help]\n"
            "\n"
            "  --headless   Run the simulation without a window.\n"
@@ -158,6 +170,10 @@ std::string_view usageText() {
            "  --camera-height H\n"
            "               Start the camera H meters above the ground (default 70).\n"
            "               Heights outside the zoom limits (45 to 1500) are clamped.\n"
+           "  --player-at X,Y\n"
+           "               Start the player at the free spot closest to (X, Y), in map\n"
+           "               meters. Without it, a city starts the player on a sidewalk\n"
+           "               near its center.\n"
            "  --screenshot PATH\n"
            "               Open a hidden window, save one frame as a PNG file, and quit.\n"
            "  --bench N    With --screenshot: turn vsync off and time N frames before\n"

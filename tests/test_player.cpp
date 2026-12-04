@@ -398,3 +398,24 @@ TEST_CASE("the player starts at the city origin and walks on open ground") {
     CHECK(world.playerPosition().y == 0.0F);
     CHECK(world.checkInvariants().empty());
 }
+
+TEST_CASE("fasterThanRun fires only for a step longer than a run") {
+    constexpr float kStepSeconds = static_cast<float>(kSimStepSeconds);
+    const Vec2 start{10.0F, -4.0F};
+    // Standing still and one full step of running are fine.
+    CHECK_FALSE(fasterThanRun(start, start));
+    CHECK_FALSE(fasterThanRun(start, {start.x + (kRunSpeed * kStepSeconds), start.y}));
+    // A diagonal run step is just as long, so it is fine too.
+    const float side = kRunSpeed * kStepSeconds / std::numbers::sqrt2_v<float>;
+    CHECK_FALSE(fasterThanRun(start, {start.x + side, start.y - side}));
+
+    // On purpose: twice a run step, and a jump of 1 m in one step.
+    CHECK(fasterThanRun(start, {start.x + (2.0F * kRunSpeed * kStepSeconds), start.y}));
+    CHECK(fasterThanRun(start, {start.x, start.y + 1.0F}));
+    // Just past the tolerance fires. Just inside it does not.
+    const float limit = (kRunSpeed + kPlayerSpeedTolerance) * kStepSeconds;
+    CHECK(fasterThanRun(start, {start.x + (limit * 1.01F), start.y}));
+    CHECK_FALSE(fasterThanRun(start, {start.x + (limit * 0.99F), start.y}));
+    // A broken position always counts as too fast.
+    CHECK(fasterThanRun(start, {kNaN, 0.0F}));
+}

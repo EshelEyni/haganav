@@ -33,6 +33,10 @@ inline constexpr float kTurnRate = 12.0F; // radians per second
 // that bumps into the player barely pushes it.
 inline constexpr float kPlayerDensity = 250.0F; // kg per square meter
 
+// How much faster than a run the player may move in one step before
+// fasterThanRun() says yes. It leaves room for rounding.
+inline constexpr float kPlayerSpeedTolerance = 0.1F; // meters per second
+
 // The velocity the player wants: the move input times the walk or run speed.
 // clampMove() caps the input first, so a diagonal press is not faster than
 // a straight one. Bad input (NaN) gives zero, so the player stops.
@@ -49,6 +53,12 @@ inline constexpr float kPlayerDensity = 250.0F; // kg per square meter
 // With no direction (the zero vector, or NaN), the facing does not change.
 // The result is always between -pi and pi.
 [[nodiscard]] float turnToward(float facing, Vec2 direction, float dt);
+
+// True if going from `from` to `to` in one simulation step is faster than a
+// run, plus kPlayerSpeedTolerance. A point that is not finite also counts as
+// too fast, so a broken position is never called fine.
+// World::checkInvariants() uses it with the player's last two positions.
+[[nodiscard]] bool fasterThanRun(Vec2 from, Vec2 to);
 
 // Blends two facings: t = 0 gives `from`, t = 1 gives `to`. The renderer
 // uses it to draw the facing between two simulation steps. A plain lerp()

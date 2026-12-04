@@ -31,6 +31,7 @@ add_library(haganav_core STATIC
     core/physics_world.cpp
     core/player.cpp
     core/player_figure.cpp
+    core/spawn.cpp
     core/text/bidi.cpp
     core/walk_cycle.cpp
     core/world.cpp

@@ -2,11 +2,13 @@
 
 #include "core/camera_rig.hpp"
 #include "core/collision_map.hpp"
+#include "core/fixed_timestep.hpp"
 #include "core/input.hpp"
 #include "core/map/city_map.hpp"
 #include "core/map/city_props.hpp"
 #include "core/math.hpp"
 #include "core/physics_world.hpp"
+#include "core/player.hpp"
 #include "core/walk_cycle.hpp"
 
 #include <cstdint>
@@ -35,6 +37,15 @@ inline constexpr float kTestWallThickness = 2.0F;
 // Where the player starts in the test scene: the crossroads in the middle,
 // with blocks on all four corners. A test proves it is clear of every box.
 inline constexpr Vec2 kTestPlayerStart{0.0F, 0.0F};
+
+// How far the player may sink into a solid before checkInvariants()
+// complains, in meters: one step of running, about 12 cm.
+// Box2D only brakes a body for a wall that is already within 2 cm at the
+// start of a step (its "speculative distance"). A runner moves almost 12 cm
+// in one step, so it can sink up to that far into a wall it runs into.
+// Box2D then pushes it back out over the next few steps. Anything deeper
+// means the player really got inside a solid.
+inline constexpr float kSolidOverlapTolerance = kRunSpeed * static_cast<float>(kSimStepSeconds);
 
 // The whole game state. It runs in one of two modes:
 // - Test scene: some box buildings, walls, and one bouncing physics crate.
@@ -98,6 +109,18 @@ public:
     // The player's walk cycle, now and one step ago (see walk_cycle.hpp).
     [[nodiscard]] WalkState playerWalk() const { return playerWalk_; }
     [[nodiscard]] WalkState previousPlayerWalk() const { return previousPlayerWalk_; }
+
+    // Moves the player at once to `at`, standing still. The previous state
+    // is set too, so the renderer does not glide from the old place. A
+    // camera that follows the player jumps along.
+    // It does not check for solids. --player-at goes through
+    // placeStartPlayer() in spawn.hpp, which finds a free spot first.
+    void placePlayer(Vec2 at);
+
+    // True if a circle touches a solid: a building, a garden wall, a trunk,
+    // a pole or the city edge in a city, a box or the walls in the test scene. Just touching
+    // counts, and so does a center that is not finite (see CollisionMap::overlaps()).
+    [[nodiscard]] bool touchesSolid(Vec2 center, float radius) const;
 
     // The physics crate exists only in the test scene.
     [[nodiscard]] std::optional<Vec2> cratePosition() const;

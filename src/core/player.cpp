@@ -1,5 +1,6 @@
 #include "core/player.hpp"
 
+#include "core/fixed_timestep.hpp"
 #include "core/input.hpp"
 
 #include <algorithm>
@@ -61,6 +62,13 @@ float turnToward(float facing, Vec2 direction, float dt) {
 float lerpFacing(float from, float to, float t) {
     // The same short-way trick as turnToward(): wrap the turn first.
     return wrapAngle(from + (wrapAngle(to - from) * t));
+}
+
+bool fasterThanRun(Vec2 from, Vec2 to) {
+    const float speed =
+        std::hypot(to.x - from.x, to.y - from.y) / static_cast<float>(kSimStepSeconds);
+    // The "not <=" form is true for NaN too.
+    return !(speed <= kRunSpeed + kPlayerSpeedTolerance);
 }
 
 } // namespace haganav::core
