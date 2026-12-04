@@ -39,13 +39,14 @@ inline constexpr float kTestWallThickness = 2.0F;
 inline constexpr Vec2 kTestPlayerStart{0.0F, 0.0F};
 
 // How far the player may sink into a solid before checkInvariants()
-// complains, in meters: one step of running, about 12 cm.
-// Box2D only brakes a body for a wall that is already within 2 cm at the
-// start of a step (its "speculative distance"). A runner moves almost 12 cm
-// in one step, so it can sink up to that far into a wall it runs into.
-// Box2D then pushes it back out over the next few steps. Anything deeper
-// means the player really got inside a solid.
-inline constexpr float kSolidOverlapTolerance = kRunSpeed * static_cast<float>(kSimStepSeconds);
+// complains, in meters.
+// Box2D sweeps the player along its path when it walks or runs (see
+// kPlayerSafetyFactor), so it stops about 5 mm into a wall. The deepest sink
+// measured, on test walls and in a long Rosh HaAyin run, was about 6 mm.
+// 5 cm leaves room for odd corners in a city. Before the sweep, a runner
+// sank up to about 10 cm. Anything deeper than 5 cm means the player really
+// got inside a solid.
+inline constexpr float kSolidOverlapTolerance = 0.05F;
 
 // The whole game state. It runs in one of two modes:
 // - Test scene: some box buildings, walls, and one bouncing physics crate.

@@ -169,7 +169,7 @@ A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` ru
   The player follows a fixed script (`scriptedInput()`): walk a square, run a square, then run out one way and back.
   The run out often hits a wall. Each loop runs out a different way.
   After every step, headless mode checks the player:
-  - It is never inside a solid. The player may sink up to `kSolidOverlapTolerance` (one step of running, about 12 cm) into a wall, because Box2D pushes it back out over the next steps. Anything deeper fails.
+  - It is never inside a solid. The player may sink up to `kSolidOverlapTolerance` (5 cm) into a wall. Box2D sweeps the walking or running player along its path (`kPlayerSafetyFactor`), so it really stops about 5 mm in. Anything deeper fails.
   - It never moves faster than a run (`fasterThanRun()`), measured by the distance it moved in the last step.
   - It stays inside the play area, and its walk cycle stays in range.
 - Headless mode prints one line: `HEADLESS_RESULT`, then JSON. The JSON holds `ok`, the frame counts,
