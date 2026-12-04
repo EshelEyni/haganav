@@ -12,6 +12,7 @@ add_executable(haganav_tests
     test_fixed_timestep.cpp
     test_frame_stats.cpp
     test_headless.cpp
+    test_input.cpp
     test_minimap.cpp
     test_options.cpp
     test_physics_world.cpp

@@ -9,6 +9,7 @@ add_library(haganav_core STATIC
     core/fixed_timestep.cpp
     core/frame_stats.cpp
     core/headless.cpp
+    core/input.cpp
     core/hud/minimap.cpp
     core/map/building_shape.cpp
     core/map/city_mesh.cpp

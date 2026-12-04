@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/input.hpp"
 #include "core/world.hpp"
 
 #include <cstdint>

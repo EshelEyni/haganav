@@ -25,7 +25,7 @@ TEST_CASE("a new world is healthy") {
 TEST_CASE("update advances the tick and pans the camera") {
     World world;
     InputState east;
-    east.panX = 1.0F;
+    east.move.x = 1.0F;
     for (int i = 0; i < 30; ++i) {
         world.update(east);
     }
@@ -38,7 +38,7 @@ TEST_CASE("update advances the tick and pans the camera") {
 TEST_CASE("the camera cannot leave the test area") {
     World world;
     InputState north;
-    north.panY = 1.0F;
+    north.move.y = 1.0F;
     for (int i = 0; i < 6000; ++i) {
         world.update(north);
     }
@@ -59,7 +59,7 @@ TEST_CASE("pan speed scales with zoom") {
     far.update(zoomOut);
 
     InputState east;
-    east.panX = 1.0F;
+    east.move.x = 1.0F;
     close.update(east);
     far.update(east);
 
@@ -116,8 +116,8 @@ TEST_CASE("a city world starts at the city center with no crate") {
 TEST_CASE("the camera can roam the whole city but not leave it") {
     World world(smallCity());
     InputState northEast;
-    northEast.panX = 1.0F;
-    northEast.panY = 1.0F;
+    northEast.move.x = 1.0F;
+    northEast.move.y = 1.0F;
     // 20 seconds: enough to cross 800 m at the default zoom's pan speed.
     for (int i = 0; i < 1200; ++i) {
         world.update(northEast);

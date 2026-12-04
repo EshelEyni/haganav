@@ -1,0 +1,28 @@
+#pragma once
+
+#include "core/math.hpp"
+
+namespace haganav::core {
+
+// Player input for one simulation step. The game fills this from the
+// keyboard. Headless mode fills it from a script. Core logic only reads it,
+// so the simulation never needs to know which keys were pressed.
+struct InputState {
+    // The direction the player wants to go. Each axis is -1 to +1.
+    // x points east and y points north, like every ground vector.
+    Vec2 move;
+    bool run = false;  // true while the run key is held down
+    float zoom = 0.0F; // wheel notches, positive zooms in
+};
+
+// Caps the length of a move vector at 1.
+// The keyboard gives -1, 0, or +1 on each axis. So a diagonal press is
+// (1, 1), which is about 1.41 long. Without this cap, walking diagonally
+// would be 41% faster than walking straight.
+// Vectors shorter than 1 stay as they are, so a gentle push (from a gamepad
+// stick later) still means "go slowly".
+// A NaN or infinite value becomes the zero vector, so bad input stops the
+// player instead of breaking the simulation.
+[[nodiscard]] Vec2 clampMove(Vec2 move);
+
+} // namespace haganav::core
