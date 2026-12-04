@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .buildings import extract_buildings
 from .config import City
+from .geometry import Box
 from .graph import build_graph
 from .landuse import extract_landuse
 from .osm import OsmData
@@ -39,6 +40,20 @@ def _bounds(map_data: dict) -> list[float]:
     return [min(xs), min(ys), max(xs), max(ys)]
 
 
+def city_box(city: City, proj: LocalProjection) -> Box:
+    """The city's download box (its bbox) in local meters.
+
+    The local plane is tangent at the center, so the bbox edges are not
+    perfectly straight on it. The corners still give a box within about
+    a meter, which is plenty for cutting land use.
+    """
+    south, west, north, east = city.bbox
+    corners = [proj.project(lat, lon) for lat in (south, north) for lon in (west, east)]
+    xs = [x for x, _ in corners]
+    ys = [y for _, y in corners]
+    return (min(xs), min(ys), max(xs), max(ys))
+
+
 def build_map(city: City, osm: OsmData) -> dict:
     proj = LocalProjection(*city.center)
     roads = extract_roads(osm, proj)
@@ -56,7 +71,7 @@ def build_map(city: City, osm: OsmData) -> dict:
         },
         "roads": roads,
         "buildings": extract_buildings(osm, proj),
-        "landuse": extract_landuse(osm, proj),
+        "landuse": extract_landuse(osm, proj, city_box(city, proj)),
         "graph": {"nodes": [], "edges": []},
     }
     map_data["graph"], map_data["_graph_stats"] = build_graph(roads)

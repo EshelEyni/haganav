@@ -44,8 +44,9 @@ def build_query(city: City) -> str:
         '  way["landuse"];\n'
         '  relation["landuse"];\n'
         '  way["leisure"~"^(park|garden|playground|pitch)$"];\n'
+        '  relation["leisure"~"^(park|garden|playground|pitch)$"];\n'
         '  way["natural"~"^(water|wood|scrub|grassland)$"];\n'
-        '  relation["natural"="water"];\n'
+        '  relation["natural"~"^(water|wood|scrub|grassland)$"];\n'
         ");\n"
         "(._;>;);\n"
         "out body qt;\n"
