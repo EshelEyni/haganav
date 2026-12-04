@@ -6,8 +6,10 @@
 
 using namespace haganav::core;
 
-// Hebrew letters are written with \u escapes, so this file stays plain ASCII
-// and the test does not depend on the editor's encoding.
+// This file holds raw Hebrew letters, saved as UTF-8. That is safe because
+// the build passes /utf-8 to the compiler (see cmake/Warnings.cmake), so the
+// compiler reads the source as UTF-8 whatever the system code page is.
+// The invisible direction marks are written as \u escapes, so they show.
 // alef=א bet=ב gimel=ג dalet=ד
 
 TEST_CASE("UTF-8 round trip keeps every codepoint") {
@@ -33,36 +35,78 @@ TEST_CASE("only Hebrew letters count as RTL") {
 }
 
 TEST_CASE("a Hebrew word is reversed") {
-    CHECK(toVisualOrderRtl(std::u32string_view(U"אבג")) == U"גבא");
+    CHECK(toVisualOrder(std::u32string_view(U"אבג")) == U"גבא");
 }
 
 TEST_CASE("Hebrew words swap places, spaces stay between them") {
     // logical: alef-bet SPACE gimel-dalet -> visual: dalet-gimel SPACE bet-alef
-    CHECK(toVisualOrderRtl(std::u32string_view(U"אב גד")) == U"דג בא");
+    CHECK(toVisualOrder(std::u32string_view(U"אב גד")) == U"דג בא");
 }
 
 TEST_CASE("numbers inside Hebrew keep their own order") {
     // "alef-bet 12" reads 12 on the left, digits still 1 then 2.
-    CHECK(toVisualOrderRtl(std::u32string_view(U"אב 12")) == U"12 בא");
+    CHECK(toVisualOrder(std::u32string_view(U"אב 12")) == U"12 בא");
     // A number in the middle: "alef 1948 bet".
-    CHECK(toVisualOrderRtl(std::u32string_view(U"א 1948 ב")) == U"ב 1948 א");
+    CHECK(toVisualOrder(std::u32string_view(U"א 1948 ב")) == U"ב 1948 א");
 }
 
 TEST_CASE("Latin words inside Hebrew keep their order, with the spaces between them") {
-    CHECK(toVisualOrderRtl(std::u32string_view(U"א New York ב")) == U"ב New York א");
+    CHECK(toVisualOrder(std::u32string_view(U"א New York ב")) == U"ב New York א");
 }
 
 TEST_CASE("brackets in Hebrew text are mirrored") {
     // logical: alef ( bet ) -> visual: ( bet ) alef, drawn with the right shapes.
-    CHECK(toVisualOrderRtl(std::u32string_view(U"א (ב)")) == U"(ב) א");
+    CHECK(toVisualOrder(std::u32string_view(U"א (ב)")) == U"(ב) א");
 }
 
 TEST_CASE("pure Latin text is unchanged") {
-    CHECK(toVisualOrderRtl(std::u32string_view(U"Main St 5")) == U"Main St 5");
+    CHECK(toVisualOrder(std::u32string_view(U"Main St 5")) == U"Main St 5");
+    // The final dot used to jump to the left: ".Main St".
+    CHECK(toVisualOrder(std::u32string_view(U"Main St.")) == U"Main St.");
+    CHECK(toVisualOrder(std::u32string_view(U"(Route 66)")) == U"(Route 66)");
+}
+
+TEST_CASE("the first strong letter picks the paragraph direction") {
+    CHECK(paragraphDirection(U"אב") == TextDirection::Rtl);
+    CHECK(paragraphDirection(U"Main St.") == TextDirection::Ltr);
+    // Digits and punctuation are not strong: the Hebrew letter decides.
+    CHECK(paragraphDirection(U"12 - אב") == TextDirection::Rtl);
+    CHECK(paragraphDirection(U"Herzl אב") == TextDirection::Ltr);
+    // No strong letter at all: LTR, as in the Unicode rules.
+    CHECK(paragraphDirection(U"12 - 34") == TextDirection::Ltr);
+    CHECK(paragraphDirection(U"") == TextDirection::Ltr);
+}
+
+TEST_CASE("punctuation at the end goes to the paragraph's end") {
+    // An RTL line ends on the left, so the dot is drawn on the left.
+    CHECK(toVisualOrder(std::u32string_view(U"אב.")) == U".בא");
+    // An LTR line ends on the right.
+    CHECK(toVisualOrder(std::u32string_view(U"Main אב.")) == U"Main בא.");
+}
+
+TEST_CASE("Hebrew inside an LTR line is reversed in place, with its numbers") {
+    // The Hebrew run "alef-bet 12 gimel-dalet" turns around as one piece.
+    // The number inside it keeps its own left-to-right order.
+    CHECK(toVisualOrder(std::u32string_view(U"Hi אב 12 גד")) == U"Hi דג 12 בא");
+}
+
+TEST_CASE("LRM and RLM steer the order and are then dropped") {
+    // The marks have no glyph in the font, so they must never be drawn.
+    CHECK(toVisualOrder(std::u32string_view(U"\u200Fאב\u200F")) == U"בא");
+    CHECK(toVisualOrder(std::u32string_view(U"\u200E")).empty());
+    // RLM counts as a Hebrew letter. It makes this Latin line RTL, so the
+    // final dot moves to the left.
+    CHECK(paragraphDirection(U"\u200FMain St.") == TextDirection::Rtl);
+    CHECK(toVisualOrder(std::u32string_view(U"\u200FMain St.")) == U".Main St");
+    // LRM counts as a Latin letter. It makes this Hebrew line LTR.
+    CHECK(paragraphDirection(U"\u200Eאב.") == TextDirection::Ltr);
+    CHECK(toVisualOrder(std::u32string_view(U"\u200Eאב.")) == U"בא.");
 }
 
 TEST_CASE("the UTF-8 overload gives the same result") {
     const std::string logical = encodeUtf8(U"אב 12");
-    CHECK(toVisualOrderRtl(std::string_view(logical)) == encodeUtf8(U"12 בא"));
-    CHECK(toVisualOrderRtl(std::string_view("")).empty());
+    CHECK(toVisualOrder(std::string_view(logical)) == encodeUtf8(U"12 בא"));
+    CHECK(toVisualOrder(std::string_view("")).empty());
+    // A mark in UTF-8 (E2 80 8F) is dropped too.
+    CHECK(toVisualOrder(std::string_view("Main St.\xE2\x80\x8F")) == "Main St.");
 }

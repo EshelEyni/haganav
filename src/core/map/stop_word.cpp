@@ -93,7 +93,7 @@ const Glyph* findGlyph(char32_t codepoint) {
 
 std::u32string stopWordVisualOrder() {
     // Ayin, tsadi, vav, resh: the word as it is typed (logical order).
-    return toVisualOrderRtl(std::u32string_view{U"עצור"});
+    return toVisualOrder(std::u32string_view{U"עצור"});
 }
 
 std::vector<std::vector<Vec2>> stopWordOutlines(float width, float length) {

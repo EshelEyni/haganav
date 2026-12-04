@@ -51,7 +51,7 @@ TEST_CASE("a named road gets one label at its middle, in visual order") {
     REQUIRE(labels.size() == 1);
     CHECK(labels[0].position.x == doctest::Approx(100.0));
     CHECK(labels[0].position.y == doctest::Approx(0.0));
-    CHECK(labels[0].visualText == toVisualOrderRtl(std::string_view(kHerzl)));
+    CHECK(labels[0].visualText == toVisualOrder(std::string_view(kHerzl)));
     CHECK(labels[0].streetLength == doctest::Approx(200.0));
 }
 
