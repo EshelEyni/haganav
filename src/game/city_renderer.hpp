@@ -3,6 +3,7 @@
 #include "core/art/surface_textures.hpp"
 #include "core/map/city_map.hpp"
 #include "core/map/city_mesh.hpp"
+#include "core/map/garden_wall.hpp"
 #include "game/gpu_resources.hpp"
 #include "game/shadow_mask.hpp"
 
@@ -10,6 +11,7 @@
 
 #include <map>
 #include <optional>
+#include <span>
 #include <vector>
 
 namespace haganav::game {
@@ -96,10 +98,12 @@ private:
     // Uploads one mesh, drawn with `texture` (null: none), to the end of `models`.
     static void addModel(std::vector<GpuModel>& models, const core::MeshData& mesh,
                          const GpuTexture* texture);
-    // Places the plants and uploads their meshes and textures.
-    void addPlants(const core::CityMap& map);
+    // Places the plants, out of the garden walls, and uploads their meshes
+    // and textures.
+    void addPlants(const core::CityMap& map, std::span<const core::GardenWall> walls);
     // Places the garden walls and street lamps and uploads their meshes.
-    void addWallsAndLamps(const core::CityMap& map);
+    // Returns the walls, so the plants can keep out of them.
+    std::vector<core::GardenWall> addWallsAndLamps(const core::CityMap& map);
 
     // The models of one plant tile (see core::PlantTile). Each list holds one
     // model, or none when the tile has nothing of that sort.

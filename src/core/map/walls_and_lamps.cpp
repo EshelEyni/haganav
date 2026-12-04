@@ -35,10 +35,20 @@ constexpr float kHouseMaxWall = 9.0F;   // taller: a block of flats
 // Grid cells of the search index, in meters, as for plants.
 constexpr float kIndexCellSize = 40.0F;
 constexpr float kHalfWall = kWallThickness / 2.0F;
-constexpr float kYardStep = 0.25F;     // a blocked side moves in by this much at a time
-constexpr float kWallPiece = 1.0F;     // walls are checked in pieces about this long
-constexpr float kShareDistance = 0.8F; // a piece this close to a neighbor's wall is left to it
-constexpr float kMinRun = 0.4F;        // shorter bits of wall are left out
+constexpr float kYardStep = 0.25F; // a blocked side moves in by this much at a time
+constexpr float kWallPiece = 1.0F; // walls are checked in pieces about this long
+constexpr float kMinRun = 0.4F;    // shorter bits of wall are left out
+// A stretch of side this close to a neighbor's wall is left to it, if the
+// two run within 30 degrees of each other (the cosine of the angle is
+// above kShareCos). A wall that meets the side at a steeper angle, at a
+// corner or a T, leaves it alone.
+constexpr float kShareDistance = 0.8F;
+constexpr float kShareCos = 0.866F;
+// A side moves onto a neighbor's wall (see snapMargins) that runs within
+// about 10 degrees of it, beside it for at least kMinSnapOverlap. A short
+// bit of wall is not worth moving a whole side.
+constexpr float kSnapCos = 0.985F;
+constexpr float kMinSnapOverlap = 1.0F;
 // How far to look for a street when none is close to a plot. A gate should
 // open toward a street with cars, so a path counts as this much farther.
 constexpr float kGateSearch = 25.0F;
@@ -77,6 +87,36 @@ float length(Vec2 a) {
 // The direction a quarter turn counter-clockwise from `a`: to its left.
 Vec2 leftOf(Vec2 a) {
     return {-a.y, a.x};
+}
+
+// Whether the lines along d and e are nearly parallel: the cosine of the
+// angle between them, either way round, is at least `minCos`. dot(d, e) is
+// |d| |e| cos(angle), so this needs no division. A zero vector is parallel
+// to nothing.
+bool nearlyParallel(Vec2 d, Vec2 e, float minCos) {
+    const float lengths = length(d) * length(e);
+    return lengths > 0.0F && std::abs(dot(d, e)) >= minCos * lengths;
+}
+
+// A stretch of a plot's side: from and to, in meters along the side.
+using Stretch = std::pair<float, float>;
+
+// Adds the parts of [t0, t1] that no cut touches. The cuts must be sorted
+// by where they start. They may overlap.
+void addUncut(float t0, float t1, std::span<const Stretch> cuts, std::vector<Stretch>& parts) {
+    float from = t0;
+    for (const auto& [c0, c1] : cuts) {
+        if (c0 >= t1) {
+            break; // this cut and all later ones start past the end
+        }
+        if (c0 > from) {
+            parts.emplace_back(from, c0);
+        }
+        from = std::max(from, c1);
+    }
+    if (t1 > from) {
+        parts.emplace_back(from, t1);
+    }
 }
 
 // The area of a ring, in square meters, for either winding (the shoelace
@@ -234,7 +274,8 @@ public:
         // Twice the widest yard: startMargins() looks that far for neighbors.
         const Nearby near = nearby(plot.box(widest).grown(kMaxYard));
         const Margins start = startMargins(plot, house, near);
-        const Margins margins = fitMargins(plot, start, house, near);
+        const Margins margins =
+            snapMargins(plot, fitMargins(plot, start, house, near), house, near);
         const std::size_t gate = gateSide(plot, margins, near);
 
         // Draw the random numbers first, always in this order.
@@ -249,8 +290,13 @@ public:
     // A lamp pair every kLampSpacing meters along one road.
     void lampRoad(const Road& road, std::vector<StreetLamp>& lamps) const {
         const float offset = (road.width / 2.0F) + kLampCurbOffset;
-        float walked = 0.0F;              // meters along the road to the start of piece i
-        float next = kLampSpacing / 2.0F; // where the next pair stands
+        // Pair n stands (n + 0.5) * kLampSpacing meters along the road. The
+        // count is an integer on purpose. A float that grows by kLampSpacing
+        // each time stops growing on a very long road: past about 5e8 m,
+        // the sum rounds back to the same float, and the loop never ends.
+        // An integer always grows by one.
+        std::int64_t pair = 0;
+        double walked = 0.0; // meters along the road to the start of piece i
         for (std::size_t i = 0; i + 1 < road.points.size(); ++i) {
             const Vec2 a = road.points[i];
             const Vec2 b = road.points[i + 1];
@@ -260,15 +306,18 @@ public:
             }
             const Vec2 dir = (b - a) * (1.0F / pieceLength);
             const Vec2 left = leftOf(dir);
-            while (next <= walked + pieceLength) {
-                const Vec2 p = a + (dir * (next - walked));
+            for (; pair < kMaxLampPairs; ++pair) {
+                const double at = (static_cast<double>(pair) + 0.5) * kLampSpacing;
+                if (at > walked + pieceLength) {
+                    break; // this pair stands on a later piece
+                }
+                const Vec2 p = a + (dir * static_cast<float>(at - walked));
                 for (const float side : {1.0F, -1.0F}) {
                     const Vec2 foot = p + (left * (side * offset));
                     if (lampFits(foot)) {
                         lamps.push_back({foot, left * -side});
                     }
                 }
-                next += kLampSpacing;
             }
             walked += pieceLength;
         }
@@ -340,14 +389,48 @@ private:
         return true;
     }
 
-    // Whether a neighbor's wall already runs along a-b.
-    [[nodiscard]] bool shared(Vec2 a, Vec2 b, std::uint32_t house, const Nearby& near) const {
-        const Vec2 middle = (a + b) * 0.5F;
-        return std::ranges::any_of(near.walls, [&](std::uint32_t item) {
+    // The stretches of a side that neighbors' walls already cover, sorted by
+    // where they start. The side runs from `start` along the unit vector
+    // `dir`. A neighbor's wall covers the part of the side that lies beside
+    // it, less than kShareDistance from its center line, if the two are
+    // nearly parallel. The cut ends exactly where the neighbor's wall ends,
+    // so this side carries on from there with no gap and no overlap.
+    [[nodiscard]] std::vector<Stretch> coveredStretches(Vec2 start, Vec2 dir, std::uint32_t house,
+                                                        const Nearby& near) const {
+        const Vec2 left = leftOf(dir);
+        std::vector<Stretch> cuts;
+        for (const std::uint32_t item : near.walls) {
             const GardenWall& wall = walls_[item];
-            return wall.building != house && wallBoxes_[item].contains(middle) &&
-                   distanceToSegment(middle, wall.a, wall.b) < kShareDistance;
-        });
+            if (wall.building == house || !nearlyParallel(wall.b - wall.a, dir, kShareCos)) {
+                continue;
+            }
+            // The wall's ends in the side's frame: meters along the side,
+            // and meters to its left. Between the ends, the offset changes
+            // in a straight line: o0 + s * rise, for s from 0 at wall.a to 1
+            // at wall.b. Keep the s where the offset is under
+            // kShareDistance, either way.
+            const float t0 = dot(wall.a - start, dir);
+            const float t1 = dot(wall.b - start, dir);
+            const float o0 = dot(wall.a - start, left);
+            const float rise = dot(wall.b - start, left) - o0;
+            float sLow = 0.0F;
+            float sHigh = 1.0F;
+            if (std::abs(rise) > 1e-6F) {
+                const float sa = (-kShareDistance - o0) / rise;
+                const float sb = (kShareDistance - o0) / rise;
+                sLow = std::max(sLow, std::min(sa, sb));
+                sHigh = std::min(sHigh, std::max(sa, sb));
+            } else if (std::abs(o0) >= kShareDistance) {
+                continue; // a parallel wall, too far to the side
+            }
+            if (sHigh > sLow) {
+                const float a = lerp(t0, t1, sLow);
+                const float b = lerp(t0, t1, sHigh);
+                cuts.emplace_back(std::min(a, b), std::max(a, b));
+            }
+        }
+        std::ranges::sort(cuts);
+        return cuts;
     }
 
     // The margins to try first. A side that faces a neighbor less than two
@@ -401,6 +484,60 @@ private:
         return fitted;
     }
 
+    // Moves each side onto a neighbor's wall that runs nearly parallel to
+    // it, less than kSnapDistance away. Two walls that close look like one
+    // wall drawn twice, with a thin alley between them. Once the side lies
+    // on the neighbor's line, coveredStretches() leaves that stretch to the
+    // neighbor, and this plot's corners meet the neighbor's wall.
+    //
+    // Only walls of houses placed earlier exist yet, so the later house
+    // always does the moving. A side never comes closer than kMinYard to
+    // its own house. Where it moves out, its new pieces still get the usual
+    // checks in wallSide().
+    [[nodiscard]] Margins snapMargins(const Plot& plot, const Margins& m, std::uint32_t house,
+                                      const Nearby& near) const {
+        Margins snapped = m;
+        for (std::size_t s = 0; s < 4; ++s) {
+            const Vec2 start = plot.corner(s, m);
+            const Vec2 end = plot.corner((s + 1) % 4, m);
+            const float sideLength = length(end - start);
+            if (!(sideLength > 0.0F)) {
+                continue;
+            }
+            const Vec2 dir = (end - start) * (1.0F / sideLength);
+            const Vec2 out = plot.outward(s);
+            float longest = 0.0F; // the longest overlap so far
+            for (const std::uint32_t item : near.walls) {
+                const GardenWall& wall = walls_[item];
+                if (wall.building == house || !nearlyParallel(wall.b - wall.a, dir, kSnapCos)) {
+                    continue;
+                }
+                // The wall's ends in the side's frame: meters along the side
+                // from its start, and meters out from its line.
+                const float t0 = dot(wall.a - start, dir);
+                const float t1 = dot(wall.b - start, dir);
+                const float low = std::max(0.0F, std::min(t0, t1));
+                const float high = std::min(sideLength, std::max(t0, t1));
+                if (high - low < kMinSnapOverlap || high - low <= longest) {
+                    continue;
+                }
+                // How far out the wall is beside the middle of the overlap.
+                // The walls are nearly parallel and overlap by at least a
+                // meter, so t1 - t0 is far from 0.
+                const float tMiddle = (low + high) / 2.0F;
+                const float offset = lerp(dot(wall.a - start, out), dot(wall.b - start, out),
+                                          (tMiddle - t0) / (t1 - t0));
+                const float margin = m.at(s) + offset;
+                if (std::abs(offset) <= kSnapDistance && margin >= kMinYard &&
+                    margin <= kMaxYard + kSnapDistance) {
+                    snapped.at(s) = margin;
+                    longest = high - low;
+                }
+            }
+        }
+        return snapped;
+    }
+
     // The side whose middle is nearest a street. Its gate faces that street.
     [[nodiscard]] std::size_t gateSide(const Plot& plot, const Margins& m,
                                        const Nearby& near) const {
@@ -429,8 +566,9 @@ private:
     }
 
     // Builds one side of a plot's wall, in pieces of about kWallPiece.
-    // Pieces that fit join into runs. A piece that hits something, or that a
-    // neighbor's wall already covers, ends the run before it.
+    // Stretches that a neighbor's wall already covers are cut out first.
+    // Pieces that fit join into runs. A piece that hits something ends the
+    // run before it.
     void wallSide(const Plot& plot, const Margins& m, std::size_t s, bool hasGate,
                   const WallStyle& style, const Nearby& near) {
         const Vec2 start = plot.corner(s, m);
@@ -440,16 +578,17 @@ private:
             return;
         }
         const Vec2 dir = (end - start) * (1.0F / sideLength);
-        // The parts of the side to build: all of it, or the two parts on
-        // either side of the gate. The gate stands in front of the house's
-        // middle.
-        std::vector<std::pair<float, float>> parts{{0.0F, sideLength}};
+        // The parts of the side to build: all of it, less the gate and the
+        // stretches that neighbors' walls cover. The gate stands in front of
+        // the house's middle.
+        std::vector<Stretch> cuts = coveredStretches(start, dir, style.house, near);
         if (hasGate) {
             const float middle = dot(plot.center - start, dir);
-            const float gate0 = std::clamp(middle - (kGateWidth / 2.0F), 0.0F, sideLength);
-            const float gate1 = std::clamp(middle + (kGateWidth / 2.0F), 0.0F, sideLength);
-            parts = {{0.0F, gate0}, {gate1, sideLength}};
+            cuts.emplace_back(middle - (kGateWidth / 2.0F), middle + (kGateWidth / 2.0F));
+            std::ranges::sort(cuts);
         }
+        std::vector<Stretch> parts;
+        addUncut(0.0F, sideLength, cuts, parts);
         for (const auto& [t0, t1] : parts) {
             if (!(t1 > t0)) {
                 continue;
@@ -465,7 +604,7 @@ private:
                 const float p1 = (k + 1 == pieces) ? t1 : t0 + (static_cast<float>(k + 1) * step);
                 const Vec2 a = start + (dir * p0);
                 const Vec2 b = start + (dir * p1);
-                if (wallFits(a, b, style.house, near) && !shared(a, b, style.house, near)) {
+                if (wallFits(a, b, style.house, near)) {
                     runStart = runStart.value_or(p0);
                     runEnd = p1;
                 } else if (runStart) {

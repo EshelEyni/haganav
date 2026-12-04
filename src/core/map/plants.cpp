@@ -65,12 +65,13 @@ struct RoadPiece {
 };
 
 // What one grid cell lists: the items whose search area touches the cell.
-// The numbers index into the planter's road pieces, map.buildings and
-// map.landuse.
+// The numbers index into the planter's road pieces, map.buildings,
+// map.landuse and the garden walls.
 struct IndexCell {
     std::vector<std::uint32_t> roads;
     std::vector<std::uint32_t> buildings;
     std::vector<std::uint32_t> areas;
+    std::vector<std::uint32_t> walls;
 };
 
 // The kinds of planted ground.
@@ -169,9 +170,11 @@ std::uint32_t spotSeed(std::uint32_t seed, int column, int row) {
 // Everything placePlants needs to judge one spot.
 class Planter {
 public:
-    // `area` is plantedArea(map). It must not be empty.
-    Planter(const CityMap& map, const GrowingBox& area)
-        : buildings_(map.buildings), landuse_(map.landuse), index_(area, kIndexCellSize) {
+    // `area` is plantedArea(map). It must not be empty. The map and the
+    // walls must outlive the planter.
+    Planter(const CityMap& map, std::span<const GardenWall> walls, const GrowingBox& area)
+        : buildings_(map.buildings), landuse_(map.landuse), walls_(walls),
+          index_(area, kIndexCellSize) {
         for (const Road& road : map.roads) {
             const float clearance = roadClearance(road);
             const float halfWidth = road.width / 2.0F;
@@ -201,6 +204,12 @@ public:
             const auto item = static_cast<std::uint32_t>(i);
             index_.forCells(areaBoxes_.back(),
                             [item](IndexCell& cell) { cell.areas.push_back(item); });
+        }
+        for (std::size_t i = 0; i < walls.size(); ++i) {
+            const std::array ends{walls[i].a, walls[i].b};
+            const auto item = static_cast<std::uint32_t>(i);
+            index_.forCells(boxOf(ends).grown(kGardenWallGap),
+                            [item](IndexCell& cell) { cell.walls.push_back(item); });
         }
     }
 
@@ -279,6 +288,13 @@ public:
         if (wallGap < kWallGap) {
             return std::nullopt;
         }
+        // Garden walls: never in one. A trunk keeps its whole width off the
+        // wall, and a bush does not grow out of the wall's top.
+        if (std::ranges::any_of(cell->walls, [&](std::uint32_t item) {
+                return distanceToSegment(p, walls_[item].a, walls_[item].b) < kGardenWallGap;
+            })) {
+            return std::nullopt;
+        }
 
         const PlantKind kind = pickKind(ground.zone, sidewalkGap < kStreetEdgeBand, pick);
         const KindSize size = sizeOf(kind);
@@ -311,9 +327,11 @@ private:
         });
     }
 
-    // Spans only point at the map's arrays. The map must outlive the planter.
+    // Spans only point at the map's arrays and the walls. They must outlive
+    // the planter.
     std::span<const MapBuilding> buildings_;
     std::span<const LandUse> landuse_;
+    std::span<const GardenWall> walls_;
     GridIndex<IndexCell> index_;
     std::vector<RoadPiece> roads_;
     std::vector<GrowingBox> buildingBoxes_;
@@ -437,7 +455,8 @@ float roadClearance(const Road& road) {
     return (road.width / 2.0F) + std::max(sidewalk, margin);
 }
 
-std::vector<Plant> placePlants(const CityMap& map, std::uint32_t seed) {
+std::vector<Plant> placePlants(const CityMap& map, std::uint32_t seed,
+                               std::span<const GardenWall> walls) {
     std::vector<Plant> plants;
     const GrowingBox area = Planter::plantedArea(map);
     if (area.isEmpty() || !isFinite(area.min) || !isFinite(area.max)) {
@@ -454,7 +473,7 @@ std::vector<Plant> placePlants(const CityMap& map, std::uint32_t seed) {
     const int columns = std::min(first(area.max.x) - column0 + 2, kMaxSpotsPerSide);
     const int rows = std::min(first(area.max.y) - row0 + 2, kMaxSpotsPerSide);
 
-    const Planter planter(map, area);
+    const Planter planter(map, walls, area);
     for (int row = row0; row < row0 + rows; ++row) {
         for (int column = column0; column < column0 + columns; ++column) {
             if (const std::optional<Plant> plant = planter.trySpot(column, row, seed)) {
