@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <limits>
 
 namespace haganav::core {
@@ -166,6 +167,18 @@ void PhysicsWorld::setVelocity(b2BodyId body, Vec2 velocity) {
     if (owns(body)) {
         b2Body_SetLinearVelocity(body, toB2(velocity));
     }
+}
+
+// Not const, for the same reason as setVelocity() above.
+// NOLINTNEXTLINE(readability-make-member-function-const)
+bool PhysicsWorld::setSafetyFactor(b2BodyId body, float safetyFactor) {
+    // Box2D stops with an assert on a negative or NaN value in a debug
+    // build. Check first, so a bad value is a plain "no" instead of a crash.
+    if (!owns(body) || !std::isfinite(safetyFactor) || safetyFactor < 0.0F) {
+        return false;
+    }
+    b2Body_SetSafetyFactor(body, safetyFactor);
+    return true;
 }
 
 // Not const, for the same reason as setVelocity() above.

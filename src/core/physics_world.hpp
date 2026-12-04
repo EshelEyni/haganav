@@ -77,6 +77,15 @@ public:
     // clang-tidy so.
     void setVelocity(b2BodyId body, Vec2 velocity);
 
+    // Tells Box2D when to sweep a body along its path ("continuous
+    // collision"), so it stops at a wall instead of sinking into it.
+    // Box2D sweeps a body that moves more than safetyFactor times its
+    // smallest half-width (for a circle, its radius) in one step. Box2D's
+    // default is 0.5. A lower value sweeps slower bodies too. Returns false, and changes nothing,
+    // if `body` is not in this world or the value is negative or not finite. Not const, for the
+    // same reason as setVelocity().
+    bool setSafetyFactor(b2BodyId body, float safetyFactor);
+
     // Moves a body to `position` at once and stops it. Box2D does not sweep
     // the path, so the body can land inside a wall: the caller checks the
     // spot first. Does nothing for a body that is not in this world.

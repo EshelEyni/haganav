@@ -315,6 +315,44 @@ TEST_CASE("walking into a building leaves the player outside, touching its wall"
     CHECK(world.checkInvariants().empty());
 }
 
+TEST_CASE("a player who walks or runs into a wall sinks less than 2 cm") {
+    // A building whose south wall runs along y = 1.
+    CityMap map = openCity();
+    MapBuilding house;
+    house.height = 6.0F;
+    house.footprint = {{-20.0F, 1.0F}, {20.0F, 1.0F}, {20.0F, 9.0F}, {-20.0F, 9.0F}};
+    map.buildings.push_back(house);
+
+    InputState input;
+    SUBCASE("run north") {
+        input = moving({0.0F, 1.0F}, true);
+    }
+    SUBCASE("walk north") {
+        input = moving({0.0F, 1.0F});
+    }
+    SUBCASE("run north-east") {
+        input = moving({1.0F, 1.0F}, true);
+    }
+    // 12 starts, spread across one run step, 2 m south of the wall. The step
+    // that reaches the wall ends at a different depth for each start.
+    // Without Box2D's sweep (kPlayerSafetyFactor), some sank about 10 cm.
+    constexpr int kStarts = 12;
+    float deepest = 0.0F;
+    for (int k = 0; k < kStarts; ++k) {
+        World world(map);
+        const float offset = kRunSpeed * kStep * static_cast<float>(k) / kStarts;
+        world.placePlayer({0.0F, 1.0F - kPlayerRadius - 2.0F - offset});
+        for (int i = 0; i < kStepsPerSecond; ++i) {
+            world.update(input);
+            deepest = std::max(deepest, world.playerPosition().y + kPlayerRadius - 1.0F);
+        }
+        CHECK(world.checkInvariants().empty());
+    }
+    // No deeper than a body at rest against the wall may be.
+    CHECK(deepest < kSkin);
+    CHECK(deepest > 0.0F); // it really reached the wall
+}
+
 TEST_CASE("the player slides along a long wall made of many triangles") {
     // One long, low building. Its south wall runs along y = 1 from x = -20
     // to x = 60, with a corner every 8 m. Box2D shapes must be convex, so

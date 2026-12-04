@@ -134,8 +134,17 @@ bool World::touchesSolid(Vec2 center, float radius) const {
     return touchesTestScene(buildings_, center, radius);
 }
 
+// The sweep must start below walking speed, or a walker could still sink
+// into walls. static_assert checks this when the code compiles, so a change
+// to a speed or to the factor that breaks it cannot even build.
+static_assert(kWalkSpeed * kStep > kPlayerSafetyFactor * kPlayerRadius,
+              "Box2D must sweep the player at walking speed");
+
 void World::addPlayer(Vec2 start) {
     player_ = physics_.addDynamicCircle(start, kPlayerRadius, kPlayerDensity);
+    // Always true: the body was just made in this world, and the factor is a
+    // fixed, valid number.
+    physics_.setSafetyFactor(player_, kPlayerSafetyFactor);
     playerPosition_ = physics_.position(player_);
     previousPlayerPosition_ = playerPosition_;
     cameraFocus_ = clampToBox(playerPosition_, areaMin_, areaMax_);

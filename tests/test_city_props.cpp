@@ -254,12 +254,18 @@ TEST_CASE("the player cannot walk through a garden wall, a trunk or a pole") {
         face = 5.0F - kPoleRadius;
     }
     World world(openCity(), props);
-    hold(world, moving({0.0F, 1.0F}, true), 1.0F);
-    hold(world, moving({0.0F, 1.0F}), 3.0F);
+    // Run for the first second, then walk. Keep the deepest the player gets
+    // into the solid at any step, not only at the end.
+    float deepest = 0.0F;
+    for (int i = 0; i < 4 * kStepsPerSecond; ++i) {
+        world.update(moving({0.0F, 1.0F}, i < kStepsPerSecond));
+        deepest = std::max(deepest, world.playerPosition().y + kPlayerRadius - face);
+    }
     const Vec2 end = world.playerPosition();
     CHECK(end.y + kPlayerRadius <= face + kSkin); // outside, at most a skin in
     CHECK(end.y + kPlayerRadius >= face - kSkin); // and touching it
     CHECK(end.x == doctest::Approx(0.0F));        // no sideways drift
+    CHECK(deepest < kSkin);                       // even while it ran into it
     CHECK(world.checkInvariants().empty());
 }
 

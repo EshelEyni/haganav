@@ -33,6 +33,19 @@ inline constexpr float kTurnRate = 12.0F; // radians per second
 // that bumps into the player barely pushes it.
 inline constexpr float kPlayerDensity = 250.0F; // kg per square meter
 
+// When Box2D sweeps the player's body along its path, so it stops at a wall
+// instead of sinking into it (see PhysicsWorld::setSafetyFactor()).
+// Without a sweep, Box2D only sees a wall that is within 2 cm at the start
+// of a step. A runner moves almost 12 cm in one step, so it sank up to about
+// 10 cm into a wall before Box2D pushed it back out.
+// Box2D sweeps a body that moves more than this factor times its radius in
+// one step. Box2D's default, 0.5, is 15 cm for the player: more than a run,
+// so the player was never swept. At 0.1 it is 3 cm a step (1.8 m/s), so
+// walking and running are both swept. The player then stops about 5 mm into
+// a wall. Box2D warns that a low value can make a body hitch, but the
+// wall-slide tests show no hitch at this value.
+inline constexpr float kPlayerSafetyFactor = 0.1F;
+
 // How much faster than a run the player may move in one step before
 // fasterThanRun() says yes. It leaves room for rounding.
 inline constexpr float kPlayerSpeedTolerance = 0.1F; // meters per second
