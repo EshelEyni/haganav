@@ -13,6 +13,7 @@ add_library(haganav_core STATIC
     core/headless.cpp
     core/input.cpp
     core/hud/minimap.cpp
+    core/hud/title_lines.cpp
     core/map/building_shape.cpp
     core/map/city_mesh.cpp
     core/map/city_map.cpp
