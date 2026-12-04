@@ -29,6 +29,7 @@ add_library(haganav_core STATIC
     core/map/walls_and_lamps.cpp
     core/options.cpp
     core/physics_world.cpp
+    core/file_io.cpp
     core/player.cpp
     core/player_figure.cpp
     core/spawn.cpp
@@ -56,8 +57,11 @@ if(HAGANAV_BUILD_GAME)
     target_link_libraries(haganav PRIVATE haganav_core raylib)
     # Where to find data/rosh-haayin.json when no --map is given.
     # Where to find data/ and assets/ when the game runs from another folder.
+    # The u8 prefix makes each path a UTF-8 (char8_t) string. On Windows,
+    # std::filesystem::path reads a plain char string in the system code
+    # page instead, which garbles a folder name such as C:/Users/<Hebrew name>.
     target_compile_definitions(haganav PRIVATE
-        HAGANAV_DATA_DIR="${PROJECT_SOURCE_DIR}/data"
-        HAGANAV_ASSETS_DIR="${PROJECT_SOURCE_DIR}/assets")
+        HAGANAV_DATA_DIR=u8"${PROJECT_SOURCE_DIR}/data"
+        HAGANAV_ASSETS_DIR=u8"${PROJECT_SOURCE_DIR}/assets")
     haganav_set_warnings(haganav)
 endif()

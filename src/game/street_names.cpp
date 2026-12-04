@@ -1,5 +1,6 @@
 #include "game/street_names.hpp"
 
+#include "core/file_io.hpp"
 #include "core/math.hpp"
 #include "game/hud_scale.hpp"
 
@@ -8,8 +9,9 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <optional>
 #include <string>
-#include <system_error>
+#include <vector>
 
 namespace haganav::game {
 
@@ -44,13 +46,19 @@ std::vector<int> labelCodepoints() {
 } // namespace
 
 TextFont::TextFont(const std::filesystem::path& file, int pixelSize) {
-    std::error_code ec;
-    if (!std::filesystem::exists(file, ec)) {
+    // We read the file ourselves and give raylib only the bytes. raylib
+    // would open the file with a narrow path, which breaks in a folder
+    // whose name has letters outside the system code page (see file_io.hpp).
+    const std::optional<std::vector<unsigned char>> bytes = core::readFileBytes(file);
+    if (!bytes) {
         return;
     }
-    std::vector<int> codepoints = labelCodepoints();
-    font_ = LoadFontEx(file.string().c_str(), pixelSize, codepoints.data(),
-                       static_cast<int>(codepoints.size()));
+    // raylib picks the font parser from the file type, such as ".ttf".
+    const std::string fileType = core::pathToUtf8(file.extension());
+    const std::vector<int> codepoints = labelCodepoints();
+    // raylib copies what it needs, so the bytes may be freed after this call.
+    font_ = LoadFontFromMemory(fileType.c_str(), bytes->data(), static_cast<int>(bytes->size()),
+                               pixelSize, codepoints.data(), static_cast<int>(codepoints.size()));
     // On failure raylib hands back its built-in font. That one has no Hebrew.
     loaded_ = IsFontValid(font_) && font_.texture.id != GetFontDefault().texture.id;
     if (loaded_) {

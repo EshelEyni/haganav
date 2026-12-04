@@ -1,5 +1,6 @@
 #include "game/grade_pass.hpp"
 
+#include "core/file_io.hpp"
 #include "game/asset_finder.hpp"
 
 #include <rlgl.h>
@@ -24,8 +25,15 @@ GradePass::GradePass() {
         TraceLog(LOG_WARNING, "color grade shader not found: the game runs without the grade");
         return;
     }
+    // We read the file ourselves, so a folder name in any script works
+    // (see file_io.hpp). raylib then gets the code, not the path.
+    const std::optional<std::string> code = core::readTextFile(*file);
+    if (!code) {
+        TraceLog(LOG_WARNING, "color grade shader cannot be read: the game runs without the grade");
+        return;
+    }
     // nullptr: use raylib's default vertex shader. We only need a pixel shader.
-    shader_ = LoadShader(nullptr, file->string().c_str());
+    shader_ = LoadShaderFromMemory(nullptr, code->c_str());
     // When a shader does not compile, raylib hands back its own default
     // shader (or id 0) instead. That one would draw the image ungraded.
     if (!IsShaderValid(shader_) || shader_.id == rlGetShaderIdDefault()) {

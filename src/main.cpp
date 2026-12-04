@@ -1,3 +1,4 @@
+#include "core/file_io.hpp"
 #include "core/headless.hpp"
 #include "core/map/city_map.hpp"
 #include "core/map/city_props.hpp"
@@ -101,13 +102,15 @@ int run(int argc, char** argv) {
     if (mapPath) {
         core::MapLoadResult loaded = core::loadCityMap(*mapPath);
         if (!loaded.map) {
-            std::cerr << "error: cannot load map " << mapPath->string() << ": " << loaded.error
-                      << '\n';
+            std::cerr << "error: cannot load map " << core::pathToUtf8(*mapPath) << ": "
+                      << loaded.error << '\n';
             return kExitBadArguments;
         }
         map = std::move(loaded.map);
-        std::cerr << "loaded " << mapPath->string() << ": " << map->roads.size() << " roads, "
-                  << map->buildings.size() << " buildings\n";
+        // pathToUtf8, not string(): string() throws for a folder name with
+        // letters outside the system code page.
+        std::cerr << "loaded " << core::pathToUtf8(*mapPath) << ": " << map->roads.size()
+                  << " roads, " << map->buildings.size() << " buildings\n";
     }
 
     // The garden walls, plants and lamps are placed once. The world makes
