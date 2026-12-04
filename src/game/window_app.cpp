@@ -3,6 +3,7 @@
 #include "core/camera_rig.hpp"
 #include "core/fixed_timestep.hpp"
 #include "core/frame_stats.hpp"
+#include "core/hud/title_lines.hpp"
 #include "core/input.hpp"
 #include "core/map/city_mesh.hpp"
 #include "core/player.hpp"
@@ -19,7 +20,6 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
-#include <format>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -50,6 +50,27 @@ constexpr int kWindowHeight = 800;
 
 Vector3 toRaylib(core::Vec3 v) {
     return Vector3{v.x, v.y, v.z};
+}
+
+// Draws the title line with the controls hint under it.
+// In a city the street plate holds the top-left corner, so both lines hug
+// the right edge, under the frame counter. They are two short lines because
+// one long line reached back under the plate (issue #126).
+void drawTitleLines(const core::TitleLines& lines, bool besidePlate) {
+    constexpr int kFontSize = 20;
+    constexpr int kMargin = 12;   // from the window edge
+    constexpr int kLineStep = 24; // from one line's top to the next one's
+    constexpr int kTopBesidePlate = 40;
+
+    const auto drawLine = [besidePlate](const std::string& text, int y) {
+        const int x = besidePlate
+                          ? GetScreenWidth() - MeasureText(text.c_str(), kFontSize) - kMargin
+                          : kMargin;
+        DrawText(text.c_str(), x, y, kFontSize, kHudText);
+    };
+    const int top = besidePlate ? kTopBesidePlate : kMargin;
+    drawLine(lines.title, top);
+    drawLine(lines.hint, top + kLineStep);
 }
 
 // RAII guard for the raylib window. The constructor opens it and the
@@ -317,15 +338,7 @@ int runWindowed(core::World& world, const core::CityMap* map, const core::CityPr
         }
 
         const std::string place = map != nullptr ? map->city.name : std::string("test scene");
-        const std::string hud = std::format(
-            "Haganav - {}   tick {}   WASD walk, Shift run, wheel zoom, F2 color grade, "
-            "F3 free camera",
-            place, world.tick());
-        // In a city the street plate holds the top-left corner, so this line
-        // moves to the top right, under the frame counter.
-        const int hudX = cityHud ? GetScreenWidth() - MeasureText(hud.c_str(), 20) - 12 : 12;
-        const int hudY = cityHud ? 40 : 12;
-        DrawText(hud.c_str(), hudX, hudY, 20, kHudText);
+        drawTitleLines(core::makeTitleLines(place, world.tick()), cityHud.has_value());
         if (map != nullptr) {
             drawAttribution(map->attribution, font ? &*font : nullptr);
         }
