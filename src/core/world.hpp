@@ -2,6 +2,7 @@
 
 #include "core/camera_rig.hpp"
 #include "core/collision_map.hpp"
+#include "core/input.hpp"
 #include "core/map/city_map.hpp"
 #include "core/math.hpp"
 #include "core/physics_world.hpp"
@@ -20,14 +21,6 @@ struct Building {
     Vec2 size;        // full width (east-west) and depth (north-south), meters
     float height = 0; // meters
     int paletteIndex = 0;
-};
-
-// Player input for one simulation step. The game fills this from the
-// keyboard; headless mode fills it from a script.
-struct InputState {
-    float panX = 0.0F; // -1 west .. +1 east
-    float panY = 0.0F; // -1 south .. +1 north
-    float zoom = 0.0F; // wheel notches, positive zooms in
 };
 
 // Half the side of the square test area, in meters.

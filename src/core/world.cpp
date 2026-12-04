@@ -82,8 +82,11 @@ void World::update(const InputState& input) {
 
     cameraDistance_ = applyZoom(cameraDistance_, input.zoom);
 
-    const float panX = std::clamp(input.panX, -1.0F, 1.0F);
-    const float panY = std::clamp(input.panY, -1.0F, 1.0F);
+    // Each axis is clamped on its own, not with clampMove(). So a diagonal
+    // pan is still a little faster than a straight one, exactly as before.
+    // Only the camera pans for now. The player will use clampMove() later.
+    const float panX = std::clamp(input.move.x, -1.0F, 1.0F);
+    const float panY = std::clamp(input.move.y, -1.0F, 1.0F);
     const float speed = cameraDistance_ * kPanSpeedPerMeterOfDistance;
     cameraFocus_.x = std::clamp(cameraFocus_.x + (panX * speed * kStep), areaMin_.x, areaMax_.x);
     cameraFocus_.y = std::clamp(cameraFocus_.y + (panY * speed * kStep), areaMin_.y, areaMax_.y);

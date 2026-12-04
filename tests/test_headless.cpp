@@ -43,7 +43,7 @@ TEST_CASE("the JSON summary has the key fields") {
 }
 
 TEST_CASE("scripted input pans and sometimes zooms") {
-    CHECK(scriptedInput(0).panX == doctest::Approx(1.0F));
+    CHECK(scriptedInput(0).move.x == doctest::Approx(1.0F));
     CHECK(scriptedInput(0).zoom != 0.0F);
     CHECK(scriptedInput(1).zoom == 0.0F);
 }

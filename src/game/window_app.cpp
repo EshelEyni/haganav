@@ -3,6 +3,7 @@
 #include "core/camera_rig.hpp"
 #include "core/fixed_timestep.hpp"
 #include "core/frame_stats.hpp"
+#include "core/input.hpp"
 #include "game/asset_finder.hpp"
 #include "game/city_renderer.hpp"
 #include "game/grade_pass.hpp"
@@ -78,7 +79,8 @@ public:
     WindowGuard& operator=(WindowGuard&&) = delete;
 };
 
-// Reads the keyboard into an InputState. -1, 0, or +1 on each axis.
+// Reads the keyboard into an InputState. -1, 0, or +1 on each move axis.
+// The raw keys go to core as they are. Core decides how to use them.
 core::InputState readKeyboard() {
     core::InputState input;
     const auto axis = [](int negA, int negB, int posA, int posB) {
@@ -91,8 +93,9 @@ core::InputState readKeyboard() {
         }
         return value;
     };
-    input.panX = axis(KEY_A, KEY_LEFT, KEY_D, KEY_RIGHT);
-    input.panY = axis(KEY_S, KEY_DOWN, KEY_W, KEY_UP);
+    input.move.x = axis(KEY_A, KEY_LEFT, KEY_D, KEY_RIGHT);
+    input.move.y = axis(KEY_S, KEY_DOWN, KEY_W, KEY_UP);
+    input.run = IsKeyDown(KEY_LEFT_SHIFT);
     return input;
 }
 
