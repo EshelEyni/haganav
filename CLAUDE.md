@@ -266,7 +266,11 @@ Its tests are in `tools/tests/test_guard_git.py`. Run them with `python -m pytes
 
 Never work around this hook. Public repos can use branch protection on the free plan.
 When it is turned on for `main`, require the same four checks.
-Do not require a PR review there. All agents share one GitHub account, so no agent could give that review.
+Require a pull request before merging, but with zero required approvals.
+All agents share one GitHub account, so no agent could give that review.
+Also turn on "Do not allow bypassing the above settings".
+All agents use the owner's admin account, and admins can bypass protection by default.
+Without this setting, the protection would not stop an agent.
 Keep the hook too. It also checks the `REVIEW: APPROVED <sha>` comment.
 
 Merge with a squash merge and delete the branch:
