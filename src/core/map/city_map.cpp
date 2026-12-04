@@ -195,6 +195,14 @@ CityInfo readCity(const Json& root) {
     const std::vector<double> center = readNumbers(field(obj, "center", where), 2, "city.center");
     city.centerLat = center[0];
     city.centerLon = center[1];
+    // A latitude is at most 90 degrees from the equator. A longitude is at
+    // most 180 degrees from Greenwich. Other values are not a place on Earth.
+    if (city.centerLat < -90.0 || city.centerLat > 90.0) {
+        fail("city.center", "latitude must be between -90 and 90");
+    }
+    if (city.centerLon < -180.0 || city.centerLon > 180.0) {
+        fail("city.center", "longitude must be between -180 and 180");
+    }
     const std::vector<double> bounds = readNumbers(field(obj, "bounds", where), 4, "city.bounds");
     city.boundsMin = {toFloat(bounds[0], "city.bounds", "min_x"),
                       toFloat(bounds[1], "city.bounds", "min_y")};
@@ -205,6 +213,44 @@ CityInfo readCity(const Json& root) {
     }
     city.osmTimestamp = readString(obj, "osm_timestamp", where);
     return city;
+}
+
+// An exact match, with no tolerance. The same number text in the file always
+// reads back as the same float, so copies of a point compare equal.
+bool samePoint(Vec2 a, Vec2 b) {
+    return a.x == b.x && a.y == b.y;
+}
+
+// Twice the signed area of a ring (the shoelace formula). It is positive
+// when the points go counter-clockwise, seen from above with y north.
+// Map points can be thousands of meters from the origin. A float keeps only
+// about 7 digits, so products of such big numbers lose the small part that
+// decides the sign of a thin shape. So we measure from the first point and
+// add up in double.
+double twiceSignedArea(const std::vector<Vec2>& ring) {
+    const double x0 = ring.front().x;
+    const double y0 = ring.front().y;
+    double total = 0.0;
+    for (std::size_t i = 0; i < ring.size(); ++i) {
+        const Vec2 a = ring[i];
+        const Vec2 b = ring[(i + 1) % ring.size()];
+        total += ((a.x - x0) * (b.y - y0)) - ((b.x - x0) * (a.y - y0));
+    }
+    return total;
+}
+
+// Checks the polygon rules: no repeated closing point, and counter-clockwise.
+// `key` is the field name, such as "footprint". The ring has at least 3 points.
+void checkPolygon(const std::vector<Vec2>& ring, const char* key, const std::string& where) {
+    // The last point joins back to the first one by itself. A copy of the
+    // first point at the end would make a zero-length edge.
+    if (samePoint(ring.front(), ring.back())) {
+        fail(where, std::string("\"") + key + "\" repeats its first point at the end");
+    }
+    // A zero area (all points on one line) has no direction, so it fails too.
+    if (!(twiceSignedArea(ring) > 0.0)) {
+        fail(where, std::string("\"") + key + "\" must be counter-clockwise");
+    }
 }
 
 Road readRoad(const Json& obj, const std::string& where, std::size_t index) {
@@ -251,6 +297,7 @@ MapBuilding readBuilding(const Json& obj, const std::string& where, std::int64_t
         building.heightSource = readHeightSource(obj, where);
     }
     building.footprint = readPoints(obj, "footprint", where, 3);
+    checkPolygon(building.footprint, "footprint", where);
     return building;
 }
 
@@ -269,6 +316,7 @@ LandUse readLandUse(const Json& obj, const std::string& where, std::size_t /*ind
     }
     area.kind = *parsedKind;
     area.polygon = readPoints(obj, "polygon", where, 3);
+    checkPolygon(area.polygon, "polygon", where);
     return area;
 }
 
@@ -284,7 +332,25 @@ std::size_t readIndex(const Json& obj, const char* key, const std::string& where
     return static_cast<std::size_t>(value);
 }
 
-RoadGraph readGraph(const Json& root, std::size_t roadCount) {
+// True if `from` comes before `to` along the road's points. That is the only
+// way traffic may go on a one-way road. We do not just look for an edge back
+// the other way: a closed one-way loop (a roundabout) can rightly have edges
+// a -> b and b -> a on its two halves. Graph nodes are copies of road points,
+// so an exact match is right here.
+bool followsPointOrder(const Road& road, Vec2 from, Vec2 to) {
+    bool seenFrom = false;
+    for (const Vec2 point : road.points) {
+        if (seenFrom && samePoint(point, to)) {
+            return true;
+        }
+        if (samePoint(point, from)) {
+            seenFrom = true;
+        }
+    }
+    return false;
+}
+
+RoadGraph readGraph(const Json& root, const std::vector<Road>& roads) {
     const Json& obj = field(root, "graph", "map");
     RoadGraph graph;
 
@@ -311,10 +377,48 @@ RoadGraph readGraph(const Json& root, std::size_t roadCount) {
         if (!(edge.length >= 0.0F)) {
             fail(where, "length must be >= 0");
         }
-        edge.road = readIndex(edges[i], "road", where, roadCount);
+        edge.road = readIndex(edges[i], "road", where, roads.size());
+        // The graph is for cars, so an edge must not lead onto a footway.
+        const Road& road = roads[edge.road];
+        if (!road.drivable) {
+            fail(where, "road " + std::to_string(edge.road) + " is not drivable");
+        }
+        if (road.oneway && !followsPointOrder(road, graph.nodes[edge.from], graph.nodes[edge.to])) {
+            fail(where, "road " + std::to_string(edge.road) +
+                            " is one-way, but this edge goes against its point order");
+        }
         graph.edges.push_back(edge);
     }
     return graph;
+}
+
+// Fails if a point lies outside city.bounds. A point on the edge is inside.
+// `where` names the point list, for example "roads[2].points".
+void checkPointsInside(const std::vector<Vec2>& points, const CityInfo& city,
+                       const std::string& where) {
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        const Vec2 p = points[i];
+        if (p.x < city.boundsMin.x || p.x > city.boundsMax.x || p.y < city.boundsMin.y ||
+            p.y > city.boundsMax.y) {
+            fail(indexed(where, i), "point is outside city.bounds");
+        }
+    }
+}
+
+// The spec says every point in the file lies inside city.bounds. This rule
+// spans the whole file, so it runs once everything is read.
+void checkInsideBounds(const CityMap& map) {
+    for (std::size_t i = 0; i < map.roads.size(); ++i) {
+        checkPointsInside(map.roads[i].points, map.city, indexed("roads", i) + ".points");
+    }
+    for (std::size_t i = 0; i < map.buildings.size(); ++i) {
+        checkPointsInside(map.buildings[i].footprint, map.city,
+                          indexed("buildings", i) + ".footprint");
+    }
+    for (std::size_t i = 0; i < map.landuse.size(); ++i) {
+        checkPointsInside(map.landuse[i].polygon, map.city, indexed("landuse", i) + ".polygon");
+    }
+    checkPointsInside(map.graph.nodes, map.city, "graph.nodes");
 }
 
 CityMap readCityMap(const Json& root) {
@@ -346,7 +450,8 @@ CityMap readCityMap(const Json& root) {
             return readBuilding(obj, where, version);
         });
     map.landuse = readArray<LandUse>(root, "landuse", readLandUse);
-    map.graph = readGraph(root, map.roads.size());
+    map.graph = readGraph(root, map.roads);
+    checkInsideBounds(map);
     return map;
 }
 

@@ -110,6 +110,10 @@ A directed graph over drivable roads.
 | `nodes` | `[[x, y], ...]` | Intersections and road ends. |
 | `edges` | array | `{ "from": int, "to": int, "length": number, "road": int }`. `from` and `to` index `nodes`. `length` is meters along the road. `road` indexes `roads`. A two-way road gives one edge in each direction. |
 
+Every edge's `road` is drivable.
+On a one-way road, every edge follows the point order: `from` comes before `to` in the road's `points`.
+A closed one-way loop, such as a roundabout, can still have edges `a → b` and `b → a`, one on each half.
+
 ## Versions
 
 | Version | Change |

@@ -226,6 +226,92 @@ TEST_CASE("graph rules are checked") {
                "graph.edges[0]: length must be >= 0");
 }
 
+TEST_CASE("city.center must be a real latitude and longitude") {
+    checkError(parseCityMap(smallMapWith("[32.0, 35.0]", "[91.0, 35.0]")),
+               "city.center: latitude must be between -90 and 90");
+    checkError(parseCityMap(smallMapWith("[32.0, 35.0]", "[32.0, -180.5]")),
+               "city.center: longitude must be between -180 and 180");
+    // The limits themselves are fine.
+    const auto result = parseCityMap(smallMapWith("[32.0, 35.0]", "[-90.0, 180.0]"));
+    INFO("error was: " << result.error);
+    CHECK(result.map);
+}
+
+TEST_CASE("every point must lie inside city.bounds") {
+    checkError(parseCityMap(smallMapWith("[[0, 0], [5, 0]]", "[[0, 0], [11, 0]]")),
+               "roads[0].points[1]: point is outside city.bounds");
+    checkError(parseCityMap(smallMapWith("[[1, 1], [2, 1], [2, 2]]", "[[1, 1], [2, 1], [2, 12]]")),
+               "buildings[0].footprint[2]: point is outside city.bounds");
+    checkError(parseCityMap(smallMapWith("[[3, 3], [4, 3], [4, 4]]", "[[3, 3], [40, 3], [4, 4]]")),
+               "landuse[0].polygon[1]: point is outside city.bounds");
+    checkError(
+        parseCityMap(smallMapWith("\"nodes\": [[0, 0], [5, 0]]", "\"nodes\": [[0, 0], [5, -20]]")),
+        "graph.nodes[1]: point is outside city.bounds");
+    // Points on the edge of the box count as inside. Here the road and the
+    // graph nodes touch the south and west edges, and the park touches the
+    // north-east corner.
+    const auto result = parseCityMap(smallMapWith("[-10, -10, 10, 10]", "[0, 0, 5, 4]"));
+    INFO("error was: " << result.error);
+    CHECK(result.map);
+}
+
+TEST_CASE("polygons must be counter-clockwise with no repeated closing point") {
+    checkError(parseCityMap(smallMapWith("[[1, 1], [2, 1], [2, 2]]", "[[1, 1], [2, 2], [2, 1]]")),
+               "buildings[0]: \"footprint\" must be counter-clockwise");
+    checkError(parseCityMap(smallMapWith("[[3, 3], [4, 3], [4, 4]]", "[[3, 3], [4, 4], [4, 3]]")),
+               "landuse[0]: \"polygon\" must be counter-clockwise");
+    // All points on one line: the area is zero, so there is no direction.
+    checkError(parseCityMap(smallMapWith("[[1, 1], [2, 1], [2, 2]]", "[[1, 1], [2, 1], [3, 1]]")),
+               "buildings[0]: \"footprint\" must be counter-clockwise");
+    checkError(
+        parseCityMap(smallMapWith("[[1, 1], [2, 1], [2, 2]]", "[[1, 1], [2, 1], [2, 2], [1, 1]]")),
+        "buildings[0]: \"footprint\" repeats its first point at the end");
+    checkError(
+        parseCityMap(smallMapWith("[[3, 3], [4, 3], [4, 4]]", "[[3, 3], [4, 3], [4, 4], [3, 3]]")),
+        "landuse[0]: \"polygon\" repeats its first point at the end");
+}
+
+TEST_CASE("a thin counter-clockwise footprint far from the origin is accepted") {
+    // A 0.3 m x 5 m triangle about 5 km out. Twice its area is only 1.5 m^2.
+    // The products in the area formula are about 25 million here. In float,
+    // each one can be off by about 1, which could flip the sign.
+    const std::string farMap = replaced(
+        smallMapWith("[-10, -10, 10, 10]", "[-10, -10, 6000, 6000]"), "[[1, 1], [2, 1], [2, 2]]",
+        "[[5000.1, 5000.1], [5000.4, 5000.1], [5000.4, 5005.1]]");
+    const auto result = parseCityMap(farMap);
+    INFO("error was: " << result.error);
+    CHECK(result.map);
+}
+
+TEST_CASE("graph edges must use drivable roads") {
+    checkError(parseCityMap(smallMapWith("\"drivable\": true", "\"drivable\": false")),
+               "graph.edges[0]: road 0 is not drivable");
+}
+
+TEST_CASE("a one-way road has edges only along its point order") {
+    const std::string oneway = smallMapWith("\"oneway\": false", "\"oneway\": true");
+    const auto forward = parseCityMap(oneway);
+    INFO("error was: " << forward.error);
+    CHECK(forward.map);
+
+    // Add an edge back from node 1 to node 0. That breaks the rule.
+    const std::string bothWays = replaced(oneway, R"({"from": 0, "to": 1, "length": 5, "road": 0})",
+                                          R"({"from": 0, "to": 1, "length": 5, "road": 0},
+                    {"from": 1, "to": 0, "length": 5, "road": 0})");
+    checkError(parseCityMap(bothWays),
+               "graph.edges[1]: road 0 is one-way, but this edge goes against its point order");
+
+    // A closed one-way loop, like a roundabout, goes 0 -> 1 on one half and
+    // 1 -> 0 on the other half. Both edges follow the point order.
+    const std::string loop =
+        replaced(replaced(bothWays, "\"points\": [[0, 0], [5, 0]]",
+                          "\"points\": [[0, 0], [5, 0], [5, 5], [0, 5], [0, 0]]"),
+                 "\"nodes\": [[0, 0], [5, 0]]", "\"nodes\": [[0, 0], [5, 5]]");
+    const auto loopResult = parseCityMap(loop);
+    INFO("loop error was: " << loopResult.error);
+    CHECK(loopResult.map);
+}
+
 TEST_CASE("numbers too large for a float are rejected") {
     checkError(parseCityMap(smallMapWith("\"width\": 8", "\"width\": 1e300")),
                "roads[0]: \"width\" is too large");
