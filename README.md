@@ -11,8 +11,10 @@ It is built by a team of AI agents. See [`CLAUDE.md`](CLAUDE.md) for the rules t
 
 ## Status
 
-Milestone 1 (skeleton) is in progress. See the
-[GitHub milestones](https://github.com/EshelEyni/haganav/milestones) for the plan.
+The game loads Rosh HaAyin from OpenStreetMap data and draws it.
+Milestone 3 is in progress. You walk the streets on foot.
+Buildings, garden walls, tree trunks, and lamp poles block your way.
+See the [GitHub milestones](https://github.com/EshelEyni/haganav/milestones) for the plan.
 
 ## Build on Windows
 
@@ -39,11 +41,30 @@ Run the game:
 build\debug\haganav.exe
 ```
 
-Controls: `WASD` or arrow keys walk. Hold Left `Shift` to run. The camera follows the player.
-The mouse wheel zooms. `F3` switches to a free camera for debugging: `WASD` then pans the camera,
-and the player stands still. Press `F3` again and the camera glides back to the player. `Esc` quits.
+### Controls
 
-Run without a window (used by tests and CI):
+| Key | What it does |
+| --- | --- |
+| `W` `A` `S` `D` or the arrow keys | Walk |
+| Hold Left `Shift` | Run |
+| Mouse wheel | Zoom in and out |
+| `F2` | Turn the color grade on or off |
+| `F3` | Turn the free camera on or off (for debugging) |
+| `Esc` | Quit |
+
+The camera follows the player.
+In the free camera, `WASD` and the arrow keys pan the camera, and the player stands still.
+Press `F3` again, and the camera glides back to the player.
+
+To start the player somewhere else, give a ground point in map meters (x east, y north).
+If that spot is inside a building or another solid, the player starts at the closest free spot.
+
+```powershell
+build\debug\haganav.exe --player-at -156.8,134.7
+```
+
+Run without a window (used by tests and CI). The player walks a fixed route.
+The game checks that the player never ends up inside a solid and never moves faster than a run.
 
 ```powershell
 build\debug\haganav.exe --headless --frames 600
