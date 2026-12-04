@@ -319,9 +319,22 @@ def test_payload_text_stream_with_a_byte_order_mark_is_read(monkeypatch):
     assert guard_git.read_payload() == payload
 
 
-def test_hook_with_a_byte_order_mark_still_blocks_push_to_main(monkeypatch):
+def test_hook_with_a_byte_order_mark_checks_the_command(monkeypatch, capsys):
     payload = {"tool_input": {"command": "git push origin main"}, "cwd": START_DIR}
     data = b"\xef\xbb\xbf" + json.dumps(payload).encode("utf-8")
     monkeypatch.setattr(guard_git.subprocess, "run", FakeRun())
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(data), encoding="utf-8"))
     assert guard_git.main() == 2
+    # A crash also blocks (exit 2). The message proves the push rule ran.
+    err = capsys.readouterr().err
+    assert "Do not push to main" in err
+    assert "The hook failed" not in err
+
+
+def test_hook_with_a_byte_order_mark_allows_a_safe_command(monkeypatch):
+    # Before the fix, the mark crashed the hook, so even this was blocked.
+    payload = {"tool_input": {"command": "git status"}, "cwd": START_DIR}
+    data = b"\xef\xbb\xbf" + json.dumps(payload).encode("utf-8")
+    monkeypatch.setattr(guard_git.subprocess, "run", FakeRun())
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(data), encoding="utf-8"))
+    assert guard_git.main() == 0
