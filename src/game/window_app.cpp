@@ -4,6 +4,7 @@
 #include "core/fixed_timestep.hpp"
 #include "core/frame_stats.hpp"
 #include "core/input.hpp"
+#include "core/player.hpp"
 #include "game/asset_finder.hpp"
 #include "game/city_renderer.hpp"
 #include "game/grade_pass.hpp"
@@ -31,6 +32,8 @@ constexpr Color kGround{205, 192, 164, 255};
 constexpr Color kWall{120, 104, 86, 255};
 constexpr Color kCrate{232, 120, 52, 255};
 constexpr Color kOutline{40, 36, 44, 255};
+constexpr Color kPlayerBody{38, 34, 40, 255}; // the placeholder player: a dark cylinder
+constexpr Color kPlayerRim{226, 214, 186, 255};
 constexpr Color kHudText{240, 232, 214, 255};
 constexpr std::array<Color, 4> kBuildingPalette{{
     {94, 140, 136, 255},  // weathered teal
@@ -111,6 +114,20 @@ void waitForGpu() {
     // with MemFree when it goes out of scope.
     const std::unique_ptr<unsigned char, decltype(&MemFree)> pixel(rlReadScreenPixels(1, 1),
                                                                    &MemFree);
+}
+
+// A stand-in for the player until the real figure is drawn: a dark
+// cylinder as wide as the physics circle and about as tall as a person.
+// It shows where the body is. It has no face, so it does not show facing.
+// Call it inside BeginMode3D().
+void drawPlayer(const core::World& world, float alpha) {
+    constexpr float kHeight = 1.7F; // meters
+    constexpr int kSlices = 16;
+    const core::Vec2 at = core::lerp(world.previousPlayerPosition(), world.playerPosition(), alpha);
+    const Vector3 base = toRaylib(core::groundToRender(at, 0.0F));
+    DrawCylinder(base, core::kPlayerRadius, core::kPlayerRadius, kHeight, kSlices, kPlayerBody);
+    // A light rim, so the dark top stands out on dark asphalt.
+    DrawCylinderWires(base, core::kPlayerRadius, core::kPlayerRadius, kHeight, kSlices, kPlayerRim);
 }
 
 void drawWorld(const core::World& world, float alpha) {
@@ -234,9 +251,13 @@ int runWindowed(core::World& world, const core::CityMap* map, const ScreenshotSe
         ClearBackground(kSky);
         if (city) {
             city->draw(camera); // runs its own 3D passes, with the sun shadows
+            BeginMode3D(camera);
+            drawPlayer(world, alpha);
+            EndMode3D();
         } else {
             BeginMode3D(camera);
             drawWorld(world, alpha);
+            drawPlayer(world, alpha);
             EndMode3D();
         }
         // Grade the world image. Everything drawn after this stays crisp.
@@ -249,8 +270,8 @@ int runWindowed(core::World& world, const core::CityMap* map, const ScreenshotSe
         }
 
         const std::string place = map != nullptr ? map->city.name : std::string("test scene");
-        const std::string hud =
-            std::format("Haganav - {}   tick {}   WASD pan, wheel zoom", place, world.tick());
+        const std::string hud = std::format(
+            "Haganav - {}   tick {}   WASD walk, Shift run, wheel zoom", place, world.tick());
         // In a city the street plate holds the top-left corner, so this line
         // moves to the top right, under the frame counter.
         const int hudX = cityHud ? GetScreenWidth() - MeasureText(hud.c_str(), 20) - 12 : 12;

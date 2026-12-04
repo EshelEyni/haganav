@@ -2,6 +2,7 @@
 
 #include "core/camera_rig.hpp"
 #include "core/fixed_timestep.hpp"
+#include "core/player.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -13,8 +14,10 @@ namespace {
 
 constexpr float kStep = static_cast<float>(kSimStepSeconds);
 
-// Pan speed grows with zoom distance, so panning feels the same at any zoom.
-constexpr float kPanSpeedPerMeterOfDistance = 0.8F; // (m/s) per meter of distance
+// The point inside the box [min, max] that is closest to p.
+Vec2 clampToBox(Vec2 p, Vec2 min, Vec2 max) {
+    return {std::clamp(p.x, min.x, max.x), std::clamp(p.y, min.y, max.y)};
+}
 
 } // namespace
 
@@ -58,14 +61,11 @@ World::World() : buildings_(makeTestScene()) {
     // It starts in the street between the first two columns of blocks.
     crate_ = physics_.addDynamicBox({-45.0F, -90.0F}, crateHalfSize(), {9.0F, 13.0F}, 1.0F);
     previousCratePosition_ = cratePosition().value_or(Vec2{});
+
+    addPlayer(kTestPlayerStart);
 }
 
-World::World(const CityMap& map)
-    : areaMin_(map.city.boundsMin), areaMax_(map.city.boundsMax),
-      // Start at the city center (the map origin), or as close as the bounds allow.
-      cameraFocus_{std::clamp(0.0F, map.city.boundsMin.x, map.city.boundsMax.x),
-                   std::clamp(0.0F, map.city.boundsMin.y, map.city.boundsMax.y)},
-      previousCameraFocus_(cameraFocus_) {
+World::World(const CityMap& map) : areaMin_(map.city.boundsMin), areaMax_(map.city.boundsMax) {
     // The camera distance is not set here, so it keeps its default from
     // world.hpp. The city opens at the same close, straight-down view as play.
 
@@ -73,31 +73,50 @@ World::World(const CityMap& map)
     // static shapes go in first, as PhysicsWorld::addStaticBody() asks.
     solids_ = makeCollisionMap(map);
     colliders_ = addCityColliders(physics_, *solids_);
+
+    // For now the player starts at the city center (the map origin), or as
+    // close as the bounds allow. That spot may be inside a building. A later
+    // issue picks a real spot on a sidewalk.
+    addPlayer(clampToBox({0.0F, 0.0F}, areaMin_, areaMax_));
+}
+
+void World::addPlayer(Vec2 start) {
+    player_ = physics_.addDynamicCircle(start, kPlayerRadius, kPlayerDensity);
+    playerPosition_ = physics_.position(player_);
+    previousPlayerPosition_ = playerPosition_;
+    cameraFocus_ = clampToBox(playerPosition_, areaMin_, areaMax_);
+    previousCameraFocus_ = cameraFocus_;
 }
 
 void World::update(const InputState& input) {
     previousCameraFocus_ = cameraFocus_;
     previousCameraDistance_ = cameraDistance_;
     previousCratePosition_ = cratePosition().value_or(Vec2{});
+    previousPlayerPosition_ = playerPosition_;
+    previousPlayerFacing_ = playerFacing_;
 
     cameraDistance_ = applyZoom(cameraDistance_, input.zoom);
 
-    // Each axis is clamped on its own, not with clampMove(). So a diagonal
-    // pan is still a little faster than a straight one, exactly as before.
-    // Only the camera pans for now. The player will use clampMove() later.
-    const float panX = std::clamp(input.move.x, -1.0F, 1.0F);
-    const float panY = std::clamp(input.move.y, -1.0F, 1.0F);
-    const float speed = cameraDistance_ * kPanSpeedPerMeterOfDistance;
-    cameraFocus_.x = std::clamp(cameraFocus_.x + (panX * speed * kStep), areaMin_.x, areaMax_.x);
-    cameraFocus_.y = std::clamp(cameraFocus_.y + (panY * speed * kStep), areaMin_.y, areaMax_.y);
+    // Speed up or slow down toward the velocity the input asks for. Start
+    // from the body's real velocity, not the one we asked for last step.
+    // When a wall stops the player, Box2D removes the speed into the wall,
+    // so the player does not keep pressing on it at full speed.
+    const Vec2 wanted = targetVelocity(input.move, input.run);
+    physics_.setVelocity(player_, approachVelocity(physics_.velocity(player_), wanted, kStep));
+    playerFacing_ = turnToward(playerFacing_, input.move, kStep);
 
     physics_.step(kStep);
+    playerPosition_ = physics_.position(player_);
+
+    // Until the follow camera lands, the camera simply sits over the player.
+    if (!cameraPinned_) {
+        cameraFocus_ = clampToBox(playerPosition_, areaMin_, areaMax_);
+    }
     ++tick_;
 }
 
 void World::placeCamera(Vec2 focus, float distance) {
-    cameraFocus_ = {std::clamp(focus.x, areaMin_.x, areaMax_.x),
-                    std::clamp(focus.y, areaMin_.y, areaMax_.y)};
+    cameraFocus_ = clampToBox(focus, areaMin_, areaMax_);
     cameraDistance_ = std::clamp(distance, kCameraMinDistance, kCameraMaxDistance);
     previousCameraFocus_ = cameraFocus_;
     previousCameraDistance_ = cameraDistance_;
@@ -112,6 +131,11 @@ StartCameraClamps placeStartCamera(World& world, std::optional<Vec2> lookAt,
     // value_or() keeps the world's own start for the option that was not given.
     world.placeCamera(lookAt.value_or(world.cameraFocus()),
                       height.value_or(world.cameraDistance()));
+    // The camera stays on the asked place. --camera-height alone only zooms,
+    // so the camera still follows the player.
+    if (lookAt) {
+        world.pinCamera();
+    }
     // Exact == is right here. std::clamp returns its input unchanged when it
     // is in range, so any difference means the value really was clamped.
     const Vec2 focus = world.cameraFocus();
@@ -133,13 +157,23 @@ std::optional<Vec2> World::cratePosition() const {
 
 std::vector<std::string> World::checkInvariants() const {
     std::vector<std::string> broken;
-    if (!isFinite(cameraFocus_) || cameraFocus_.x < areaMin_.x || cameraFocus_.x > areaMax_.x ||
-        cameraFocus_.y < areaMin_.y || cameraFocus_.y > areaMax_.y) {
+    // A small local function. [this] lets it read the area of this world.
+    // NaN fails every comparison, so a broken point is never "inside".
+    const auto insideArea = [this](Vec2 p) {
+        return p.x >= areaMin_.x && p.x <= areaMax_.x && p.y >= areaMin_.y && p.y <= areaMax_.y;
+    };
+    if (!insideArea(cameraFocus_)) {
         broken.emplace_back("camera focus is outside the area or not finite");
     }
     if (!std::isfinite(cameraDistance_) || cameraDistance_ < kCameraMinDistance ||
         cameraDistance_ > kCameraMaxDistance) {
         broken.emplace_back("camera distance is out of range");
+    }
+    if (!insideArea(playerPosition_)) {
+        broken.emplace_back("player is outside the area or not finite");
+    }
+    if (physics_.shapesOn(player_) != 1) {
+        broken.emplace_back("player body is missing from the physics world");
     }
     if (const std::optional<Vec2> crate = cratePosition()) {
         if (!isFinite(*crate) || std::abs(crate->x) > kTestAreaHalfSize ||
@@ -149,7 +183,10 @@ std::vector<std::string> World::checkInvariants() const {
     }
     // Test scene: every building plus four walls plus the crate.
     // City: one static body holds every solid shape.
-    const int expectedBodies = solids_ ? 1 : static_cast<int>(buildings_.size()) + 4 + 1;
+    // Both: one more body for the player.
+    constexpr int kPlayerBodies = 1;
+    const int sceneBodies = solids_ ? 1 : static_cast<int>(buildings_.size()) + 4 + 1;
+    const int expectedBodies = sceneBodies + kPlayerBodies;
     if (physics_.bodyCount() != expectedBodies) {
         broken.emplace_back("physics body count does not match the scene");
     }

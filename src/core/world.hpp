@@ -30,9 +30,14 @@ inline constexpr float kTestAreaHalfSize = 120.0F;
 // Physics and drawing both use it, so they always match.
 inline constexpr float kTestWallThickness = 2.0F;
 
+// Where the player starts in the test scene: the crossroads in the middle,
+// with blocks on all four corners. A test proves it is clear of every box.
+inline constexpr Vec2 kTestPlayerStart{0.0F, 0.0F};
+
 // The whole game state. It runs in one of two modes:
 // - Test scene: some box buildings, walls, and one bouncing physics crate.
-// - City: a loaded city map. The camera can roam the whole map.
+// - City: a loaded city map. The player can walk the whole map.
+// In both, the player walks on foot and the camera follows the player.
 class World {
 public:
     // The test scene.
@@ -41,7 +46,9 @@ public:
     // A city. The world copies what it needs and keeps no reference to `map`.
     explicit World(const CityMap& map);
 
-    // Advances the world by exactly one fixed simulation step.
+    // Advances the world by exactly one fixed simulation step:
+    // the player's velocity comes from the input, then physics moves
+    // everything, then the camera catches up with the player.
     void update(const InputState& input);
 
     [[nodiscard]] std::uint64_t tick() const { return tick_; }
@@ -64,7 +71,22 @@ public:
     // inside the zoom limits. The move is instant: the previous state is set
     // too, so the renderer does not glide from the old place.
     // --look-at and --camera-height use it before the first step.
+    // On the next step the camera follows the player again, unless it is pinned.
     void placeCamera(Vec2 focus, float distance);
+
+    // Keeps the camera focus where it is: it stops following the player.
+    // Zoom still works. --look-at pins the camera, so a screenshot shows the
+    // place the agent asked for, wherever the player is.
+    void pinCamera() { cameraPinned_ = true; }
+    [[nodiscard]] bool cameraPinned() const { return cameraPinned_; }
+
+    // The player on foot, now and one step ago, so the renderer can
+    // interpolate. Position is in meters. Facing is in radians: 0 points
+    // east, pi/2 points north (see turnToward() in player.hpp).
+    [[nodiscard]] Vec2 playerPosition() const { return playerPosition_; }
+    [[nodiscard]] Vec2 previousPlayerPosition() const { return previousPlayerPosition_; }
+    [[nodiscard]] float playerFacing() const { return playerFacing_; }
+    [[nodiscard]] float previousPlayerFacing() const { return previousPlayerFacing_; }
 
     // The physics crate exists only in the test scene.
     [[nodiscard]] std::optional<Vec2> cratePosition() const;
@@ -81,9 +103,22 @@ public:
     [[nodiscard]] std::vector<std::string> checkInvariants() const;
 
 private:
+    // Adds the player's body at `start` and points the camera at it.
+    // Both constructors call it last, after every static shape, as
+    // PhysicsWorld::addStaticBody() asks.
+    void addPlayer(Vec2 start);
+
     std::vector<Building> buildings_;
     PhysicsWorld physics_;
     std::optional<b2BodyId> crate_;
+    // The World keeps only the id. The PhysicsWorld owns the body itself and
+    // destroys it with the Box2D world.
+    b2BodyId player_{};
+    Vec2 playerPosition_;
+    Vec2 previousPlayerPosition_;
+    float playerFacing_ = 0.0F; // east
+    float previousPlayerFacing_ = 0.0F;
+    bool cameraPinned_ = false;
     std::optional<CollisionMap> solids_;
     CityColliders colliders_;
     Vec2 areaMin_{-kTestAreaHalfSize, -kTestAreaHalfSize};

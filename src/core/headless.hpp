@@ -21,8 +21,9 @@ struct HeadlessReport {
     std::optional<Vec2> finalCratePosition; // empty in city mode
 };
 
-// The scripted input for a given frame. It pans the camera in a slow square
-// and zooms now and then, so headless runs exercise the input path.
+// The scripted input for a given frame. It walks the player in a square,
+// runs every second lap, and zooms now and then, so headless runs exercise
+// the input path.
 [[nodiscard]] InputState scriptedInput(std::uint64_t frame);
 
 // An extra invariant check. It gets the world and the frame number, and

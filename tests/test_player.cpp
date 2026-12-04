@@ -1,0 +1,380 @@
+#include "core/fixed_timestep.hpp"
+#include "core/headless.hpp"
+#include "core/input.hpp"
+#include "core/map/city_map.hpp"
+#include "core/player.hpp"
+#include "core/world.hpp"
+
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <numbers>
+#include <vector>
+
+using namespace haganav::core;
+
+namespace {
+
+constexpr float kStep = static_cast<float>(kSimStepSeconds);
+constexpr int kStepsPerSecond = kSimHz;
+constexpr float kPi = std::numbers::pi_v<float>;
+constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
+
+// Box2D lets a body rest a few millimeters into a wall. Checks on a pushed
+// body allow this much.
+constexpr float kSkin = 0.02F;
+
+float length(Vec2 v) {
+    return std::hypot(v.x, v.y);
+}
+
+float distance(Vec2 a, Vec2 b) {
+    return length({b.x - a.x, b.y - a.y});
+}
+
+InputState moving(Vec2 move, bool run = false) {
+    InputState input;
+    input.move = move;
+    input.run = run;
+    return input;
+}
+
+// Feeds the same input to the world for `seconds`.
+void hold(World& world, const InputState& input, float seconds) {
+    const int steps = static_cast<int>(std::lround(seconds * static_cast<float>(kStepsPerSecond)));
+    for (int i = 0; i < steps; ++i) {
+        world.update(input);
+    }
+}
+
+// A city with no buildings: open ground in every direction from the start.
+CityMap openCity() {
+    CityMap map;
+    map.attribution = "Map data (c) OpenStreetMap contributors, ODbL";
+    map.city.boundsMin = {-100.0F, -100.0F};
+    map.city.boundsMax = {100.0F, 100.0F};
+    return map;
+}
+
+} // namespace
+
+// --- targetVelocity ---------------------------------------------------------
+
+TEST_CASE("targetVelocity walks, runs, and stands still") {
+    const Vec2 walk = targetVelocity({1.0F, 0.0F}, false);
+    CHECK(walk.x == doctest::Approx(kWalkSpeed));
+    CHECK(walk.y == doctest::Approx(0.0F));
+
+    const Vec2 run = targetVelocity({0.0F, -1.0F}, true);
+    CHECK(run.x == doctest::Approx(0.0F));
+    CHECK(run.y == doctest::Approx(-kRunSpeed));
+
+    const Vec2 still = targetVelocity({0.0F, 0.0F}, true);
+    CHECK(length(still) == 0.0F);
+}
+
+TEST_CASE("targetVelocity is not faster on a diagonal") {
+    CHECK(length(targetVelocity({1.0F, 1.0F}, false)) == doctest::Approx(kWalkSpeed));
+    CHECK(length(targetVelocity({-1.0F, 1.0F}, true)) == doctest::Approx(kRunSpeed));
+}
+
+TEST_CASE("targetVelocity turns bad input into standing still") {
+    CHECK(length(targetVelocity({kNaN, 1.0F}, false)) == 0.0F);
+}
+
+// --- approachVelocity -------------------------------------------------------
+
+TEST_CASE("approachVelocity reaches full run speed in about kTimeToFullSpeed") {
+    const Vec2 target{kRunSpeed, 0.0F};
+    Vec2 v{};
+    int steps = 0;
+    while ((v.x != target.x || v.y != target.y) && steps < 100) {
+        const Vec2 next = approachVelocity(v, target, kStep);
+        CHECK(next.x > v.x);       // always speeding up
+        CHECK(next.x <= target.x); // never past the target
+        v = next;
+        ++steps;
+    }
+    const float seconds = static_cast<float>(steps) * kStep;
+    CHECK(seconds <= kTimeToFullSpeed + kStep);
+    CHECK(seconds >= kTimeToFullSpeed - kStep);
+}
+
+TEST_CASE("approachVelocity slows down to a stop") {
+    Vec2 v{0.0F, kWalkSpeed};
+    for (int i = 0; i < kStepsPerSecond; ++i) {
+        v = approachVelocity(v, {}, kStep);
+    }
+    CHECK(v.x == 0.0F);
+    CHECK(v.y == 0.0F);
+}
+
+TEST_CASE("approachVelocity changes by at most kPlayerAcceleration * dt") {
+    // A full turn around: from east to west at run speed.
+    const Vec2 next = approachVelocity({kRunSpeed, 0.0F}, {-kRunSpeed, 0.0F}, kStep);
+    CHECK(next.x == doctest::Approx(kRunSpeed - (kPlayerAcceleration * kStep)));
+    CHECK(next.y == doctest::Approx(0.0F));
+
+    // Close enough: it lands exactly on the target.
+    const Vec2 close = approachVelocity({1.0F, 1.0F}, {1.01F, 1.0F}, kStep);
+    CHECK(close.x == 1.01F);
+    CHECK(close.y == 1.0F);
+
+    // No time passes: no change.
+    const Vec2 frozen = approachVelocity({1.0F, 2.0F}, {5.0F, 5.0F}, 0.0F);
+    CHECK(frozen.x == 1.0F);
+    CHECK(frozen.y == 2.0F);
+}
+
+TEST_CASE("approachVelocity drops a broken velocity") {
+    const Vec2 v = approachVelocity({kNaN, 0.0F}, {kWalkSpeed, 0.0F}, kStep);
+    CHECK(v.x == kWalkSpeed);
+    CHECK(v.y == 0.0F);
+}
+
+// --- turnToward -------------------------------------------------------------
+
+TEST_CASE("turnToward keeps the facing with no move input") {
+    CHECK(turnToward(1.0F, {0.0F, 0.0F}, kStep) == 1.0F);
+    CHECK(turnToward(1.0F, {kNaN, 0.0F}, kStep) == 1.0F);
+}
+
+TEST_CASE("turnToward turns at a capped rate, then faces the move direction") {
+    // From east to north is a quarter turn: pi/2 radians.
+    const float first = turnToward(0.0F, {0.0F, 1.0F}, kStep);
+    CHECK(first == doctest::Approx(kTurnRate * kStep));
+
+    float facing = 0.0F;
+    for (int i = 0; i < kStepsPerSecond; ++i) {
+        facing = turnToward(facing, {0.0F, 1.0F}, kStep);
+    }
+    CHECK(facing == doctest::Approx(kPi / 2.0F));
+}
+
+TEST_CASE("turnToward takes the short way round") {
+    // Facing a little north of west, turning to a little south of west.
+    // The short way crosses west (pi) and keeps going counter-clockwise.
+    // The long way would sweep through east.
+    const float start = kPi - 0.1F;
+    const Vec2 slightlySouthOfWest{std::cos(-kPi + 0.1F), std::sin(-kPi + 0.1F)};
+    const float next = turnToward(start, slightlySouthOfWest, kStep);
+    // One step turns 0.2 rad at 12 rad/s, so it gets all the way there.
+    CHECK(next == doctest::Approx(-kPi + 0.1F));
+
+    // A bigger turn over the same seam: one capped step past pi wraps to
+    // the negative side.
+    const float wrapped = turnToward(kPi - 0.05F, {0.0F, -1.0F}, kStep);
+    CHECK(wrapped < 0.0F);
+    CHECK(wrapped == doctest::Approx(kPi - 0.05F + (kTurnRate * kStep) - (2.0F * kPi)));
+}
+
+TEST_CASE("turnToward always gives an angle between -pi and pi") {
+    float facing = 0.0F;
+    const std::vector<Vec2> directions{{-1, 0}, {0, -1}, {1, 1}, {-1, -1}, {1, -1}, {-1, 0.01F}};
+    for (int lap = 0; lap < 3; ++lap) {
+        for (const Vec2 d : directions) {
+            for (int i = 0; i < 20; ++i) {
+                facing = turnToward(facing, d, kStep);
+                CHECK(facing >= -kPi);
+                CHECK(facing <= kPi);
+            }
+        }
+    }
+}
+
+TEST_CASE("turnToward recovers from a broken facing") {
+    CHECK(turnToward(kNaN, {0.0F, 1.0F}, kStep) == doctest::Approx(kPi / 2.0F));
+}
+
+// --- the player in the world ------------------------------------------------
+
+TEST_CASE("the test scene's start is clear of every box") {
+    const World world;
+    const Vec2 start = world.playerPosition();
+    CHECK(start.x == kTestPlayerStart.x);
+    CHECK(start.y == kTestPlayerStart.y);
+    for (const Building& b : world.buildings()) {
+        // The gap between the circle's center and the box, on each axis.
+        // Zero on an axis where the center is within the box's span.
+        const float gapX = std::max(0.0F, std::abs(start.x - b.center.x) - (b.size.x / 2.0F));
+        const float gapY = std::max(0.0F, std::abs(start.y - b.center.y) - (b.size.y / 2.0F));
+        CHECK(length({gapX, gapY}) > kPlayerRadius);
+    }
+    // The edge walls stand just outside the area.
+    CHECK(std::abs(start.x) + kPlayerRadius < kTestAreaHalfSize);
+    CHECK(std::abs(start.y) + kPlayerRadius < kTestAreaHalfSize);
+    CHECK(world.checkInvariants().empty());
+}
+
+TEST_CASE("holding a move key for 1 s covers about one second of speed") {
+    SUBCASE("walk") {
+        World world;
+        hold(world, moving({1.0F, 0.0F}), 1.0F);
+        const Vec2 end = world.playerPosition();
+        // A little less than kWalkSpeed: the first few steps speed up.
+        CHECK(end.x > 0.9F * kWalkSpeed);
+        CHECK(end.x < kWalkSpeed);
+        CHECK(end.y == doctest::Approx(0.0F));
+    }
+    SUBCASE("run") {
+        World world;
+        hold(world, moving({1.0F, 0.0F}, true), 1.0F);
+        const Vec2 end = world.playerPosition();
+        CHECK(end.x > 0.9F * kRunSpeed);
+        CHECK(end.x < kRunSpeed);
+        CHECK(end.y == doctest::Approx(0.0F));
+    }
+}
+
+TEST_CASE("walking diagonally is not faster than walking straight") {
+    World straight;
+    World diagonal;
+    hold(straight, moving({0.0F, 1.0F}), 1.0F);
+    hold(diagonal, moving({1.0F, 1.0F}), 1.0F);
+    const float straightDistance = distance(kTestPlayerStart, straight.playerPosition());
+    const float diagonalDistance = distance(kTestPlayerStart, diagonal.playerPosition());
+    CHECK(diagonalDistance == doctest::Approx(straightDistance));
+    CHECK(diagonalDistance <= straightDistance + 1.0e-4F);
+}
+
+TEST_CASE("releasing the keys brings the player to a stop") {
+    World world;
+    hold(world, moving({0.0F, -1.0F}, true), 1.0F);
+    const Vec2 released = world.playerPosition();
+    hold(world, InputState{}, 0.5F);
+    // Slowing down takes kTimeToFullSpeed, so the player slides only a little.
+    CHECK(distance(released, world.playerPosition()) < kRunSpeed * kTimeToFullSpeed);
+    // And then it stands still.
+    const Vec2 stopped = world.playerPosition();
+    hold(world, InputState{}, 0.5F);
+    CHECK(world.playerPosition().x == stopped.x);
+    CHECK(world.playerPosition().y == stopped.y);
+}
+
+TEST_CASE("the player turns to face the way it walks") {
+    World world;
+    CHECK(world.playerFacing() == 0.0F); // starts facing east
+    hold(world, moving({0.0F, 1.0F}), 0.5F);
+    CHECK(world.playerFacing() == doctest::Approx(kPi / 2.0F));
+    CHECK(world.previousPlayerFacing() == doctest::Approx(kPi / 2.0F));
+
+    // Standing still keeps the facing.
+    hold(world, InputState{}, 0.5F);
+    CHECK(world.playerFacing() == doctest::Approx(kPi / 2.0F));
+}
+
+TEST_CASE("walking into a building leaves the player outside, touching its wall") {
+    World world;
+    // Building 10 stands north-east of the start. Its south wall faces the
+    // east-west street that the player starts on.
+    REQUIRE(world.buildings().size() > 10);
+    const Building& b = world.buildings()[10];
+    const float southWall = b.center.y - (b.size.y / 2.0F);
+    const float westWall = b.center.x - (b.size.x / 2.0F);
+    const float eastWall = b.center.x + (b.size.x / 2.0F);
+
+    // Run east along the street until the player is under the building,
+    // then stop.
+    hold(world, moving({1.0F, 0.0F}, true), 2.0F);
+    hold(world, InputState{}, 0.2F);
+    const float x = world.playerPosition().x;
+    REQUIRE(x > westWall + 1.0F);
+    REQUIRE(x < eastWall - 1.0F);
+    REQUIRE(world.playerPosition().y + kPlayerRadius < southWall);
+
+    // Run most of the way, then walk north into the wall for 3 s.
+    hold(world, moving({0.0F, 1.0F}, true), 1.0F);
+    hold(world, moving({0.0F, 1.0F}), 3.0F);
+    const Vec2 end = world.playerPosition();
+    CHECK(end.y + kPlayerRadius <= southWall + kSkin); // outside, at most a skin into the wall
+    CHECK(end.y + kPlayerRadius >= southWall - kSkin); // and touching it
+    CHECK(end.x == doctest::Approx(x));                // no sideways drift
+    CHECK(world.checkInvariants().empty());
+}
+
+TEST_CASE("the player slides along a long wall made of many triangles") {
+    // One long, low building. Its south wall runs along y = 1 from x = -20
+    // to x = 60, with a corner every 8 m. Box2D shapes must be convex, so
+    // the footprint is cut into triangles, and the wall is shared by many
+    // of them. A circle that slides along such a wall can catch on the
+    // corners where two triangles meet. This test makes sure it does not.
+    CityMap map = openCity();
+    MapBuilding wall;
+    wall.height = 6.0F;
+    for (float x = -20.0F; x <= 60.0F; x += 8.0F) {
+        wall.footprint.push_back({x, 1.0F});
+    }
+    wall.footprint.push_back({60.0F, 9.0F});
+    wall.footprint.push_back({-20.0F, 9.0F});
+    map.buildings.push_back(wall);
+
+    World world(map);
+    REQUIRE(world.colliders().triangleShapes >= 8); // the wall really is many triangles
+    REQUIRE(world.playerPosition().y + kPlayerRadius < 1.0F);
+
+    // Run north-east: north presses into the wall, east slides along it.
+    const InputState northEast = moving({1.0F, 1.0F}, true);
+    const float alongSpeed = kRunSpeed / std::numbers::sqrt2_v<float>;
+    hold(world, northEast, 1.0F); // reach the wall and settle on it
+    REQUIRE(std::abs(world.playerPosition().y + kPlayerRadius - 1.0F) < kSkin);
+
+    // Slide 7 s, past the corners at x = 4, 12, 20, 28 and 36.
+    const float startX = world.playerPosition().x;
+    constexpr int kSlideSteps = 7 * kStepsPerSecond;
+    float slowestStep = std::numeric_limits<float>::max();
+    float lowestY = world.playerPosition().y;
+    float highestY = world.playerPosition().y;
+    for (int i = 0; i < kSlideSteps; ++i) {
+        world.update(northEast);
+        const Vec2 now = world.playerPosition();
+        slowestStep = std::min(slowestStep, now.x - world.previousPlayerPosition().x);
+        lowestY = std::min(lowestY, now.y);
+        highestY = std::max(highestY, now.y);
+    }
+    // A snag would show as a step much slower than the rest, or as a bump
+    // that pushes the player away from the wall. In fact Box2D gives a tiny
+    // bump at each corner: about 5% slower for one step and under 1 cm out.
+    const float freeStep = alongSpeed * kStep;
+    CHECK(slowestStep > 0.9F * freeStep);
+    CHECK(highestY + kPlayerRadius <= 1.0F + kSkin); // never inside the wall
+    CHECK(lowestY + kPlayerRadius > 1.0F - kSkin);   // never pushed off it
+    // Over the whole slide, the corners cost less than 1% of the distance.
+    const float slid = world.playerPosition().x - startX;
+    CHECK(slid > 0.99F * freeStep * static_cast<float>(kSlideSteps));
+    CHECK(world.playerPosition().x > 36.0F);
+    CHECK(world.checkInvariants().empty());
+}
+
+TEST_CASE("two worlds fed the same input end in exactly the same place") {
+    World a;
+    World b;
+    for (std::uint64_t frame = 0; frame < 600; ++frame) {
+        // The headless script walks and runs a square. Add a diagonal so
+        // clampMove() and the turn both get work.
+        InputState input = scriptedInput(frame);
+        if (frame % 7 == 0) {
+            input.move.x += 1.0F;
+        }
+        a.update(input);
+        b.update(input);
+    }
+    // Exact equality on purpose: the same inputs must give the same bits.
+    CHECK(a.playerPosition().x == b.playerPosition().x);
+    CHECK(a.playerPosition().y == b.playerPosition().y);
+    CHECK(a.playerFacing() == b.playerFacing());
+    // The player really went somewhere.
+    CHECK(distance(kTestPlayerStart, a.playerPosition()) > 1.0F);
+}
+
+TEST_CASE("the player starts at the city origin and walks on open ground") {
+    World world(openCity());
+    CHECK(world.playerPosition().x == 0.0F);
+    CHECK(world.playerPosition().y == 0.0F);
+    hold(world, moving({-1.0F, 0.0F}), 1.0F);
+    CHECK(world.playerPosition().x < -0.9F * kWalkSpeed);
+    CHECK(world.playerPosition().y == 0.0F);
+    CHECK(world.checkInvariants().empty());
+}

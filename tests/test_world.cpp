@@ -1,3 +1,4 @@
+#include "core/player.hpp"
 #include "core/world.hpp"
 
 #include <doctest/doctest.h>
@@ -22,53 +23,49 @@ TEST_CASE("a new world is healthy") {
     CHECK(world.checkInvariants().empty());
 }
 
-TEST_CASE("update advances the tick and pans the camera") {
+TEST_CASE("update advances the tick, and the camera follows the player") {
     World world;
+    CHECK(world.cameraFocus().x == world.playerPosition().x);
+    CHECK(world.cameraFocus().y == world.playerPosition().y);
     InputState east;
     east.move.x = 1.0F;
     for (int i = 0; i < 30; ++i) {
         world.update(east);
     }
     CHECK(world.tick() == 30);
-    CHECK(world.cameraFocus().x > 0.0F);
-    CHECK(world.cameraFocus().y == doctest::Approx(0.0F));
-    CHECK(world.previousCameraFocus().x < world.cameraFocus().x);
+    CHECK(world.playerPosition().x > 0.0F);
+    CHECK(world.previousPlayerPosition().x < world.playerPosition().x);
+    // The camera sits right over the player, now and one step ago.
+    CHECK(world.cameraFocus().x == world.playerPosition().x);
+    CHECK(world.cameraFocus().y == world.playerPosition().y);
+    CHECK(world.previousCameraFocus().x == world.previousPlayerPosition().x);
 }
 
-TEST_CASE("the camera cannot leave the test area") {
+TEST_CASE("the player cannot leave the test area") {
     World world;
     InputState north;
     north.move.y = 1.0F;
-    for (int i = 0; i < 6000; ++i) {
+    north.run = true;
+    // 25 s of running north up the middle street, more than enough to
+    // reach the north wall 120 m away.
+    for (int i = 0; i < 1500; ++i) {
         world.update(north);
     }
-    CHECK(world.cameraFocus().y == doctest::Approx(kTestAreaHalfSize));
+    // It rests against the north wall, at most a skin of 2 cm into it.
+    const float top = world.playerPosition().y + kPlayerRadius;
+    CHECK(top <= kTestAreaHalfSize + 0.02F);
+    CHECK(top > kTestAreaHalfSize - 0.02F);
+    CHECK(world.cameraFocus().y == world.playerPosition().y);
     CHECK(world.checkInvariants().empty());
 }
 
-TEST_CASE("pan speed scales with zoom") {
-    // Zoom all the way in on one world and all the way out on the other,
-    // then pan both east for one step.
-    World close;
-    World far;
+TEST_CASE("the wheel zooms the camera while it follows the player") {
+    World world;
     InputState zoomIn;
-    zoomIn.zoom = 1000.0F;
-    InputState zoomOut;
-    zoomOut.zoom = -1000.0F;
-    close.update(zoomIn);
-    far.update(zoomOut);
-
-    InputState east;
-    east.move.x = 1.0F;
-    close.update(east);
-    far.update(east);
-
-    const float closeStep = close.cameraFocus().x - close.previousCameraFocus().x;
-    const float farStep = far.cameraFocus().x - far.previousCameraFocus().x;
-    CHECK(closeStep > 0.0F);
-    // Twice the distance gives twice the speed, so the screen scrolls at
-    // the same rate at every zoom.
-    CHECK(farStep / closeStep == doctest::Approx(far.cameraDistance() / close.cameraDistance()));
+    zoomIn.zoom = 1.0F;
+    world.update(zoomIn);
+    CHECK(world.cameraDistance() < kCameraDefaultDistance);
+    CHECK(world.previousCameraDistance() == kCameraDefaultDistance);
 }
 
 TEST_CASE("the crate moves") {
@@ -90,7 +87,7 @@ CityMap smallCity() {
     map.city.boundsMax = {800.0F, 600.0F};
     MapBuilding b;
     b.height = 9.0F;
-    b.footprint = {{0, 0}, {10, 0}, {10, 10}};
+    b.footprint = {{20, 0}, {30, 0}, {30, 10}}; // clear of the player's start at the origin
     map.buildings.push_back(b);
     Road r;
     r.width = 6.0F;
@@ -103,6 +100,8 @@ CityMap smallCity() {
 
 TEST_CASE("a city world starts at the city center with no crate") {
     const World world(smallCity());
+    CHECK(world.playerPosition().x == doctest::Approx(0.0F));
+    CHECK(world.playerPosition().y == doctest::Approx(0.0F));
     CHECK(world.cameraFocus().x == doctest::Approx(0.0F));
     CHECK(world.cameraFocus().y == doctest::Approx(0.0F));
     // The city opens at the default straight-down view.
@@ -113,17 +112,22 @@ TEST_CASE("a city world starts at the city center with no crate") {
     CHECK(world.checkInvariants().empty());
 }
 
-TEST_CASE("the camera can roam the whole city but not leave it") {
+TEST_CASE("the player can walk to the city edge but not past it") {
     World world(smallCity());
-    InputState northEast;
-    northEast.move.x = 1.0F;
-    northEast.move.y = 1.0F;
-    // 20 seconds: enough to cross 800 m at the default zoom's pan speed.
-    for (int i = 0; i < 1200; ++i) {
-        world.update(northEast);
+    InputState southWest;
+    southWest.move = {-1.0F, -1.0F};
+    southWest.run = true;
+    // 110 s of running: the player reaches the south edge (400 m away),
+    // then slides west along it to the corner (500 m away).
+    for (int i = 0; i < 6600; ++i) {
+        world.update(southWest);
     }
-    CHECK(world.cameraFocus().x == doctest::Approx(800.0F));
-    CHECK(world.cameraFocus().y == doctest::Approx(600.0F));
+    constexpr float kSkin = 0.02F; // Box2D lets a body rest this far into a wall
+    CHECK(world.playerPosition().x - kPlayerRadius >= -500.0F - kSkin);
+    CHECK(world.playerPosition().y - kPlayerRadius >= -400.0F - kSkin);
+    CHECK(world.playerPosition().x < -499.0F); // it really reached the corner
+    CHECK(world.playerPosition().y < -399.0F);
+    CHECK(world.cameraFocus().x == world.playerPosition().x);
     CHECK(world.checkInvariants().empty());
 }
 
@@ -157,10 +161,29 @@ TEST_CASE("placeCamera moves the camera at once") {
     CHECK(world.previousCameraDistance() == doctest::Approx(90.0F));
     CHECK(world.checkInvariants().empty());
 
-    // The camera stays put on later steps with no input.
+    // The camera is not pinned, so on the next step it is back over the
+    // player. The zoom stays.
+    CHECK_FALSE(world.cameraPinned());
     world.update({});
-    CHECK(world.cameraFocus().x == doctest::Approx(30.0F));
+    CHECK(world.cameraFocus().x == world.playerPosition().x);
+    CHECK(world.cameraFocus().y == world.playerPosition().y);
     CHECK(world.cameraDistance() == doctest::Approx(90.0F));
+}
+
+TEST_CASE("a pinned camera stays put while the player walks") {
+    World world;
+    world.placeCamera({30.0F, -40.0F}, 90.0F);
+    world.pinCamera();
+    CHECK(world.cameraPinned());
+    InputState east;
+    east.move.x = 1.0F;
+    for (int i = 0; i < 60; ++i) {
+        world.update(east);
+    }
+    CHECK(world.playerPosition().x > 1.0F);
+    CHECK(world.cameraFocus().x == 30.0F);
+    CHECK(world.cameraFocus().y == -40.0F);
+    CHECK(world.checkInvariants().empty());
 }
 
 TEST_CASE("placeCamera keeps the camera inside the area and the zoom limits") {
@@ -185,6 +208,7 @@ TEST_CASE("placeStartCamera reports only the values it had to clamp") {
         CHECK_FALSE(clamps.height);
         CHECK(world.cameraFocus().x == focus.x);
         CHECK(world.cameraDistance() == kCameraDefaultDistance);
+        CHECK_FALSE(world.cameraPinned()); // the camera follows the player
     }
     SUBCASE("values in range are used as given") {
         World world;
@@ -193,6 +217,7 @@ TEST_CASE("placeStartCamera reports only the values it had to clamp") {
         CHECK_FALSE(clamps.height);
         CHECK(world.cameraFocus().x == 30.0F);
         CHECK(world.cameraDistance() == 90.0F);
+        CHECK(world.cameraPinned()); // --look-at keeps the camera on its place
     }
     SUBCASE("a look-at point outside the area is clamped") {
         World world;
@@ -208,5 +233,6 @@ TEST_CASE("placeStartCamera reports only the values it had to clamp") {
         CHECK_FALSE(clamps.focus);
         REQUIRE(clamps.height);
         CHECK(*clamps.height == kCameraMinDistance);
+        CHECK_FALSE(world.cameraPinned()); // --camera-height alone only zooms
     }
 }

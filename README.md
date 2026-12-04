@@ -39,7 +39,8 @@ Run the game:
 build\debug\haganav.exe
 ```
 
-Controls (test scene): `WASD` or arrow keys move the camera. The mouse wheel zooms. `Esc` quits.
+Controls: `WASD` or arrow keys walk. Hold Left `Shift` to run. The camera follows the player.
+The mouse wheel zooms. `Esc` quits.
 
 Run without a window (used by tests and CI):
 
