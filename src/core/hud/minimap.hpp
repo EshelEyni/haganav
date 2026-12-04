@@ -70,4 +70,21 @@ struct MinimapImage {
 // ground point. It is empty when the ray never reaches the ground.
 [[nodiscard]] std::optional<Vec2> rayGroundHit(Vec3 origin, Vec3 direction);
 
+// The player marker on the minimap: an arrow head with a notch at the back.
+// Each corner is an offset in screen pixels (at HUD scale 1) from the
+// minimap center. Screen x grows to the right and screen y grows down.
+struct MinimapArrow {
+    Vec2 tip;
+    Vec2 left;
+    Vec2 notch;
+    Vec2 right;
+};
+
+// The arrow turned to point the way the player faces. `facing` is in
+// radians, as in turnToward(): 0 points east (right on the minimap) and
+// pi/2 points north (up). Turning keeps the corner order, so the two
+// triangles (tip, left, notch) and (tip, notch, right) stay
+// counter-clockwise on screen.
+[[nodiscard]] MinimapArrow minimapArrow(float facing);
+
 } // namespace haganav::core

@@ -156,3 +156,44 @@ TEST_CASE("a ray that points down hits the ground; others miss") {
     CHECK_FALSE(rayGroundHit({0, 10, 0}, {1, 0, 0}));  // flat
     CHECK_FALSE(rayGroundHit({0, -1, 0}, {0, -1, 0})); // starts below ground
 }
+
+TEST_CASE("the minimap arrow points the way the player faces") {
+    constexpr float kPi = std::numbers::pi_v<float>;
+    // Screen y grows down, so north is -y on the minimap.
+    const MinimapArrow north = minimapArrow(kPi / 2.0F);
+    CHECK(north.tip.x == doctest::Approx(0.0F).epsilon(1e-5));
+    CHECK(north.tip.y == doctest::Approx(-9.0F));
+    // Facing north, the left corner is on the left (-x) and the right on the right.
+    CHECK(north.left.x == doctest::Approx(-7.0F));
+    CHECK(north.left.y == doctest::Approx(7.0F));
+    CHECK(north.right.x == doctest::Approx(7.0F));
+    CHECK(north.notch.y == doctest::Approx(3.0F));
+
+    const MinimapArrow east = minimapArrow(0.0F);
+    CHECK(east.tip.x == doctest::Approx(9.0F));
+    CHECK(east.tip.y == doctest::Approx(0.0F));
+    // Facing east, the player's left hand points north (up, -y).
+    CHECK(east.left.y == doctest::Approx(-7.0F));
+    CHECK(east.right.y == doctest::Approx(7.0F));
+
+    const MinimapArrow southWest = minimapArrow(-3.0F * kPi / 4.0F);
+    CHECK(southWest.tip.x < 0.0F); // west: left on screen
+    CHECK(southWest.tip.y > 0.0F); // south: down on screen
+}
+
+TEST_CASE("the minimap arrow's triangles stay counter-clockwise at every facing") {
+    // raylib skips a triangle whose corners go the wrong way round. Turning
+    // the arrow must not flip its triangles. The sign of the signed area
+    // tells which way the corners go, so it must match the unturned arrow.
+    const MinimapArrow n = minimapArrow(std::numbers::pi_v<float> / 2.0F);
+    const float northArea = signedArea(std::vector<Vec2>{n.tip, n.left, n.notch});
+    for (int i = 0; i < 16; ++i) {
+        const float facing = static_cast<float>(i) * std::numbers::pi_v<float> / 8.0F;
+        const MinimapArrow a = minimapArrow(facing);
+        const float firstArea = signedArea(std::vector<Vec2>{a.tip, a.left, a.notch});
+        const float secondArea = signedArea(std::vector<Vec2>{a.tip, a.notch, a.right});
+        CHECK((firstArea > 0.0F) == (northArea > 0.0F));
+        CHECK((secondArea > 0.0F) == (northArea > 0.0F));
+        CHECK(std::abs(firstArea) == doctest::Approx(std::abs(northArea))); // same shape
+    }
+}
