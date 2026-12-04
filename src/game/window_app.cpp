@@ -293,10 +293,10 @@ int runWindowed(core::World& world, const core::CityMap* map, const core::CityPr
         }
 
         const std::string place = map != nullptr ? map->city.name : std::string("test scene");
-        const std::string hud =
-            std::format("Haganav - {}   tick {}   WASD walk, Shift run, wheel zoom, F2 color grade, "
-                        "F3 free camera",
-                        place, world.tick());
+        const std::string hud = std::format(
+            "Haganav - {}   tick {}   WASD walk, Shift run, wheel zoom, F2 color grade, "
+            "F3 free camera",
+            place, world.tick());
         // In a city the street plate holds the top-left corner, so this line
         // moves to the top right, under the frame counter.
         const int hudX = cityHud ? GetScreenWidth() - MeasureText(hud.c_str(), 20) - 12 : 12;
