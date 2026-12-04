@@ -58,4 +58,9 @@ float turnToward(float facing, Vec2 direction, float dt) {
     return wrapAngle(facing + std::copysign(maxTurn, turn));
 }
 
+float lerpFacing(float from, float to, float t) {
+    // The same short-way trick as turnToward(): wrap the turn first.
+    return wrapAngle(from + (wrapAngle(to - from) * t));
+}
+
 } // namespace haganav::core
