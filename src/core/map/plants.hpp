@@ -9,6 +9,7 @@
 
 #include "core/map/city_map.hpp"
 #include "core/map/city_mesh.hpp"
+#include "core/map/garden_wall.hpp"
 #include "core/math.hpp"
 
 #include <cstdint>
@@ -44,6 +45,7 @@ inline constexpr float kPlantSpacing = 6.5F;   // between planting spots, before
 inline constexpr float kPlantJitter = 2.5F;    // each spot moves up to this far on each axis
 inline constexpr float kGardenReach = 20.0F;   // a spot this close to a building's box is a garden
 inline constexpr float kWallGap = 1.0F;        // from a trunk to the nearest building wall
+inline constexpr float kGardenWallGap = 0.5F;  // from a plant's foot to a garden wall's center line
 inline constexpr float kSidewalkGap = 0.6F;    // from a trunk to the nearest sidewalk edge
 inline constexpr float kRoadEdgeGap = 0.3F;    // from a canopy's edge to the road's edge
 inline constexpr float kStreetEdgeBand = 2.5F; // palms like spots this close to a sidewalk
@@ -57,7 +59,8 @@ inline constexpr float kStreetEdgeBand = 2.5F; // palms like spots this close to
 // Grows plants over a city. Gardens near buildings get trees, bushes and
 // bougainvillea, and palms near the street. Parks and forests get trees.
 // Nothing grows on a road, on its sidewalk, inside or right against a
-// building, in water, or on farmland.
+// building, in or right against a garden wall, in water, or on farmland.
+// Place the walls first (placeGardenWalls), then pass them in here.
 //
 // It tries one spot per kPlantSpacing grid cell, moved a little at random.
 // The random numbers of a spot come from the seed and the spot's cell. So
@@ -66,7 +69,8 @@ inline constexpr float kStreetEdgeBand = 2.5F; // palms like spots this close to
 // A uniform grid index (cells of a few dozen meters) lists the roads,
 // buildings and land use areas near each spot. Each spot then checks only
 // those, so the whole city takes a fraction of a second.
-[[nodiscard]] std::vector<Plant> placePlants(const CityMap& map, std::uint32_t seed);
+[[nodiscard]] std::vector<Plant> placePlants(const CityMap& map, std::uint32_t seed,
+                                             std::span<const GardenWall> walls = {});
 
 // The meshes that draw a set of plants. Positions are in render space.
 struct PlantMeshes {

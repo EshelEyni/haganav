@@ -122,6 +122,55 @@ float upwardArea(const MeshData& mesh, std::size_t i) {
                  ground(mesh.positions[(3 * i) + 2]));
 }
 
+// How many meters of wall w's center line lie beside wall o, less than
+// `gap` from its center line. A point is beside o when it is straight
+// across from some point of o. So two walls that meet end to end, or at a
+// T, barely count. It samples w every 5 cm.
+float lengthBeside(const GardenWall& w, const GardenWall& o, float gap) {
+    constexpr float kStep = 0.05F;
+    const Vec2 along{o.b.x - o.a.x, o.b.y - o.a.y};
+    const float squared = (along.x * along.x) + (along.y * along.y);
+    const float wallLength = std::hypot(w.b.x - w.a.x, w.b.y - w.a.y);
+    const int samples = std::max(1, static_cast<int>(wallLength / kStep));
+    int beside = 0;
+    for (int i = 0; i < samples; ++i) {
+        const Vec2 p = lerp(w.a, w.b, (static_cast<float>(i) + 0.5F) / static_cast<float>(samples));
+        // Where p falls along o: 0 at o.a, 1 at o.b.
+        const float t = (((p.x - o.a.x) * along.x) + ((p.y - o.a.y) * along.y)) / squared;
+        if (t >= 0.0F && t <= 1.0F && distanceToSegment(p, o.a, o.b) < gap) {
+            ++beside;
+        }
+    }
+    return wallLength * static_cast<float>(beside) / static_cast<float>(samples);
+}
+
+// The pairs of walls of two different houses that run side by side: they
+// are nearly parallel (under 30 degrees apart), and each has more than 1 m
+// beside the other, less than `gap` away. The walls are sorted from west to
+// east first, so each wall only checks the few that start before it ends.
+// That keeps a whole city fast.
+int sideBySidePairs(std::vector<GardenWall> walls, float gap) {
+    const auto west = [](const GardenWall& w) { return std::min(w.a.x, w.b.x); };
+    std::ranges::sort(walls, {}, west);
+    int pairs = 0;
+    for (std::size_t i = 0; i < walls.size(); ++i) {
+        const GardenWall& w = walls[i];
+        const float east = std::max(w.a.x, w.b.x) + gap;
+        for (std::size_t j = i + 1; j < walls.size() && west(walls[j]) <= east; ++j) {
+            const GardenWall& o = walls[j];
+            const Vec2 dw{w.b.x - w.a.x, w.b.y - w.a.y};
+            const Vec2 dobj{o.b.x - o.a.x, o.b.y - o.a.y};
+            // The sine of the angle between the walls, from the cross product.
+            const float sine = std::abs((dw.x * dobj.y) - (dw.y * dobj.x)) /
+                               (std::hypot(dw.x, dw.y) * std::hypot(dobj.x, dobj.y));
+            if (o.building != w.building && sine < 0.5F &&
+                std::min(lengthBeside(w, o, gap), lengthBeside(o, w, gap)) > 1.0F) {
+                ++pairs;
+            }
+        }
+    }
+    return pairs;
+}
 } // namespace
 
 TEST_CASE("segment distance is 0 where segments cross, and the gap elsewhere") {
@@ -284,6 +333,62 @@ TEST_CASE("neighbors with a narrow gap share one wall") {
     }
 }
 
+TEST_CASE("a side moves onto a nearly parallel neighbor wall, so there is one wall") {
+    // Two houses 9 m apart. Each wants a full 4 m yard, which would leave
+    // two walls 1 m apart with a thin alley between them. The second
+    // house's side moves onto the first house's wall instead.
+    CityMap map;
+    map.roads.push_back(road("residential", 7.0F, {{-60.0F, 0.0F}, {60.0F, 0.0F}}));
+    map.buildings.push_back(building("house", 6.0F, box(-14.5F, 10.0F, -4.5F, 20.0F)));
+    map.buildings.push_back(building("house", 6.0F, box(4.5F, 10.0F, 14.5F, 20.0F)));
+    // A third house 9 m east of the second, turned by 4 degrees.
+    const float turn = 4.0F * 3.14159265F / 180.0F;
+    std::vector<Vec2> turned;
+    for (const Vec2 p : box(-5.0F, -5.0F, 5.0F, 5.0F)) {
+        turned.push_back({28.5F + (p.x * std::cos(turn)) - (p.y * std::sin(turn)),
+                          15.0F + (p.x * std::sin(turn)) + (p.y * std::cos(turn))});
+    }
+    map.buildings.push_back(building("house", 6.0F, turned));
+    const std::vector<GardenWall> walls = placeGardenWalls(map, 1U);
+    CHECK(sideBySidePairs(walls, kSnapDistance) == 0);
+
+    // The first house's east wall stands at x = -0.5. The second house has
+    // no wall of its own there, and its front and back walls reach it.
+    const std::vector<GardenWall> second = wallsOf(walls, 1);
+    for (const GardenWall& wall : second) {
+        CHECK_FALSE((std::abs(wall.a.x - wall.b.x) < kSlack && wall.a.x < 2.0F));
+    }
+    for (const float y : {6.5F, 24.0F}) {
+        CHECK(std::ranges::any_of(second, [y](const GardenWall& w) {
+            return distanceToSegment({-0.5F, y}, w.a, w.b) < kHalfWall + kSlack;
+        }));
+    }
+}
+
+TEST_CASE("a wall carries on where a neighbor's wall meets it") {
+    // Two neighbors share the wall in the 6 m gap between them. The second
+    // house's front and back walls run right up to the shared wall, with
+    // no hole beside it.
+    CityMap map;
+    map.roads.push_back(road("residential", 7.0F, {{-60.0F, 0.0F}, {60.0F, 0.0F}}));
+    map.buildings.push_back(building("house", 6.0F, box(-13.0F, 10.0F, -3.0F, 20.0F)));
+    map.buildings.push_back(building("house", 6.0F, box(3.0F, 10.0F, 13.0F, 20.0F)));
+    const std::vector<GardenWall> walls = placeGardenWalls(map, 1U);
+    for (const float x : {0.2F, 0.5F, 0.9F}) {
+        for (const float y : {6.5F, 24.0F}) {
+            CHECK(std::ranges::any_of(walls, [x, y](const GardenWall& w) {
+                return distanceToSegment({x, y}, w.a, w.b) < kHalfWall;
+            }));
+        }
+    }
+}
+
+TEST_CASE("walls of two houses never run side by side") {
+    const std::vector<GardenWall> walls = placeGardenWalls(town(), 1U);
+    CHECK(sideBySidePairs(walls, 0.8F) == 0);
+    CHECK(sideBySidePairs(walls, kSnapDistance) == 0);
+}
+
 TEST_CASE("wall placement repeats with its seed") {
     const CityMap map = town();
     const std::vector<GardenWall> first = placeGardenWalls(map, 7U);
@@ -429,6 +534,15 @@ TEST_CASE("wall and lamp tiles split by place and hold all their triangles") {
     CHECK(shadows == whole.shadows.triangleCount());
 }
 
+TEST_CASE("lamps on an endless road stop at the cap") {
+    // Past about 5e8 m, adding 24 m to a float no longer changes it. A
+    // float lamp counter would loop forever on this road.
+    CityMap map;
+    map.roads.push_back(road("tertiary", 9.0F, {{0.0F, 0.0F}, {1e9F, 0.0F}}));
+    const std::vector<StreetLamp> lamps = placeStreetLamps(map);
+    CHECK(lamps.size() == 2 * static_cast<std::size_t>(kMaxLampPairs));
+}
+
 TEST_CASE("an empty map, or roads alone, get no walls") {
     CHECK(placeGardenWalls(CityMap{}, 1U).empty());
     CHECK(placeStreetLamps(CityMap{}).empty());
@@ -459,4 +573,44 @@ TEST_CASE("time wall and lamp placement for the whole city" * doctest::skip()) {
     MESSAGE(walls.size() << " wall runs and " << lamps.size() << " lamps placed in "
                          << ms(start, placed) << " ms, " << tiles.size() << " tiles with "
                          << triangles << " triangles built in " << ms(placed, built) << " ms");
+}
+
+// The checks above on Rosh HaAyin itself. It is skipped by default, because
+// it reads a big file and takes a few seconds. Run it with:
+//   haganav_tests --no-skip --test-case="*Rosh HaAyin*"
+TEST_CASE("count doubled walls and plants in walls in Rosh HaAyin" * doctest::skip()) {
+    const MapLoadResult loaded = loadCityMap(std::filesystem::path(HAGANAV_TEST_DATA_DIR) / ".." /
+                                             ".." / "data" / "rosh-haayin.json");
+    REQUIRE(loaded.map);
+    const std::vector<GardenWall> walls = placeGardenWalls(*loaded.map, 1U);
+    const int close = sideBySidePairs(walls, 0.8F);
+    const int alleys = sideBySidePairs(walls, kSnapDistance);
+    // Plants whose foot is less than 0.3 m from a wall's center line.
+    const auto inWalls = [&walls](std::span<const Plant> plants) {
+        GridIndex<std::vector<std::uint32_t>> index(
+            boxOf(std::array{Vec2{-1e4F, -1e4F}, Vec2{1e4F, 1e4F}}), 40.0F);
+        for (std::size_t i = 0; i < walls.size(); ++i) {
+            const std::array ends{walls[i].a, walls[i].b};
+            index.forCells(boxOf(ends).grown(0.3F), [i](std::vector<std::uint32_t>& cell) {
+                cell.push_back(static_cast<std::uint32_t>(i));
+            });
+        }
+        int count = 0;
+        for (const Plant& plant : plants) {
+            const std::vector<std::uint32_t>* cell = index.cellAt(plant.position);
+            if (cell != nullptr && std::ranges::any_of(*cell, [&](std::uint32_t i) {
+                    return distanceToSegment(plant.position, walls[i].a, walls[i].b) < 0.3F;
+                })) {
+                ++count;
+            }
+        }
+        return count;
+    };
+    const int before = inWalls(placePlants(*loaded.map, 1U));
+    const int after = inWalls(placePlants(*loaded.map, 1U, walls));
+    MESSAGE(walls.size() << " wall runs. Pairs side by side under 0.8 m: " << close << ", under "
+                         << kSnapDistance << " m: " << alleys << ". Plants in walls: " << before
+                         << " without wall checks, " << after << " with them.");
+    CHECK(close == 0);
+    CHECK(after == 0);
 }

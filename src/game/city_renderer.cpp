@@ -199,8 +199,9 @@ CityRenderer::CityRenderer(const core::CityMap& map) {
              static_cast<int>(roofPropTiles_.size()));
     // The shadow shapes only need coverage, so they have no texture.
     addModel(shadowModels_, {core::Material::Plain, core::buildShadowMesh(map.buildings)});
-    addPlants(map);
-    addWallsAndLamps(map);
+    // Walls go first: plants keep out of them.
+    const std::vector<core::GardenWall> walls = addWallsAndLamps(map);
+    addPlants(map, walls);
     // One draw call per model. Weak GPUs (such as Intel UHD 630) need this to stay small.
     // Plant tiles add up to 3 more each, roof prop tiles 1 more each, and
     // wall and lamp tiles up to 2 more each, but only for the few tiles in view.
@@ -215,9 +216,9 @@ CityRenderer::CityRenderer(const core::CityMap& map) {
                  uploaded(canopyShadowTexture_));
 }
 
-void CityRenderer::addPlants(const core::CityMap& map) {
+void CityRenderer::addPlants(const core::CityMap& map, std::span<const core::GardenWall> walls) {
     const double start = GetTime();
-    const std::vector<core::Plant> plants = core::placePlants(map, kPlantSeed);
+    const std::vector<core::Plant> plants = core::placePlants(map, kPlantSeed, walls);
     const double placed = GetTime();
     const core::ImageRgba atlas = core::makeCanopyAtlas(kTextureSeed);
     canopyTexture_.emplace(atlas);
@@ -244,9 +245,9 @@ void CityRenderer::addPlants(const core::CityMap& map) {
              static_cast<int>(plantTiles_.size()));
 }
 
-void CityRenderer::addWallsAndLamps(const core::CityMap& map) {
+std::vector<core::GardenWall> CityRenderer::addWallsAndLamps(const core::CityMap& map) {
     const double start = GetTime();
-    const std::vector<core::GardenWall> walls = core::placeGardenWalls(map, kWallSeed);
+    std::vector<core::GardenWall> walls = core::placeGardenWalls(map, kWallSeed);
     const std::vector<core::StreetLamp> lamps = core::placeStreetLamps(map);
     const double placed = GetTime();
     std::size_t triangles = 0;
@@ -262,6 +263,7 @@ void CityRenderer::addWallsAndLamps(const core::CityMap& map) {
              static_cast<int>(walls.size()), static_cast<int>(lamps.size()),
              (placed - start) * 1000.0, static_cast<int>(triangles),
              static_cast<int>(wallLampTiles_.size()));
+    return walls;
 }
 
 const GpuTexture* CityRenderer::textureFor(core::Material material) {

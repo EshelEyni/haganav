@@ -5,6 +5,7 @@
 #include "core/map/street_details.hpp"
 #include "core/map/street_index.hpp"
 #include "core/map/sun_shadow.hpp"
+#include "core/map/walls_and_lamps.hpp"
 
 #include <doctest/doctest.h>
 
@@ -286,6 +287,35 @@ TEST_CASE("gardens get every kind, palms stand by the street, sizes stay in rang
     }
     for (const int count : counts) {
         CHECK(count > 0);
+    }
+}
+
+TEST_CASE("plants keep out of garden walls") {
+    const CityMap map = town();
+    const std::vector<GardenWall> walls = placeGardenWalls(map, 1U);
+    REQUIRE(walls.size() > 20);
+    // The distance from p to the nearest wall's center line.
+    const auto nearestWall = [&walls](Vec2 p) {
+        float best = std::numeric_limits<float>::max();
+        for (const GardenWall& wall : walls) {
+            best = std::min(best, distanceToSegment(p, wall.a, wall.b));
+        }
+        return best;
+    };
+    // Without the walls, some plants would grow in them. So the town does
+    // test the rule.
+    const std::vector<Plant> unwalled = placePlants(map, 1U);
+    CHECK(std::ranges::any_of(unwalled, [&](const Plant& plant) {
+        return nearestWall(plant.position) < kGardenWallGap;
+    }));
+    const std::vector<Plant> plants = placePlants(map, 1U, walls);
+    CHECK(plants.size() < unwalled.size());
+    for (const Plant& plant : plants) {
+        CHECK(nearestWall(plant.position) >= kGardenWallGap);
+        if (plant.kind == PlantKind::Tree || plant.kind == PlantKind::Palm) {
+            // The trunk's foot stays more than 0.3 m off the wall's face.
+            CHECK(nearestWall(plant.position) - (kWallThickness / 2.0F) > 0.3F);
+        }
     }
 }
 
