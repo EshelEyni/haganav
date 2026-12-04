@@ -1,0 +1,53 @@
+#pragma once
+
+// The player on foot: size, speeds, and the small pure functions that turn
+// input into movement. The Box2D body lives in World. These functions only
+// do math, so the tests need no physics world.
+//
+// This is pure logic with no raylib.
+
+#include "core/math.hpp"
+
+namespace haganav::core {
+
+// The player is a circle this wide on the ground, about a person seen from above.
+inline constexpr float kPlayerRadius = 0.3F; // meters
+
+// Top speeds. Tune them in play. Tests use the names, not the numbers.
+inline constexpr float kWalkSpeed = 3.5F; // meters per second
+inline constexpr float kRunSpeed = 7.0F;  // meters per second
+
+// How long the player takes to go from standing to full run speed.
+// Short, so control feels quick. Not zero, so a start or stop is not a jerk.
+inline constexpr float kTimeToFullSpeed = 0.1F; // seconds
+
+// How fast the speed may change, in meters per second, every second.
+// Walk speed is half of run speed, so the player reaches it in half the time.
+inline constexpr float kPlayerAcceleration = kRunSpeed / kTimeToFullSpeed;
+
+// How fast the player may turn to face a new direction.
+inline constexpr float kTurnRate = 12.0F; // radians per second
+
+// Mass per square meter of the circle. About 70 kg for the whole player.
+// It makes the player much heavier than the test scene's crate, so a crate
+// that bumps into the player barely pushes it.
+inline constexpr float kPlayerDensity = 250.0F; // kg per square meter
+
+// The velocity the player wants: the move input times the walk or run speed.
+// clampMove() caps the input first, so a diagonal press is not faster than
+// a straight one. Bad input (NaN) gives zero, so the player stops.
+[[nodiscard]] Vec2 targetVelocity(Vec2 move, bool run);
+
+// Changes `current` toward `target` by at most kPlayerAcceleration * dt.
+// It works for speeding up, slowing down, and changing direction alike.
+// It never overshoots: once the target is close enough, it returns it.
+[[nodiscard]] Vec2 approachVelocity(Vec2 current, Vec2 target, float dt);
+
+// Turns `facing` toward `direction` by at most kTurnRate * dt.
+// Facing is an angle in radians. 0 points east, and it grows
+// counter-clockwise, so pi/2 points north. It takes the short way round.
+// With no direction (the zero vector, or NaN), the facing does not change.
+// The result is always between -pi and pi.
+[[nodiscard]] float turnToward(float facing, Vec2 direction, float dt);
+
+} // namespace haganav::core

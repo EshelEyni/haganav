@@ -56,8 +56,21 @@ public:
     // Returns false if `body` is not in this world.
     bool addBoxShape(b2BodyId body, Vec2 center, Vec2 halfSize);
 
-    // Adds a round body that moves. It does not bounce and has no friction.
-    b2BodyId addDynamicCircle(Vec2 center, float radius);
+    // Adds a round body that moves, such as the player. It does not bounce
+    // and has no friction, so it slides along walls. It never spins: a
+    // person who brushes a wall should not start to rotate. density is in
+    // kg per square meter, so the mass is density * pi * radius^2.
+    b2BodyId addDynamicCircle(Vec2 center, float radius, float density = 1.0F);
+
+    // Sets how fast a body moves, in meters per second. Box2D then moves it
+    // on the next step() and stops it at walls. Does nothing for a body that
+    // is not in this world.
+    //
+    // This is not const, even though it changes no member of this class.
+    // The body lives inside the Box2D world that this object owns, so
+    // changing its speed changes this object's world. The .cpp file tells
+    // clang-tidy so.
+    void setVelocity(b2BodyId body, Vec2 velocity);
 
     // Position and velocity of a body. A body that is not in this world
     // gives NaN values, which the world invariants report.

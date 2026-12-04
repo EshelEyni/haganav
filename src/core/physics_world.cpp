@@ -126,19 +126,34 @@ bool PhysicsWorld::addBoxShape(b2BodyId body, Vec2 center, Vec2 halfSize) {
     return true;
 }
 
-b2BodyId PhysicsWorld::addDynamicCircle(Vec2 center, float radius) {
+b2BodyId PhysicsWorld::addDynamicCircle(Vec2 center, float radius, float density) {
     b2BodyDef bodyDef = b2DefaultBodyDef();
     bodyDef.type = b2_dynamicBody;
     bodyDef.position = toB2(center);
+    bodyDef.motionLocks.angularZ = true; // never spins (Box2D v3.2 names it "motion locks")
     const b2BodyId body = b2CreateBody(id_, &bodyDef);
 
     const b2Circle circle{b2Vec2{0.0F, 0.0F}, radius};
     b2ShapeDef shapeDef = b2DefaultShapeDef();
+    shapeDef.density = density;
     shapeDef.material.friction = 0.0F;
     b2CreateCircleShape(body, &shapeDef, &circle);
     ++bodyCount_;
     ++shapeCount_;
     return body;
+}
+
+// clang-tidy's readability-make-member-function-const check wants this
+// method to be const, because it changes no member variable. The check only
+// looks at the C++ object. It cannot see that the body sits inside the Box2D
+// world this object owns. A const setVelocity() would tell a reader "this
+// changes nothing", which is false. So the check is turned off for this one
+// method only.
+// NOLINTNEXTLINE(readability-make-member-function-const)
+void PhysicsWorld::setVelocity(b2BodyId body, Vec2 velocity) {
+    if (owns(body)) {
+        b2Body_SetLinearVelocity(body, toB2(velocity));
+    }
 }
 
 bool PhysicsWorld::owns(b2BodyId body) const {

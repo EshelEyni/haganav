@@ -49,6 +49,8 @@ InputState scriptedInput(std::uint64_t frame) {
         input.move = {0.0F, -1.0F}; // south
         break;
     }
+    // Walk one lap of the square, then run the next one.
+    input.run = (frame / (4 * kLegFrames)) % 2 == 1;
     // Zoom in, then out, once every few seconds.
     constexpr std::uint64_t kZoomPeriod = std::uint64_t{5} * kSimHz;
     if (frame % kZoomPeriod == 0) {

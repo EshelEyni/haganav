@@ -17,6 +17,7 @@ add_executable(haganav_tests
     test_minimap.cpp
     test_options.cpp
     test_physics_world.cpp
+    test_player.cpp
     test_plants.cpp
     test_rooftop_props.cpp
     test_stop_word.cpp

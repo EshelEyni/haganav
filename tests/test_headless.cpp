@@ -42,10 +42,13 @@ TEST_CASE("the JSON summary has the key fields") {
     CHECK(json.back() == '}');
 }
 
-TEST_CASE("scripted input pans and sometimes zooms") {
+TEST_CASE("scripted input walks, runs, and sometimes zooms") {
     CHECK(scriptedInput(0).move.x == doctest::Approx(1.0F));
     CHECK(scriptedInput(0).zoom != 0.0F);
     CHECK(scriptedInput(1).zoom == 0.0F);
+    // The first lap of the square (8 s) walks. The second one runs.
+    CHECK_FALSE(scriptedInput(0).run);
+    CHECK(scriptedInput(std::uint64_t{8} * 60).run);
 }
 
 TEST_CASE("non-finite positions become null, so the JSON stays valid") {
