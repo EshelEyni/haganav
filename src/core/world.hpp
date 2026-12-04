@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/camera_rig.hpp"
+#include "core/collision_map.hpp"
 #include "core/input.hpp"
 #include "core/map/city_map.hpp"
 #include "core/math.hpp"
@@ -70,6 +71,12 @@ public:
     [[nodiscard]] Vec2 previousCratePosition() const { return previousCratePosition_; }
     [[nodiscard]] static constexpr Vec2 crateHalfSize() { return {1.0F, 1.0F}; }
 
+    // What is solid in the city: buildings and the city edge. Empty in the
+    // test scene, whose boxes live only in the physics world.
+    [[nodiscard]] const std::optional<CollisionMap>& solids() const { return solids_; }
+    // The city's physics shapes. All zero in the test scene.
+    [[nodiscard]] const CityColliders& colliders() const { return colliders_; }
+
     // Returns a list of broken rules. An empty list means the world is healthy.
     [[nodiscard]] std::vector<std::string> checkInvariants() const;
 
@@ -77,6 +84,8 @@ private:
     std::vector<Building> buildings_;
     PhysicsWorld physics_;
     std::optional<b2BodyId> crate_;
+    std::optional<CollisionMap> solids_;
+    CityColliders colliders_;
     Vec2 areaMin_{-kTestAreaHalfSize, -kTestAreaHalfSize};
     Vec2 areaMax_{kTestAreaHalfSize, kTestAreaHalfSize};
     std::uint64_t tick_ = 0;

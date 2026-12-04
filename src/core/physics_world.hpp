@@ -4,6 +4,8 @@
 
 #include <box2d/box2d.h>
 
+#include <span>
+
 namespace haganav::core {
 
 // RAII owner of a Box2D world.
@@ -35,6 +37,28 @@ public:
     // Adds a box that moves and bounces. restitution 1 means a perfect bounce.
     b2BodyId addDynamicBox(Vec2 center, Vec2 halfSize, Vec2 velocity, float restitution);
 
+    // Adds a body that never moves and has no shapes yet. Give it shapes with
+    // addPolygonShape() and addBoxShape(). Its origin is the map origin, so
+    // shape points are plain map points. One body can hold thousands of
+    // shapes, which is cheaper than one body per building.
+    //
+    // Add static shapes before any moving body. Box2D does not scan for
+    // contacts when a static shape is created (that scan is slow for a whole
+    // city), so a body already resting on the spot could miss the new shape.
+    b2BodyId addStaticBody();
+
+    // Adds the convex polygon around `points` (at most 8) to `body`.
+    // Returns false, and adds nothing, if Box2D cannot make a solid polygon:
+    // for example a "sliver" triangle so thin that its points nearly line up.
+    bool addPolygonShape(b2BodyId body, std::span<const Vec2> points);
+
+    // Adds a box with its center at `center` (relative to the body) to `body`.
+    // Returns false if `body` is not in this world.
+    bool addBoxShape(b2BodyId body, Vec2 center, Vec2 halfSize);
+
+    // Adds a round body that moves. It does not bounce and has no friction.
+    b2BodyId addDynamicCircle(Vec2 center, float radius);
+
     // Position and velocity of a body. A body that is not in this world
     // gives NaN values, which the world invariants report.
     [[nodiscard]] Vec2 position(b2BodyId body) const;
@@ -43,10 +67,16 @@ public:
     // True if the body is alive and belongs to this world.
     [[nodiscard]] bool owns(b2BodyId body) const;
     [[nodiscard]] int bodyCount() const { return bodyCount_; }
+    // Every shape on every body. Each add...() call above adds at most one.
+    [[nodiscard]] int shapeCount() const { return shapeCount_; }
+    // The shapes Box2D really holds on one body, or 0 for a body that is not
+    // in this world.
+    [[nodiscard]] int shapesOn(b2BodyId body) const;
 
 private:
     b2WorldId id_{};
     int bodyCount_ = 0;
+    int shapeCount_ = 0;
 };
 
 } // namespace haganav::core
