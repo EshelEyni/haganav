@@ -37,16 +37,16 @@ InputState scriptedInput(std::uint64_t frame) {
     InputState input;
     switch ((frame / kLegFrames) % 4) {
     case 0:
-        input.panX = 1.0F;
+        input.move = {1.0F, 0.0F}; // east
         break;
     case 1:
-        input.panY = 1.0F;
+        input.move = {0.0F, 1.0F}; // north
         break;
     case 2:
-        input.panX = -1.0F;
+        input.move = {-1.0F, 0.0F}; // west
         break;
     default:
-        input.panY = -1.0F;
+        input.move = {0.0F, -1.0F}; // south
         break;
     }
     // Zoom in, then out, once every few seconds.
