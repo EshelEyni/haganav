@@ -14,7 +14,8 @@
 namespace haganav::core {
 
 // The person's size, in meters. The shoulders, with the arms, are as wide
-// as the player's physics circle (kPlayerRadius is 0.3 m).
+// as a circle of 0.3 m radius, about a person seen from above. The player
+// is drawn bigger than this (see kPlayerFigureScale in core/player_figure.hpp).
 inline constexpr float kPersonHeight = 1.75F;
 inline constexpr float kPersonShoulderWidth = 0.6F;
 

@@ -1,13 +1,15 @@
 #include "core/art/person_mesh.hpp"
 #include "core/input.hpp"
 #include "core/map/city_mesh.hpp"
-#include "core/map/sun_shadow.hpp"
+#include "core/player.hpp"
 #include "core/player_figure.hpp"
+#include "core/walk_cycle.hpp"
 #include "core/world.hpp"
 
 #include <doctest/doctest.h>
 
 #include <cmath>
+#include <cstddef>
 
 using namespace haganav::core;
 
@@ -24,9 +26,26 @@ Vec2 groundCenter(const MeshData& mesh) {
     return {sum.x / n, sum.y / n};
 }
 
+// How far east the middle of the left shoe is. The person faces east, so
+// its left side is north, which is -z in render space. Only the shoes have
+// equal red and green in their colors, and the darker side faces keep that.
+float leftShoeEast(const MeshData& mesh) {
+    float sum = 0.0F;
+    int count = 0;
+    for (std::size_t i = 0; i < mesh.positions.size(); ++i) {
+        const Rgba c = mesh.colors[i];
+        if (c.r == c.g && mesh.positions[i].z < 0.0F) {
+            sum += mesh.positions[i].x;
+            ++count;
+        }
+    }
+    REQUIRE(count > 0);
+    return sum / static_cast<float>(count);
+}
+
 } // namespace
 
-TEST_CASE("the figure stands where the player is, with its shadow to the north-east") {
+TEST_CASE("the figure stands where the player is, 1.95 times the size of a person") {
     World world;
     InputState north;
     north.move = {0.0F, 1.0F};
@@ -34,28 +53,20 @@ TEST_CASE("the figure stands where the player is, with its shadow to the north-e
         world.update(north);
     }
     const Vec2 at = world.playerPosition();
-    const PlayerFigure figure = buildPlayerFigure(world, 1.0F);
-    REQUIRE(figure.body.triangleCount() > 0);
-    const Vec2 middle = groundCenter(figure.body);
-    CHECK(std::hypot(middle.x - at.x, middle.y - at.y) < 0.3F);
-    // The figure is drawn kPlayerDrawScale times as tall as a person.
+    const MeshData figure = buildPlayerFigure(world, 1.0F);
+    REQUIRE(figure.triangleCount() > 0);
+    const Vec2 middle = groundCenter(figure);
+    CHECK(std::hypot(middle.x - at.x, middle.y - at.y) < kPlayerRadius);
+    // The player is a person kPlayerSizeScale times bigger than life, so its
+    // shoulders match its physics circle. It is then drawn kPlayerDrawScale
+    // times larger again.
+    CHECK(kPlayerSizeScale * kPersonShoulderWidth == doctest::Approx(2.0F * kPlayerRadius));
+    CHECK(kPlayerFigureScale == doctest::Approx(1.95F));
     float top = 0.0F;
-    for (const Vec3 p : figure.body.positions) {
+    for (const Vec3 p : figure.positions) {
         top = std::fmax(top, p.y);
     }
-    CHECK(top == doctest::Approx(kPersonHeight * kPlayerDrawScale).epsilon(0.01));
-
-    // The shadow lies flat, in the mask color, and away from the sun.
-    REQUIRE(figure.shadow.triangleCount() > 0);
-    for (const Vec3 p : figure.shadow.positions) {
-        CHECK(p.y == 0.0F);
-    }
-    for (const Rgba c : figure.shadow.colors) {
-        CHECK(c == kShadowCoverage);
-    }
-    const Vec2 shade = groundCenter(figure.shadow);
-    CHECK(shade.x > at.x + 0.1F);
-    CHECK(shade.y > at.y + 0.1F);
+    CHECK(top == doctest::Approx(kPersonHeight * kPlayerFigureScale).epsilon(0.01));
 }
 
 TEST_CASE("the figure moves smoothly between two steps") {
@@ -65,12 +76,30 @@ TEST_CASE("the figure moves smoothly between two steps") {
     for (int i = 0; i < 20; ++i) {
         world.update(east);
     }
-    const float x0 = groundCenter(buildPlayerFigure(world, 0.0F).body).x;
-    const float xHalf = groundCenter(buildPlayerFigure(world, 0.5F).body).x;
-    const float x1 = groundCenter(buildPlayerFigure(world, 1.0F).body).x;
+    const float x0 = groundCenter(buildPlayerFigure(world, 0.0F)).x;
+    const float xHalf = groundCenter(buildPlayerFigure(world, 0.5F)).x;
+    const float x1 = groundCenter(buildPlayerFigure(world, 1.0F)).x;
     CHECK(x0 < xHalf);
     CHECK(xHalf < x1);
     CHECK(
         x1 - x0 ==
         doctest::Approx(world.playerPosition().x - world.previousPlayerPosition().x).epsilon(0.2));
+}
+
+TEST_CASE("a walking foot stays about where it landed") {
+    // At phase 0.25 the left foot is furthest forward: it lands. At phase
+    // 0.75 it is furthest back: it lifts off. In between, the player walks
+    // half a cycle. A foot on the ground should not move over that time. If
+    // the cycle were too short for the figure's size, the foot would slide
+    // back. If it were too long, the foot would slide forward.
+    const float stride = strideAt(kWalkSpeed);
+    const float halfCycle = cycleMeters(kWalkSpeed) / 2.0F;
+    const MeshData lands =
+        placeMesh(buildPersonMesh(0.25F, stride, kPlayerColors), {}, 0.0F, kPlayerFigureScale);
+    const MeshData lifts = placeMesh(buildPersonMesh(0.75F, stride, kPlayerColors),
+                                     {halfCycle, 0.0F}, 0.0F, kPlayerFigureScale);
+    const float slide = leftShoeEast(lifts) - leftShoeEast(lands);
+    // The swing is a smooth wave, not a real stance, so a little slide is
+    // left. Less than a tenth of a step is hard to see while walking.
+    CHECK(std::abs(slide) < 0.1F * halfCycle);
 }

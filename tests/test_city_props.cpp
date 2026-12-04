@@ -33,6 +33,13 @@ constexpr int kStepsPerSecond = kSimHz;
 // body allow this much.
 constexpr float kSkin = 0.02F;
 
+// A runner that slides along a wall gets a tiny bump where two of the
+// wall's shapes meet. Box2D pushes it off the wall for one step, then it
+// is back. The bump grows with the speed: up to about 2.5 cm at 14 m/s.
+// That is a quarter of a pixel at the default zoom. Checks on a sliding
+// body allow this much.
+constexpr float kCornerBump = 0.03F;
+
 // Half of each solid's width: the distance from its center line (or its
 // center) to its face.
 constexpr float kHalfWall = kWallThickness / 2.0F;
@@ -323,13 +330,15 @@ TEST_CASE("the player slides along a garden wall made of many runs") {
     hold(world, northEast, 1.0F); // reach the wall and settle on it
     REQUIRE(std::abs(world.playerPosition().y + kPlayerRadius - face) < kSkin);
 
-    // Slide 7 s, past the joints at x = 4, 12, 20, 28 and 36.
+    // Slide 35 m, past the joints at x = 12, 20, 28, 36 and 44. The wall
+    // ends at x = 60, so the slide stops well before its end.
     const float startX = world.playerPosition().x;
-    constexpr int kSlideSteps = 7 * kStepsPerSecond;
+    const auto slideSteps = static_cast<int>(35.0F / (alongSpeed * kStep));
+    REQUIRE(startX + 35.0F < 55.0F);
     float slowestStep = std::numeric_limits<float>::max();
     float lowestY = world.playerPosition().y;
     float highestY = world.playerPosition().y;
-    for (int i = 0; i < kSlideSteps; ++i) {
+    for (int i = 0; i < slideSteps; ++i) {
         world.update(northEast);
         const Vec2 now = world.playerPosition();
         slowestStep = std::min(slowestStep, now.x - world.previousPlayerPosition().x);
@@ -340,10 +349,10 @@ TEST_CASE("the player slides along a garden wall made of many runs") {
     // that pushes the player away from the wall.
     const float freeStep = alongSpeed * kStep;
     CHECK(slowestStep > 0.9F * freeStep);
-    CHECK(highestY + kPlayerRadius <= face + kSkin); // never inside the wall
-    CHECK(lowestY + kPlayerRadius > face - kSkin);   // never pushed off it
+    CHECK(highestY + kPlayerRadius <= face + kSkin);     // never inside the wall
+    CHECK(lowestY + kPlayerRadius > face - kCornerBump); // never pushed far off it
     const float slid = world.playerPosition().x - startX;
-    CHECK(slid > 0.99F * freeStep * static_cast<float>(kSlideSteps));
+    CHECK(slid > 0.99F * freeStep * static_cast<float>(slideSteps));
     CHECK(world.playerPosition().x > 36.0F);
     CHECK(world.checkInvariants().empty());
 }

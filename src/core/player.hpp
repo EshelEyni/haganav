@@ -10,12 +10,16 @@
 
 namespace haganav::core {
 
-// The player is a circle this wide on the ground, about a person seen from above.
-inline constexpr float kPlayerRadius = 0.3F; // meters
+// The player is a circle this wide on the ground. A person seen from above
+// is about 0.3 m. The player is 1.5 times that, so its figure reads well on
+// screen (#132). The drawn figure grows with this radius (see
+// kPlayerSizeScale). So a bigger figure still stops at a wall about where
+// its body is, and does not look sunk into it.
+inline constexpr float kPlayerRadius = 0.45F; // meters
 
 // Top speeds. Tune them in play. Tests use the names, not the numbers.
-inline constexpr float kWalkSpeed = 3.5F; // meters per second
-inline constexpr float kRunSpeed = 7.0F;  // meters per second
+inline constexpr float kWalkSpeed = 7.0F; // meters per second
+inline constexpr float kRunSpeed = 14.0F; // meters per second
 
 // How long the player takes to go from standing to full run speed.
 // Short, so control feels quick. Not zero, so a start or stop is not a jerk.
@@ -36,14 +40,15 @@ inline constexpr float kPlayerDensity = 250.0F; // kg per square meter
 // When Box2D sweeps the player's body along its path, so it stops at a wall
 // instead of sinking into it (see PhysicsWorld::setSafetyFactor()).
 // Without a sweep, Box2D only sees a wall that is within 2 cm at the start
-// of a step. A runner moves almost 12 cm in one step, so it sank up to about
-// 10 cm into a wall before Box2D pushed it back out.
+// of a step. A walker moves almost 12 cm in one step, and a runner about
+// 23 cm. So without a sweep the player would sink centimeters into a wall
+// before Box2D pushed it back out.
 // Box2D sweeps a body that moves more than this factor times its radius in
-// one step. Box2D's default, 0.5, is 15 cm for the player: more than a run,
-// so the player was never swept. At 0.1 it is 3 cm a step (1.8 m/s), so
-// walking and running are both swept. The player then stops about 5 mm into
-// a wall. Box2D warns that a low value can make a body hitch, but the
-// wall-slide tests show no hitch at this value.
+// one step. Box2D's default, 0.5, is 22.5 cm for the player: more than a
+// walk, so a walking player would not be swept. At 0.1 it is 4.5 cm a step
+// (2.7 m/s), so walking and running are both swept. The player then stops
+// a few millimeters into a wall. Box2D warns that a low value can make a
+// body hitch, but the wall-slide tests show no hitch at this value.
 inline constexpr float kPlayerSafetyFactor = 0.1F;
 
 // How much faster than a run the player may move in one step before

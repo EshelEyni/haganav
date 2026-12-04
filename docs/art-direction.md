@@ -105,19 +105,21 @@ They must not add a new hue.
 The player is a simple person made in code from low-poly shapes. No sprite, art or pose comes from another game.
 
 - Parts: two legs with shoes, a body, two arms (short sleeves, bare forearms), a neck and a head with hair.
-- Size: 1.75 m tall and 0.6 m across the shoulders with the arms, the width of the physics circle.
+- Size: the person mesh is 1.75 m tall and 0.6 m across the shoulders with the arms.
   The body is a little deeper than a real chest, so from above it shows as a ring of shirt around the head.
-- It is drawn **1.3 times larger** than life, so it reads at the default zoom (about 8 pixels across).
-  The physics circle keeps its real size.
+- The player is a **1.5 times bigger** person: 0.9 m across the shoulders, the width of its 0.45 m physics circle.
+- It is drawn **1.3 times larger** again, so it reads at the default zoom (about 12 pixels across).
+  The physics circle does not grow with this factor.
 - Colors: shirt `#c8641c` (the player accent, the same as the minimap arrow), trousers `#3e5568`,
   shoes `#2a2a2e`, skin `#a87e60`, hair `#3f3128`.
   Side faces are up to 25% darker than faces that look straight up.
 - Walk: the legs swing opposite each other, and each arm swings opposite its own leg.
-  The cycle moves with the distance walked (one cycle of two steps per 2.0 m walking, 3.6 m running), so the feet do not slide.
+  The cycle moves with the distance walked (one cycle of two steps per 3.0 m walking, 5.4 m running), so the feet do not slide.
+  The cycle lengths grow with the figure: a bigger figure takes longer steps.
   Running swings the limbs 1.5 times as far. Standing still gives a neutral pose: straight legs, arms down.
 - The body dips a little at the widest step, so the lower foot always stands on the ground.
-- Its sun shadow goes into the one shadow mask, like every other shadow.
-  The player is drawn after the mask, so the shadow never falls on the player.
+- The player casts no sun shadow. Buildings, plants, walls and lamps keep theirs.
+  The player is drawn after the shadow mask, so no shadow falls on the player.
 
 ## Color grade
 

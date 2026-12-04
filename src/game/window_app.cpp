@@ -305,22 +305,23 @@ int runWindowed(core::World& world, const core::CityMap* map, const core::CityPr
         camera.fovy = core::kCameraFovyDegrees;
         camera.projection = CAMERA_PERSPECTIVE;
 
-        const core::PlayerFigure figure = core::buildPlayerFigure(world, alpha);
+        const core::MeshData figure = core::buildPlayerFigure(world, alpha);
 
         BeginDrawing();
         ClearBackground(kSky);
         if (city) {
-            // The city runs its own 3D passes. The player's shadow joins its
-            // shadow mask, and the player stands in the sun after it.
-            city->draw(camera, [&figure] { drawTriangles(figure.shadow); });
+            // The city runs its own 3D passes, with its shadow mask. The
+            // player casts no shadow and is drawn after them, so no shadow
+            // falls on the player either.
+            city->draw(camera);
             BeginMode3D(camera);
-            drawHiddenPlayer(figure.body);
-            drawTriangles(figure.body);
+            drawHiddenPlayer(figure);
+            drawTriangles(figure);
             EndMode3D();
         } else {
             BeginMode3D(camera);
             drawWorld(world, alpha);
-            drawTriangles(figure.body); // the test scene has no shadows yet
+            drawTriangles(figure);
             EndMode3D();
         }
         // Grade the world image. Everything drawn after this stays crisp.
