@@ -68,10 +68,21 @@ build\debug\haganav.exe          # open the game window
 build\debug\haganav.exe --headless --frames 600   # run 600 sim frames, no window
 ```
 
-Agents take screenshots and measure frame times with these options:
+Game controls (keep this list in step with `src/game/window_app.cpp` and the README):
 
+- `WASD` or the arrow keys walk. Hold Left `Shift` to run.
+- The mouse wheel zooms.
+- `F2` turns the color grade on or off.
+- `F3` turns the free camera on or off. In the free camera, `WASD` and the arrows pan the camera, and the player stands still.
+- `Esc` quits.
+
+Agents place the player, take screenshots, and measure frame times with these options:
+
+- `--player-at X,Y` starts the player at a ground point, in map meters (x east, y north).
+  If that spot is inside a solid, the player starts at the closest free spot, and the game prints a note.
+  Without it, a city starts the player on a sidewalk near its center.
 - `--screenshot PATH` opens a hidden, unfocused window, saves one frame as a PNG, and quits.
-- `--look-at X,Y` starts the camera over a ground point, in map meters (x east, y north).
+- `--look-at X,Y` starts in the free camera, over a ground point in map meters. The camera does not follow the player then.
 - `--camera-height H` starts the camera H meters up. The zoom limits (45 to 1500 m) clamp it.
 - `--bench N` needs `--screenshot`. It turns vsync off and times N frames before the shot.
   Each timed frame waits for the GPU to finish, so the time covers CPU and GPU work.
@@ -84,6 +95,13 @@ This example shoots the Jabotinsky / Zayit junction in Rosh HaAyin (the place in
 
 ```
 build\release\haganav.exe --map data\rosh-haayin.json --look-at -156.8,134.7 --screenshot shot.png --bench 600
+```
+
+These examples start the player at the same junction. The first shoots the player. The second runs the headless checks from there:
+
+```
+build\debug\haganav.exe --map data\rosh-haayin.json --player-at -156.8,134.7 --screenshot player.png
+build\debug\haganav.exe --map data\rosh-haayin.json --player-at -156.8,134.7 --headless --frames 600
 ```
 
 Presets (see `CMakePresets.json`):
@@ -148,6 +166,14 @@ A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` ru
 - The renderer may interpolate between the previous and current sim state.
 - Headless mode (`--headless --frames N`) runs N sim steps with no window. It must not call raylib.
   It checks world invariants and exits non-zero if any break.
+  The player follows a fixed script (`scriptedInput()`): walk a square, run a square, then run out one way and back.
+  The run out often hits a wall. Each loop runs out a different way.
+  After every step, headless mode checks the player:
+  - It is never inside a solid. The player may sink up to `kSolidOverlapTolerance` (one step of running, about 12 cm) into a wall, because Box2D pushes it back out over the next steps. Anything deeper fails.
+  - It never moves faster than a run (`fasterThanRun()`), measured by the distance it moved in the last step.
+  - It stays inside the play area, and its walk cycle stays in range.
+- Headless mode prints one line: `HEADLESS_RESULT`, then JSON. The JSON holds `ok`, the frame counts,
+  the final `"camera":[x,y]` and `"player":[x,y]`, the test-scene `"crate"` (or `null`), and the `violations`.
 
 ### Tests
 
@@ -226,8 +252,8 @@ The reviewer instead posts a PR comment. Its first line is one of:
 A plain `REVIEW: APPROVED` with no SHA does not count.
 A new push changes the head SHA, so it needs a new approval.
 
-The repo is private on a free GitHub plan, so GitHub branch protection is not available.
-Instead, a Claude Code `PreToolUse` hook (`tools/hooks/guard_git.py`) enforces the rules for every agent:
+The repo has been public since 2026-12-04. GitHub branch protection is not turned on yet.
+So a Claude Code `PreToolUse` hook (`tools/hooks/guard_git.py`) enforces the rules for every agent:
 
 - It blocks `git push` to `main`. For a bare `git push` or `git push origin HEAD`, it finds the
   current branch in the folder the command runs in. It follows `cd` and `git -C` on the same line.
@@ -238,8 +264,10 @@ Instead, a Claude Code `PreToolUse` hook (`tools/hooks/guard_git.py`) enforces t
 
 Its tests are in `tools/tests/test_guard_git.py`. Run them with `python -m pytest tools -q`.
 
-Never work around this hook. If the repo later gets GitHub Pro or becomes public,
-turn on branch protection for `main` with the same four required checks.
+Never work around this hook. Public repos can use branch protection on the free plan.
+When it is turned on for `main`, require the same four checks.
+Do not require a PR review there. All agents share one GitHub account, so no agent could give that review.
+Keep the hook too. It also checks the `REVIEW: APPROVED <sha>` comment.
 
 Merge with a squash merge and delete the branch:
 
@@ -261,7 +289,8 @@ If the reviewer requests changes, the implementer fixes them and asks for a new 
 - **M2. City import and render** — Python OpenStreetMap pipeline for Rosh HaAyin. Roads, buildings, land use, road graph, Hebrew street names. Load and draw the map.
 - **M2.5. City look and feel** — make the city match the approved target in [`docs/art-direction.md`](docs/art-direction.md):
   a close straight-down camera, muted and gritty textures, roofs, sun shadows, trees and props, a color grade, and the street-name HUD with a minimap.
-- **M3. Player on foot with collision** — walk around, collide with buildings.
+- **M3. Player on foot with collision** — the player walks and runs on foot and collides with buildings and props.
+  The camera follows the player. `--player-at` and the headless player checks come with it.
 - **M4. Cars** — drive, enter and exit, steal cars, and earn cash (shown in shekels in the HUD).
 - **M5. Traffic and pedestrians** — AI cars on the road graph, people on sidewalks.
 - **M6. Weapons and health**.
