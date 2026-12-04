@@ -43,9 +43,10 @@ TEST_CASE("the phase grows with the distance walked, not with time") {
     CHECK(walk.stride == doctest::Approx(strideAt(perStep / kDt)));
 
     // The same distance in half the time is a run: the phase grows less,
-    // because a running step is longer.
-    const WalkState slow = advanceWalk({}, 0.1F, kDt * 2.0F);
-    const WalkState fast = advanceWalk({}, 0.1F, kDt);
+    // because a running step is longer. Run speed is twice walk speed.
+    const float distance = kWalkSpeed * kDt * 2.0F;
+    const WalkState slow = advanceWalk({}, distance, kDt * 2.0F);
+    const WalkState fast = advanceWalk({}, distance, kDt);
     CHECK(fast.phase < slow.phase);
     CHECK(fast.stride > slow.stride);
 }

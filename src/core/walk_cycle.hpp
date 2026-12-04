@@ -11,8 +11,17 @@ namespace haganav::core {
 
 // How far one full walk cycle carries a person. One cycle is two steps: the
 // left foot forward, then the right foot forward.
-inline constexpr float kWalkCycleMeters = 2.0F; // at walk speed
-inline constexpr float kRunCycleMeters = 3.6F;  // at run speed: a longer stride
+//
+// These lengths fit the player's figure, which is drawn kPlayerFigureScale
+// (about 1.95) times the size of buildPersonMesh(). At the widest walking
+// step its feet are about 1.4 m apart. So one walking step must carry it
+// about that far, or the foot on the ground would slide. A life-size person
+// drawn 1.3 times larger used 2.0 m and 3.6 m. The player is 1.5 times
+// bigger again (kPlayerSizeScale), so its steps are 1.5 times longer.
+// A faster speed needs no change here: the cycle moves with the distance,
+// so a faster player simply takes more steps each second.
+inline constexpr float kWalkCycleMeters = 3.0F; // at walk speed
+inline constexpr float kRunCycleMeters = 5.4F;  // at run speed: a longer stride
 
 // How far the limbs swing at run speed. At walk speed they swing 1.
 inline constexpr float kRunStride = 1.5F;

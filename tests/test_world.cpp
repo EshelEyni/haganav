@@ -1,4 +1,6 @@
+#include "core/fixed_timestep.hpp"
 #include "core/player.hpp"
+#include "core/walk_cycle.hpp"
 #include "core/world.hpp"
 
 #include <doctest/doctest.h>
@@ -88,14 +90,18 @@ TEST_CASE("the walk cycle moves with the player and stops at a wall") {
     CHECK(world.playerWalk().stride == 0.0F); // a new player stands still
     InputState north;
     north.move.y = 1.0F;
-    for (int i = 0; i < 30; ++i) {
+    constexpr int kSteps = 20;
+    for (int i = 0; i < kSteps; ++i) {
         world.update(north);
     }
-    // Half a second at walk speed is 1.75 m, less than one 2 m cycle. The
-    // first steps are a little slower, so the phase is a bit under 0.875.
+    // A third of a second at walk speed is 2.33 m, less than one 3 m cycle:
+    // about 0.78 of it. The first steps are a little slower, so the phase
+    // is a bit under that.
+    const float fullSpeedPhase =
+        kWalkSpeed * static_cast<float>(kSteps * kSimStepSeconds) / kWalkCycleMeters;
     CHECK(world.playerWalk().stride == doctest::Approx(1.0F).epsilon(0.02));
-    CHECK(world.playerWalk().phase > 0.75F);
-    CHECK(world.playerWalk().phase < 0.875F);
+    CHECK(world.playerWalk().phase > fullSpeedPhase - 0.05F);
+    CHECK(world.playerWalk().phase < fullSpeedPhase);
     CHECK(world.previousPlayerWalk().phase < world.playerWalk().phase);
 
     // Run into the north wall and keep pushing: the legs stop.

@@ -1,3 +1,4 @@
+#include "core/camera_rig.hpp"
 #include "core/fixed_timestep.hpp"
 #include "core/headless.hpp"
 #include "core/input.hpp"
@@ -26,6 +27,13 @@ constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
 // Box2D lets a body rest a few millimeters into a wall. Checks on a pushed
 // body allow this much.
 constexpr float kSkin = 0.02F;
+
+// A runner that slides along a wall gets a tiny bump where two of the
+// wall's shapes meet. Box2D pushes it off the wall for one step, then it
+// is back. The bump grows with the speed: under 1 cm at the old 7 m/s run,
+// up to about 2.5 cm at 14 m/s. That is a quarter of a pixel at the
+// default zoom. Checks on a sliding body allow this much.
+constexpr float kCornerBump = 0.03F;
 
 float length(Vec2 v) {
     return std::hypot(v.x, v.y);
@@ -274,6 +282,19 @@ TEST_CASE("releasing the keys brings the player to a stop") {
     CHECK(world.playerPosition().y == stopped.y);
 }
 
+TEST_CASE("at full run the camera keeps the player near the middle of the screen") {
+    World world(openCity());
+    hold(world, moving({1.0F, 0.0F}, true), 2.0F);
+    // The camera trails a steady runner by about kRunSpeed * kCameraFollowLag:
+    // 14 m/s * 0.15 s = 2.1 m.
+    const float trail = distance(world.cameraFocus(), world.playerPosition());
+    CHECK(trail == doctest::Approx(kRunSpeed * kCameraFollowLag).epsilon(0.1));
+    // Even the closest zoom shows about 48 m of ground from the top of the
+    // screen to the bottom. So the runner stays in the middle third of it.
+    const Vec2 view = groundViewSize(kCameraMinDistance, kCameraFovyDegrees, 1280.0F / 800.0F);
+    CHECK(trail < view.y / 6.0F);
+}
+
 TEST_CASE("the player turns to face the way it walks") {
     World world;
     CHECK(world.playerFacing() == 0.0F); // starts facing east
@@ -379,13 +400,15 @@ TEST_CASE("the player slides along a long wall made of many triangles") {
     hold(world, northEast, 1.0F); // reach the wall and settle on it
     REQUIRE(std::abs(world.playerPosition().y + kPlayerRadius - 1.0F) < kSkin);
 
-    // Slide 7 s, past the corners at x = 4, 12, 20, 28 and 36.
+    // Slide 35 m, past the corners at x = 12, 20, 28, 36 and 44. The wall
+    // ends at x = 60, so the slide stops well before its end.
     const float startX = world.playerPosition().x;
-    constexpr int kSlideSteps = 7 * kStepsPerSecond;
+    const auto slideSteps = static_cast<int>(35.0F / (alongSpeed * kStep));
+    REQUIRE(startX + 35.0F < 55.0F);
     float slowestStep = std::numeric_limits<float>::max();
     float lowestY = world.playerPosition().y;
     float highestY = world.playerPosition().y;
-    for (int i = 0; i < kSlideSteps; ++i) {
+    for (int i = 0; i < slideSteps; ++i) {
         world.update(northEast);
         const Vec2 now = world.playerPosition();
         slowestStep = std::min(slowestStep, now.x - world.previousPlayerPosition().x);
@@ -394,14 +417,15 @@ TEST_CASE("the player slides along a long wall made of many triangles") {
     }
     // A snag would show as a step much slower than the rest, or as a bump
     // that pushes the player away from the wall. In fact Box2D gives a tiny
-    // bump at each corner: about 5% slower for one step and under 1 cm out.
+    // bump at some corners: about 3% slower for one step and at most
+    // kCornerBump out.
     const float freeStep = alongSpeed * kStep;
     CHECK(slowestStep > 0.9F * freeStep);
-    CHECK(highestY + kPlayerRadius <= 1.0F + kSkin); // never inside the wall
-    CHECK(lowestY + kPlayerRadius > 1.0F - kSkin);   // never pushed off it
+    CHECK(highestY + kPlayerRadius <= 1.0F + kSkin);     // never inside the wall
+    CHECK(lowestY + kPlayerRadius > 1.0F - kCornerBump); // never pushed far off it
     // Over the whole slide, the corners cost less than 1% of the distance.
     const float slid = world.playerPosition().x - startX;
-    CHECK(slid > 0.99F * freeStep * static_cast<float>(kSlideSteps));
+    CHECK(slid > 0.99F * freeStep * static_cast<float>(slideSteps));
     CHECK(world.playerPosition().x > 36.0F);
     CHECK(world.checkInvariants().empty());
 }
