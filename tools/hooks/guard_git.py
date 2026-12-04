@@ -144,10 +144,16 @@ def run(args: list[str], cwd: str) -> subprocess.CompletedProcess[str]:
 
 
 def read_payload() -> dict:
-    """Read the hook's JSON input as UTF-8, whatever the console code page is."""
+    """Read the hook's JSON input as UTF-8, whatever the console code page is.
+
+    "utf-8-sig" also drops a byte-order mark (BOM) at the start. Some Windows
+    tools write one. json.loads() rejects it, and a crash here blocks every
+    command, so the mark must go.
+    """
     raw = getattr(sys.stdin, "buffer", None)
-    text = raw.read().decode("utf-8") if raw is not None else sys.stdin.read()
-    return json.loads(text)
+    text = raw.read().decode("utf-8-sig") if raw is not None else sys.stdin.read()
+    # A text stream (no .buffer) may still hold the mark as one character.
+    return json.loads(text.removeprefix("\ufeff"))
 
 
 def split_git(tokens: list[str], cwd: str) -> tuple[list[str], str, list[str], str]:

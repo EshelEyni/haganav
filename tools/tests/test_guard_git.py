@@ -302,3 +302,26 @@ def test_payload_is_read_as_utf8_bytes(monkeypatch):
     raw = io.BytesIO(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(raw, encoding="cp1255"))
     assert guard_git.read_payload() == payload
+
+
+def test_payload_with_a_byte_order_mark_is_read(monkeypatch):
+    # Some Windows tools put a UTF-8 byte-order mark (EF BB BF) first.
+    payload = {"tool_input": {"command": "echo שלום"}, "cwd": START_DIR}
+    data = b"\xef\xbb\xbf" + json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(data), encoding="cp1255"))
+    assert guard_git.read_payload() == payload
+
+
+def test_payload_text_stream_with_a_byte_order_mark_is_read(monkeypatch):
+    # A stream with no byte buffer behind it hands over text, mark included.
+    payload = {"tool_input": {"command": "git status"}, "cwd": START_DIR}
+    monkeypatch.setattr(sys, "stdin", io.StringIO("\ufeff" + json.dumps(payload)))
+    assert guard_git.read_payload() == payload
+
+
+def test_hook_with_a_byte_order_mark_still_blocks_push_to_main(monkeypatch):
+    payload = {"tool_input": {"command": "git push origin main"}, "cwd": START_DIR}
+    data = b"\xef\xbb\xbf" + json.dumps(payload).encode("utf-8")
+    monkeypatch.setattr(guard_git.subprocess, "run", FakeRun())
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(data), encoding="utf-8"))
+    assert guard_git.main() == 2
