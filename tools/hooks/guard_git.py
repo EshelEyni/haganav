@@ -1,7 +1,9 @@
 """Claude Code PreToolUse hook: the merge gate for agents.
 
-GitHub branch protection needs GitHub Pro for private repos. Until the repo
-has it, this hook enforces the same rules on every agent shell command:
+The repo is public, so GitHub branch protection is free for it. Protection is
+not turned on yet. This hook enforces the merge rules on every agent shell
+command. Keep the hook after protection is on. It also checks the review
+comment, and branch protection cannot do that here. The rules:
 
 1. No `git push` to main (direct or forced). Work goes through PRs.
 2. `gh pr merge N` only when:
