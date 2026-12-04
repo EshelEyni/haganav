@@ -29,14 +29,15 @@ public:
     // valid: then the plate is hidden, because only that font has Hebrew.
     Hud(const core::CityMap& map, const TextFont* font);
 
-    // Draws in 2D, after the 3D scene. `focus` is the ground point at the
-    // screen center. `camera` shows which ground is on screen, so the
-    // minimap can outline it.
-    void draw(const Camera3D& camera, core::Vec2 focus) const;
+    // Draws in 2D, after the 3D scene. `player` is the player's ground
+    // position: the plate names its street, and the minimap centers on it.
+    // `facing` (radians, 0 east, pi/2 north) turns the minimap arrow.
+    // `camera` shows which ground is on screen, so the minimap can outline it.
+    void draw(const Camera3D& camera, core::Vec2 player, float facing) const;
 
 private:
-    void drawPlate(core::Vec2 focus, float scale) const;
-    void drawMinimap(const Camera3D& camera, core::Vec2 focus, float scale) const;
+    void drawPlate(core::Vec2 player, float scale) const;
+    void drawMinimap(const Camera3D& camera, core::Vec2 player, float facing, float scale) const;
 
     const TextFont* font_; // non-owning, may be null
     core::StreetIndex streets_;

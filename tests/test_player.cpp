@@ -189,6 +189,26 @@ TEST_CASE("turnToward recovers from a broken facing") {
     CHECK(turnToward(kNaN, {0.0F, 1.0F}, kStep) == doctest::Approx(kPi / 2.0F));
 }
 
+TEST_CASE("lerpFacing blends two facings") {
+    CHECK(lerpFacing(0.0F, kPi / 2.0F, 0.0F) == doctest::Approx(0.0F));
+    CHECK(lerpFacing(0.0F, kPi / 2.0F, 1.0F) == doctest::Approx(kPi / 2.0F));
+    CHECK(lerpFacing(0.0F, kPi / 2.0F, 0.5F) == doctest::Approx(kPi / 4.0F));
+}
+
+TEST_CASE("lerpFacing takes the short way round over the -pi / pi seam") {
+    // From a little north of west to a little south of west. Halfway is
+    // west (pi or -pi, the same way). A plain lerp would give about 0: east.
+    const float from = kPi - 0.1F;
+    const float to = -kPi + 0.1F;
+    CHECK(std::abs(lerpFacing(from, to, 0.5F)) == doctest::Approx(kPi));
+    // A quarter of the way is still north of west. Three quarters of the
+    // way is already south of west, on the negative side.
+    const float quarter = lerpFacing(from, to, 0.25F);
+    CHECK(quarter == doctest::Approx(kPi - 0.05F));
+    CHECK(quarter <= kPi);
+    CHECK(lerpFacing(from, to, 0.75F) == doctest::Approx(-kPi + 0.05F));
+}
+
 // --- the player in the world ------------------------------------------------
 
 TEST_CASE("the test scene's start is clear of every box") {

@@ -54,4 +54,22 @@ float applyZoom(float distance, float zoomInput) {
     return std::clamp(scaled, kCameraMinDistance, kCameraMaxDistance);
 }
 
+Vec2 followFocus(Vec2 focus, Vec2 target, float dt) {
+    const Vec2 gap{target.x - focus.x, target.y - focus.y};
+    // Compare squared lengths. That skips a square root and gives the same answer.
+    if ((gap.x * gap.x) + (gap.y * gap.y) <= kCameraSnapDistance * kCameraSnapDistance) {
+        return target;
+    }
+    // "!(dt > 0)" is also true for NaN, which fails every comparison.
+    if (!(dt > 0.0F)) {
+        return focus;
+    }
+    // exp() of a negative number is between 0 and 1, so this fraction is too.
+    // Two steps of dt close the same gap as one step of 2 * dt, because
+    // exp(-a) * exp(-b) = exp(-(a + b)). So the camera does not depend on
+    // how time is cut into steps.
+    const float fraction = 1.0F - std::exp(-dt / kCameraFollowLag);
+    return {focus.x + (gap.x * fraction), focus.y + (gap.y * fraction)};
+}
+
 } // namespace haganav::core

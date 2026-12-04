@@ -52,7 +52,8 @@ public:
 
     // Advances the world by exactly one fixed simulation step:
     // the player's velocity comes from the input, then physics moves
-    // everything, then the camera catches up with the player.
+    // everything, then the camera glides toward the player.
+    // In free camera the move input pans the camera, and the player gets none.
     void update(const InputState& input);
 
     [[nodiscard]] std::uint64_t tick() const { return tick_; }
@@ -75,14 +76,16 @@ public:
     // inside the zoom limits. The move is instant: the previous state is set
     // too, so the renderer does not glide from the old place.
     // --look-at and --camera-height use it before the first step.
-    // On the next step the camera follows the player again, unless it is pinned.
+    // On the next step the camera glides back to the player, unless the free
+    // camera is on.
     void placeCamera(Vec2 focus, float distance);
 
-    // Keeps the camera focus where it is: it stops following the player.
-    // Zoom still works. --look-at pins the camera, so a screenshot shows the
-    // place the agent asked for, wherever the player is.
-    void pinCamera() { cameraPinned_ = true; }
-    [[nodiscard]] bool cameraPinned() const { return cameraPinned_; }
+    // The free camera is a debug mode. It stops following the player, and the
+    // move input pans it instead. The player stands still. Zoom still works.
+    // --look-at turns it on, so a screenshot shows the place the agent asked
+    // for, wherever the player is. In play, F3 switches it on and off.
+    void setFreeCamera(bool on) { freeCamera_ = on; }
+    [[nodiscard]] bool freeCamera() const { return freeCamera_; }
 
     // The player on foot, now and one step ago, so the renderer can
     // interpolate. Position is in meters. Facing is in radians: 0 points
@@ -122,7 +125,7 @@ private:
     Vec2 previousPlayerPosition_;
     float playerFacing_ = 0.0F; // east
     float previousPlayerFacing_ = 0.0F;
-    bool cameraPinned_ = false;
+    bool freeCamera_ = false;
     std::optional<CollisionMap> solids_;
     CityColliders colliders_;
     Vec2 areaMin_{-kTestAreaHalfSize, -kTestAreaHalfSize};

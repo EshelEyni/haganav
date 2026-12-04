@@ -40,7 +40,8 @@ build\debug\haganav.exe
 ```
 
 Controls: `WASD` or arrow keys walk. Hold Left `Shift` to run. The camera follows the player.
-The mouse wheel zooms. `Esc` quits.
+The mouse wheel zooms. `F3` switches to a free camera for debugging: `WASD` then pans the camera,
+and the player stands still. Press `F3` again and the camera glides back to the player. `Esc` quits.
 
 Run without a window (used by tests and CI):
 

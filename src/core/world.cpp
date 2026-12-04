@@ -14,6 +14,10 @@ namespace {
 
 constexpr float kStep = static_cast<float>(kSimStepSeconds);
 
+// Free camera pan speed. It grows with zoom distance, so panning feels the
+// same at any zoom. Milestone 1 used the same value.
+constexpr float kPanSpeedPerMeterOfDistance = 0.8F; // (m/s) per meter of distance
+
 // The point inside the box [min, max] that is closest to p.
 Vec2 clampToBox(Vec2 p, Vec2 min, Vec2 max) {
     return {std::clamp(p.x, min.x, max.x), std::clamp(p.y, min.y, max.y)};
@@ -96,23 +100,37 @@ void World::update(const InputState& input) {
     previousPlayerPosition_ = playerPosition_;
     previousPlayerFacing_ = playerFacing_;
 
+    if (input.toggleFreeCamera) {
+        freeCamera_ = !freeCamera_;
+    }
     cameraDistance_ = applyZoom(cameraDistance_, input.zoom);
+
+    // In free camera the keys move the camera, so the player gets no move.
+    const Vec2 walk = freeCamera_ ? Vec2{} : input.move;
 
     // Speed up or slow down toward the velocity the input asks for. Start
     // from the body's real velocity, not the one we asked for last step.
     // When a wall stops the player, Box2D removes the speed into the wall,
     // so the player does not keep pressing on it at full speed.
-    const Vec2 wanted = targetVelocity(input.move, input.run);
+    const Vec2 wanted = targetVelocity(walk, input.run);
     physics_.setVelocity(player_, approachVelocity(physics_.velocity(player_), wanted, kStep));
-    playerFacing_ = turnToward(playerFacing_, input.move, kStep);
+    playerFacing_ = turnToward(playerFacing_, walk, kStep);
 
     physics_.step(kStep);
     playerPosition_ = physics_.position(player_);
 
-    // Until the follow camera lands, the camera simply sits over the player.
-    if (!cameraPinned_) {
-        cameraFocus_ = clampToBox(playerPosition_, areaMin_, areaMax_);
+    if (freeCamera_) {
+        // clampMove() keeps a diagonal pan as fast as a straight one.
+        const Vec2 pan = clampMove(input.move);
+        const float speed = cameraDistance_ * kPanSpeedPerMeterOfDistance;
+        cameraFocus_ = {cameraFocus_.x + (pan.x * speed * kStep),
+                        cameraFocus_.y + (pan.y * speed * kStep)};
+    } else {
+        cameraFocus_ = followFocus(cameraFocus_, playerPosition_, kStep);
     }
+    // The player stays inside the area, so the follow camera does too. The
+    // clamp still guards the free camera and any float rounding.
+    cameraFocus_ = clampToBox(cameraFocus_, areaMin_, areaMax_);
     ++tick_;
 }
 
@@ -132,10 +150,10 @@ StartCameraClamps placeStartCamera(World& world, std::optional<Vec2> lookAt,
     // value_or() keeps the world's own start for the option that was not given.
     world.placeCamera(lookAt.value_or(world.cameraFocus()),
                       height.value_or(world.cameraDistance()));
-    // The camera stays on the asked place. --camera-height alone only zooms,
-    // so the camera still follows the player.
+    // The free camera stays on the asked place until a key pans it.
+    // --camera-height alone only zooms, so the camera still follows the player.
     if (lookAt) {
-        world.pinCamera();
+        world.setFreeCamera(true);
     }
     // Exact == is right here. std::clamp returns its input unchanged when it
     // is in range, so any difference means the value really was clamped.

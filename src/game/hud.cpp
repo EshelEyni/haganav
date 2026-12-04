@@ -180,16 +180,18 @@ std::vector<core::Vec2> visibleGround(const Camera3D& camera) {
     return ground;
 }
 
-// The player marker: an arrow pointing north. There is no player yet, so it
-// marks the camera focus. Its two triangles go counter-clockwise on screen.
-void drawPlayerArrow(Vector2 center, float scale) {
-    const auto at = [&](float x, float y) {
-        return Vector2{center.x + (x * scale), center.y + (y * scale)};
+// The player marker: an arrow that points the way the player faces.
+// core::minimapArrow() works out the corners. Its two triangles go
+// counter-clockwise on screen.
+void drawPlayerArrow(Vector2 center, float facing, float scale) {
+    const core::MinimapArrow arrow = core::minimapArrow(facing);
+    const auto at = [&](core::Vec2 offset) {
+        return Vector2{center.x + (offset.x * scale), center.y + (offset.y * scale)};
     };
-    const Vector2 tip = at(0.0F, -9.0F);
-    const Vector2 left = at(-7.0F, 7.0F);
-    const Vector2 notch = at(0.0F, 3.0F);
-    const Vector2 right = at(7.0F, 7.0F);
+    const Vector2 tip = at(arrow.tip);
+    const Vector2 left = at(arrow.left);
+    const Vector2 notch = at(arrow.notch);
+    const Vector2 right = at(arrow.right);
     DrawTriangle(tip, left, notch, kPlayer);
     DrawTriangle(tip, notch, right, kPlayer);
     const float line = 1.5F * scale;
@@ -294,19 +296,19 @@ Hud::Hud(const core::CityMap& map, const TextFont* font)
     }
 }
 
-void Hud::draw(const Camera3D& camera, core::Vec2 focus) const {
+void Hud::draw(const Camera3D& camera, core::Vec2 player, float facing) const {
     const float scale = hudScale();
-    drawPlate(focus, scale);
-    drawMinimap(camera, focus, scale);
+    drawPlate(player, scale);
+    drawMinimap(camera, player, facing, scale);
 }
 
-void Hud::drawPlate(core::Vec2 focus, float scale) const {
+void Hud::drawPlate(core::Vec2 player, float scale) const {
     if (font_ == nullptr || !font_->valid()) {
         return;
     }
     const Font& font = font_->font();
     const std::optional<core::NearestStreet> street =
-        streets_.nearest(focus, core::kStreetNearbyDistance);
+        streets_.nearest(player, core::kStreetNearbyDistance);
     // Away from named streets (in a park or a field) the plate shows the
     // area name alone.
     const std::string& title = street ? streetNames_[street->road] : areaName_;
@@ -348,30 +350,31 @@ void Hud::drawPlate(core::Vec2 focus, float scale) const {
     }
 }
 
-void Hud::drawMinimap(const Camera3D& camera, core::Vec2 focus, float scale) const {
+void Hud::drawMinimap(const Camera3D& camera, core::Vec2 player, float facing, float scale) const {
     const Vector2 center{static_cast<float>(GetScreenWidth()) - (kMinimapInset * scale),
                          static_cast<float>(GetScreenHeight()) - (kMinimapInset * scale)};
     const float radius = kMinimapRadius * scale;
     const float pixelsPerMeter = radius / core::kMinimapRadiusMeters;
 
-    // 1. The streets around the focus, north up.
+    // 1. The streets around the player, north up.
     if (streetMap_.valid()) {
-        drawStreetCircle(streetMap_.get(), image_, focus, center, radius, pixelsPerMeter);
+        drawStreetCircle(streetMap_.get(), image_, player, center, radius, pixelsPerMeter);
     } else {
         DrawCircleV(center, radius, kMinimapBack);
     }
 
     // 2. The ground that is on screen, cut to the round edge of the minimap.
+    // It is off center while the camera trails the player, or in free camera.
     const std::vector<core::Vec2> view = core::clipConvexPolygon(
         visibleGround(camera),
-        core::circlePolygon(focus, core::kMinimapRadiusMeters, kCircleSegments));
+        core::circlePolygon(player, core::kMinimapRadiusMeters, kCircleSegments));
     if (view.size() >= 3) {
-        // Ground to minimap: north is up, and the focus is in the middle.
+        // Ground to minimap: north is up, and the player is in the middle.
         std::vector<Vector2> points;
         points.reserve(view.size());
         for (const core::Vec2& p : view) {
-            points.push_back(Vector2{center.x + ((p.x - focus.x) * pixelsPerMeter),
-                                     center.y - ((p.y - focus.y) * pixelsPerMeter)});
+            points.push_back(Vector2{center.x + ((p.x - player.x) * pixelsPerMeter),
+                                     center.y - ((p.y - player.y) * pixelsPerMeter)});
         }
         DrawTriangleFan(points.data(), static_cast<int>(points.size()), kViewBox);
     }
@@ -383,7 +386,7 @@ void Hud::drawMinimap(const Camera3D& camera, core::Vec2 focus, float scale) con
     DrawRing(center, radius - gold, radius + gold, 0.0F, 360.0F, kCircleSegments, kRingGold);
 
     // 4. The player marker in the middle.
-    drawPlayerArrow(center, scale);
+    drawPlayerArrow(center, facing, scale);
 
     // 5. N for north, at the top of the ring.
     const Font& font = (font_ != nullptr && font_->valid()) ? font_->font() : GetFontDefault();
