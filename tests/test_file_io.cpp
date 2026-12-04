@@ -9,6 +9,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <type_traits>
 #include <vector>
 
 using namespace haganav::core;
@@ -108,10 +109,10 @@ TEST_CASE("a path turns into UTF-8 text, whatever the code page") {
     CHECK(pathToUtf8(std::filesystem::path()).empty());
 }
 
-TEST_CASE("a path made from a u8 string literal reads the folder name right") {
-    // CMake passes the repo folder to the code as a u8"..." literal (see
-    // src/CMakeLists.txt). A plain "..." literal holds the same UTF-8 bytes,
-    // but std::filesystem::path would read them in the system code page.
-    const std::filesystem::path path = u8"בדיקה";
-    CHECK(path.wstring() == L"בדיקה");
-}
+// CMake passes the repo folder to the code as a u8"..." literal (see
+// tests/CMakeLists.txt). On Windows, std::filesystem::path reads a plain
+// "..." literal in the system code page, so a folder name with Hebrew
+// letters would come out garbled. CI builds in an ASCII folder, so no test
+// would notice if the u8 went missing. This check fails the build instead.
+static_assert(std::is_same_v<std::remove_cvref_t<decltype(HAGANAV_TEST_DATA_DIR[0])>, char8_t>,
+              "HAGANAV_TEST_DATA_DIR must be a u8 literal (see tests/CMakeLists.txt)");
