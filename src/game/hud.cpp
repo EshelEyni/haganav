@@ -1,6 +1,7 @@
 #include "game/hud.hpp"
 
 #include "core/text/bidi.hpp"
+#include "core/text/label_font.hpp"
 #include "game/gpu_resources.hpp"
 #include "game/hud_scale.hpp"
 
@@ -14,6 +15,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace haganav::game {
@@ -279,7 +281,13 @@ Hud::Hud(const core::CityMap& map, const TextFont* font)
       image_(core::fitMinimapImage(map, kStreetMapPixelsPerMeter, kStreetMapMaxSize)) {
     streetNames_.reserve(map.roads.size());
     for (const core::Road& road : map.roads) {
-        streetNames_.push_back(core::toVisualOrder(std::string_view(road.nameHe)));
+        std::string name = core::toVisualOrder(std::string_view(road.nameHe));
+        // A name the font cannot draw would show as "?" marks. Keep it empty,
+        // so the plate shows the area name there instead.
+        if (!core::labelFontCanDraw(name)) {
+            name.clear();
+        }
+        streetNames_.push_back(std::move(name));
     }
     // The Hebrew city name, or the English one if the map has no Hebrew name.
     areaName_ = map.city.nameHe.empty() ? map.city.name
@@ -310,9 +318,11 @@ void Hud::drawPlate(core::Vec2 player, float scale) const {
     const std::optional<core::NearestStreet> street =
         streets_.nearest(player, core::kStreetNearbyDistance);
     // Away from named streets (in a park or a field) the plate shows the
-    // area name alone.
-    const std::string& title = street ? streetNames_[street->road] : areaName_;
-    const bool showArea = street.has_value();
+    // area name alone. So does a street whose name the font cannot draw:
+    // the constructor left that name empty.
+    const std::string& name = street ? streetNames_[street->road] : areaName_;
+    const bool showArea = street && !name.empty();
+    const std::string& title = showArea ? name : areaName_;
 
     const float titleSize = kStreetFontSize * scale;
     const Vector2 titleExtent = MeasureTextEx(font, title.c_str(), titleSize, kTextSpacing);
