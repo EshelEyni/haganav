@@ -1,6 +1,7 @@
 #include "core/headless.hpp"
 
 #include "core/fixed_timestep.hpp"
+#include "core/player.hpp"
 
 #include <array>
 #include <cmath>
@@ -69,12 +70,24 @@ InputState scriptedInput(std::uint64_t frame) {
     return input;
 }
 
-HeadlessReport runHeadless(World& world, std::uint64_t frames, const ExtraCheck& extraCheck) {
+HeadlessReport runHeadless(World& world, std::uint64_t frames, const ExtraCheck& extraCheck,
+                           bool requireWallContact) {
     HeadlessReport report;
     report.framesRequested = frames;
-    for (std::uint64_t frame = 0; frame < frames; ++frame) {
+    // Check the start before any step. The first step could push a player
+    // out of a solid it started in, and then no later check would see it.
+    for (const std::string& message : world.checkInvariants()) {
+        report.violations.push_back(std::format("before frame 0: {}", message));
+    }
+    report.ok = report.violations.empty();
+    // The loop runs only while all is well. So it stops after the first
+    // broken frame, and never starts when the start itself is broken.
+    for (std::uint64_t frame = 0; report.ok && frame < frames; ++frame) {
         world.update(scriptedInput(frame));
         ++report.framesRun;
+        if (world.touchesSolid(world.playerPosition(), kPlayerRadius + kWallContactMargin)) {
+            ++report.wallContactFrames;
+        }
         auto broken = world.checkInvariants();
         // An empty std::function is "false", so this only runs when a check was given.
         if (extraCheck) {
@@ -86,12 +99,19 @@ HeadlessReport runHeadless(World& world, std::uint64_t frames, const ExtraCheck&
             for (auto& message : broken) {
                 report.violations.push_back(std::format("frame {}: {}", frame, message));
             }
-            break;
         }
     }
     if (report.ok && world.tick() != frames) {
         report.ok = false;
         report.violations.emplace_back("tick count does not match frames run");
+    }
+    // From the default start, the first script cycle reaches a wall. A full
+    // cycle with no contact means "not inside a solid" was never really
+    // tested, so the run fails.
+    if (requireWallContact && report.ok && report.framesRun >= kScriptCycleFrames &&
+        report.wallContactFrames == 0) {
+        report.ok = false;
+        report.violations.emplace_back("the player never touched a solid in a full script cycle");
     }
     report.finalCameraFocus = world.cameraFocus();
     report.finalPlayerPosition = world.playerPosition();
@@ -112,9 +132,11 @@ std::string toJson(const HeadlessReport& report) {
                                                 jsonNumber(report.finalCratePosition->y))
                                   : std::string("null");
     return std::format(R"({{"ok":{},"frames_requested":{},"frames_run":{},)"
+                       R"("wall_contact_frames":{},)"
                        R"("camera":[{},{}],"player":[{},{}],"crate":{},"violations":[{}]}})",
                        report.ok, report.framesRequested, report.framesRun,
-                       jsonNumber(report.finalCameraFocus.x), jsonNumber(report.finalCameraFocus.y),
+                       report.wallContactFrames, jsonNumber(report.finalCameraFocus.x),
+                       jsonNumber(report.finalCameraFocus.y),
                        jsonNumber(report.finalPlayerPosition.x),
                        jsonNumber(report.finalPlayerPosition.y), crate, violations);
 }

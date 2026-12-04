@@ -65,6 +65,7 @@ TEST_CASE("the JSON summary has the key fields") {
     const std::string json = toJson(runHeadless(world, 10));
     CHECK(json.find("\"ok\":true") != std::string::npos);
     CHECK(json.find("\"frames_run\":10") != std::string::npos);
+    CHECK(json.find("\"wall_contact_frames\":") != std::string::npos);
     CHECK(json.find("\"camera\":[") != std::string::npos);
     CHECK(json.find("\"player\":[") != std::string::npos);
     CHECK(json.find("\"crate\":[") != std::string::npos);
@@ -95,25 +96,60 @@ TEST_CASE("scripted input walks, runs, pushes, and sometimes zooms") {
 }
 
 TEST_CASE("the scripted run pushes the player into a building, and the invariants hold") {
-    // The check records whether the player ever touched a solid. A circle a
-    // little bigger than the player catches a player that rests on a wall.
-    bool touched = false;
-    const ExtraCheck watch = [&touched](const World& world, std::uint64_t /*frame*/) {
-        touched = touched || world.touchesSolid(world.playerPosition(), kPlayerRadius + 0.02F);
-        return std::vector<std::string>{};
-    };
     SUBCASE("the test scene") {
         World world;
-        const HeadlessReport report = runHeadless(world, kScriptCycleFrames, watch);
+        const HeadlessReport report = runHeadless(world, kScriptCycleFrames);
         CHECK(report.ok);
-        CHECK(touched);
+        CHECK(report.wallContactFrames > 0);
     }
     SUBCASE("the sample city") {
         World world(sampleMap());
-        const HeadlessReport report = runHeadless(world, kScriptCycleFrames, watch);
+        const HeadlessReport report = runHeadless(world, kScriptCycleFrames);
         CHECK(report.ok);
-        CHECK(touched);
+        CHECK(report.wallContactFrames > 0);
     }
+}
+
+TEST_CASE("a full script cycle with no wall contact fails") {
+    // A big empty city: the script never takes the player near its edge.
+    CityMap map;
+    map.attribution = "Map data (c) OpenStreetMap contributors, ODbL";
+    map.city.boundsMin = {-500.0F, -500.0F};
+    map.city.boundsMax = {500.0F, 500.0F};
+
+    // One frame short of a cycle, the missing contact is not an error yet.
+    World shortRun(map);
+    const HeadlessReport ok = runHeadless(shortRun, kScriptCycleFrames - 1);
+    CHECK(ok.ok);
+    CHECK(ok.wallContactFrames == 0);
+
+    World fullRun(map);
+    const HeadlessReport report = runHeadless(fullRun, kScriptCycleFrames);
+    CHECK_FALSE(report.ok);
+    CHECK(report.framesRun == kScriptCycleFrames);
+    CHECK(report.wallContactFrames == 0);
+    REQUIRE(report.violations.size() == 1);
+    CHECK(report.violations.front() == "the player never touched a solid in a full script cycle");
+
+    // With the rule off (main() does this for --player-at), the same run is ok.
+    World freeStart(map);
+    const HeadlessReport allowed = runHeadless(freeStart, kScriptCycleFrames, {}, false);
+    CHECK(allowed.ok);
+    CHECK(allowed.framesRun == kScriptCycleFrames);
+    CHECK(allowed.wallContactFrames == 0);
+    CHECK(allowed.violations.empty());
+}
+
+TEST_CASE("a player that starts inside a solid fails before frame 0") {
+    World world;
+    REQUIRE_FALSE(world.buildings().empty());
+    world.placePlayer(world.buildings().front().center); // deep inside a box
+    const HeadlessReport report = runHeadless(world, 600);
+    CHECK_FALSE(report.ok);
+    CHECK(report.framesRun == 0); // no step ran
+    CHECK(world.tick() == 0);
+    REQUIRE(report.violations.size() == 1);
+    CHECK(report.violations.front() == "before frame 0: player is inside a solid");
 }
 
 TEST_CASE("non-finite positions become null, so the JSON stays valid") {

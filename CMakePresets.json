@@ -45,7 +45,8 @@
     {
       "name": "debug",
       "configurePreset": "debug",
-      "output": { "outputOnFailure": true }
+      "output": { "outputOnFailure": true },
+      "filter": { "exclude": { "label": "slow" } }
     },
     {
       "name": "release",

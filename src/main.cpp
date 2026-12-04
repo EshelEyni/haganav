@@ -143,7 +143,15 @@ int run(int argc, char** argv) {
             report.ok = report.violations.empty();
         }
         if (report.ok) {
-            report = core::runHeadless(*world, options.frames);
+            // A start the user picked may be far from any wall. Then a run
+            // with no wall contact is no error, so we only print a note.
+            const bool requireWallContact = !options.playerAt;
+            report = core::runHeadless(*world, options.frames, {}, requireWallContact);
+            if (!requireWallContact && report.framesRun >= core::kScriptCycleFrames &&
+                report.wallContactFrames == 0) {
+                std::cerr << "note: the player never touched a solid from this --player-at "
+                             "start, so the run did not test the collisions\n";
+            }
         }
         std::cout << "HEADLESS_RESULT " << core::toJson(report) << '\n';
         return report.ok ? kExitOk : kExitInvariantBroken;

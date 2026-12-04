@@ -47,3 +47,17 @@ add_test(NAME haganav_tests COMMAND haganav_tests)
 # u8: a UTF-8 path, so a folder with non-ASCII letters works (see src/CMakeLists.txt).
 target_compile_definitions(haganav_tests PRIVATE
     HAGANAV_TEST_DATA_DIR=u8"${CMAKE_CURRENT_SOURCE_DIR}/data")
+
+# The city's headless script, run twice through the game program. Both runs
+# must end the same. The asan preset builds no game, so it has no such test.
+# It is labeled "slow": a debug build takes about 15 s to load the city twice.
+# The debug test preset skips it. CI's release preset runs it (about 1 s).
+# Run it in debug with: ctest --test-dir build/debug -L slow
+if(TARGET haganav)
+    add_test(NAME headless_city_determinism
+        COMMAND "${CMAKE_COMMAND}"
+            "-DHAGANAV_EXE=$<TARGET_FILE:haganav>"
+            "-DHAGANAV_SOURCE_DIR=${PROJECT_SOURCE_DIR}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/headless_determinism.cmake")
+    set_tests_properties(headless_city_determinism PROPERTIES LABELS slow)
+endif()
