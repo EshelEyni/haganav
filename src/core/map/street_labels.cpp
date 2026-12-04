@@ -1,6 +1,7 @@
 #include "core/map/street_labels.hpp"
 
 #include "core/text/bidi.hpp"
+#include "core/text/label_font.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -55,7 +56,9 @@ std::vector<StreetLabel> buildStreetLabels(const CityMap& map, float spacing) {
     std::vector<Candidate> candidates;
     for (std::size_t i = 0; i < map.roads.size(); ++i) {
         const Road& road = map.roads[i];
-        if (road.nameHe.empty()) {
+        // A name the label font cannot draw, such as one in Arabic, would
+        // show as a row of "?". That street gets no label.
+        if (road.nameHe.empty() || !labelFontCanDraw(toVisualOrder(road.nameHe))) {
             continue;
         }
         const float length = polylineLength(road.points);

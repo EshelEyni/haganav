@@ -62,6 +62,13 @@ TEST_CASE("unnamed and very short roads get no label") {
     CHECK(buildStreetLabels(map).empty());
 }
 
+TEST_CASE("a name the label font cannot draw gets no label") {
+    // The label font has no Arabic letters. This name would draw as "?".
+    CityMap map;
+    map.roads.push_back(namedRoad(encodeUtf8(U"دوار"), {{0, 0}, {500, 0}}));
+    CHECK(buildStreetLabels(map).empty());
+}
+
 TEST_CASE("the same name is not repeated closer than the spacing") {
     CityMap map;
     // Three pieces of one street. The middle of piece 2 is 150 m from

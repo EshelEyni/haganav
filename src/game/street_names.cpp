@@ -2,6 +2,7 @@
 
 #include "core/file_io.hpp"
 #include "core/math.hpp"
+#include "core/text/label_font.hpp"
 #include "game/hud_scale.hpp"
 
 #include <raymath.h>
@@ -28,17 +29,13 @@ constexpr float kHudBand = 40.0F; // pixels kept free at the top and bottom
 constexpr Color kLabelText{246, 240, 226, 255};
 constexpr Color kLabelBack{28, 30, 40, 180};
 
-// The characters the font needs: printable ASCII, the copyright sign, and
-// the Hebrew block (letters and the common marks). Loading only these keeps
-// the font texture small.
+// The characters the font needs, as the int list raylib wants. The list
+// itself lives in core, so tests can check it without a window.
 std::vector<int> labelCodepoints() {
     std::vector<int> codepoints;
-    for (int c = 0x20; c <= 0x7E; ++c) {
-        codepoints.push_back(c);
-    }
-    codepoints.push_back(0xA9); // ©
-    for (int c = 0x05B0; c <= 0x05F4; ++c) {
-        codepoints.push_back(c);
+    for (const char32_t c : core::labelFontCodepoints()) {
+        // Every code point fits in an int, so this cast loses nothing.
+        codepoints.push_back(static_cast<int>(c));
     }
     return codepoints;
 }
