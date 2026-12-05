@@ -34,11 +34,13 @@ add_library(haganav_core STATIC
     core/map/triangulate.cpp
     core/map/walls_and_lamps.cpp
     core/options.cpp
+    core/people/pedestrian_figures.cpp
     core/physics_world.cpp
     core/file_io.cpp
     core/player.cpp
     core/player_figure.cpp
     core/spawn.cpp
+    core/spawn_ring.cpp
     core/text/bidi.cpp
     core/text/label_font.cpp
     core/traffic/driver.cpp
