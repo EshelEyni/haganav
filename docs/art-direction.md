@@ -125,6 +125,9 @@ The player is a simple person made in code from low-poly shapes. No sprite, art 
 - The body dips a little at the widest step, so the lower foot always stands on the ground.
 - The player casts no sun shadow. Buildings, plants, walls and lamps keep theirs.
   The player is drawn after the shadow mask, so no shadow falls on the player.
+- Tree canopies hide what is under them (#77). But the player must stay easy to find.
+  So a faint copy of the player, at half opacity, is drawn first, over everything. Then the player is drawn normally.
+  The normal player covers the copy wherever the player is in plain view. So the copy only shows under a canopy.
 
 ## Cars
 
@@ -145,15 +148,18 @@ No model, sprite, name or look comes from another game. No car shows a real bran
   Windows are `#273038` with a `#5c6b78` reflection. Tires are `#28282c`.
   Faces turned away from the sun are darker, like walls: about 28% darker at most.
 - **The player's car** keeps its own body color. While the player drives it, a bold stripe in the player accent `#c8641c`
-  runs front to back along the middle of the hood and the roof. It is about 0.6 m wide, a third of the car's width.
-  The windows stay dark. The user chose this form (#150).
+  runs front to back along the middle of the hood and the roof. The windows stay dark.
+  The user chose a bold orange stripe over the roof and hood (#150).
+  The width is a design detail, not the user's choice: about 0.6 m, a third of the car's width.
   The stripe goes away when the player gets out. So only the car the player drives ever shows the accent.
 - Shadows: every car casts a sun shadow into the one shadow mask, by the rule in [Light and shadow](#light-and-shadow).
   The player's car casts one too. Only the player on foot has no shadow.
-- Draw order: the city and its shadow mask first, then the car bodies, then the faint copy of the player's car (see below), then the player.
+- Draw order: the city and its shadow mask first, then the parked cars, then the faint copy of the player's car,
+  then the player's car itself, then the player.
   Cars are drawn after the mask is blended, like the player. So no shadow falls on a car.
-- Under a tree canopy, the player's car shows as a faint copy at half opacity, like the player on foot (#77).
-  Parked cars under a canopy stay hidden by it.
+- Under a tree canopy, the player's car shows as a faint copy at half opacity, like the player on foot.
+  The copy is drawn before the car itself. The solid car covers it wherever the car is in plain view.
+  Parked cars get no copy. They follow the canopy rule (#77), so a canopy hides them.
 - Parked cars stand in the road along the curb. Israel drives on the right,
   so a parked car's nose points the way traffic moves on its side of the road.
   Cars never park along red-white curbs or on sidewalks. There are never so many that a road is blocked.
