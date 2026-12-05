@@ -67,6 +67,22 @@ public:
     // kg per square meter, so the mass is density * pi * radius^2.
     b2BodyId addDynamicCircle(Vec2 center, float radius, float density = 1.0F);
 
+    // Adds a car: a box that moves and may turn. `heading` is the way its nose
+    // points, in radians: 0 is east and pi/2 is north. halfSize.x is half the
+    // car's length (along the heading) and halfSize.y is half its width.
+    // density is in kg per square meter: a 4.4 x 1.8 m car of about 1200 kg
+    // has a density near 150. The car does not bounce, and it has a little
+    // friction.
+    //
+    // awake = false starts the car asleep, like a parked car. Box2D skips a
+    // sleeping body in every step, so it costs almost no time. It stays put
+    // until another body touches it. Then it wakes and moves like any body.
+    //
+    // Returns b2_nullBodyId, and adds nothing, if a number is not finite, or
+    // a half size or the density is not above 0. Box2D would stop with an
+    // assert on such values.
+    b2BodyId addCarBody(Vec2 center, float heading, Vec2 halfSize, float density, bool awake);
+
     // Sets how fast a body moves, in meters per second. Box2D then moves it
     // on the next step() and stops it at walls. Does nothing for a body that
     // is not in this world.
@@ -86,20 +102,60 @@ public:
     // same reason as setVelocity().
     bool setSafetyFactor(b2BodyId body, float safetyFactor);
 
+    // Sets how fast a body turns, in radians per second ("angular
+    // velocity"). A positive value turns it counter-clockwise, from east
+    // toward north. Box2D then turns it on the next step(). Does nothing for
+    // a body that is not in this world, for a value that is not finite, or
+    // for a body that never spins (such as the player). Not const, for the
+    // same reason as setVelocity().
+    void setAngularVelocity(b2BodyId body, float radiansPerSecond);
+
+    // Turns a body off or on. A disabled body leaves the simulation: it keeps
+    // its shape and its place, but it does not move and nothing touches it.
+    // The player's body is disabled while the player sits in a car. Enabled
+    // again, it collides as before. Does nothing for a body that is not in
+    // this world. Not const, for the same reason as setVelocity().
+    void setEnabled(b2BodyId body, bool on);
+
     // Moves a body to `position` at once and stops it. Box2D does not sweep
     // the path, so the body can land inside a wall: the caller checks the
-    // spot first. Does nothing for a body that is not in this world.
+    // spot first. It also stops any turning. The first form keeps the
+    // heading. The second form also sets it (see addCarBody() for what a
+    // heading is). Does nothing for a body that is not in this world, or for
+    // a position or heading that is not finite.
     void teleport(b2BodyId body, Vec2 position);
+    void teleport(b2BodyId body, Vec2 position, float heading);
 
     // Position and velocity of a body. A body that is not in this world
     // gives NaN values, which the world invariants report.
     [[nodiscard]] Vec2 position(b2BodyId body) const;
     [[nodiscard]] Vec2 velocity(b2BodyId body) const;
 
+    // The way a body points, in radians: 0 is east and pi/2 is north. This
+    // is the same rule as the player's facing. The value is always from -pi
+    // to pi, so a heading of 3*pi/2 comes back as -pi/2. NaN for a body that
+    // is not in this world.
+    [[nodiscard]] float heading(b2BodyId body) const;
+
+    // How fast a body turns, in radians per second. Counter-clockwise is
+    // positive. NaN for a body that is not in this world.
+    [[nodiscard]] float angularVelocity(b2BodyId body) const;
+
+    // True if the body takes part in the simulation (see setEnabled()).
+    // False for a disabled body and for a body that is not in this world.
+    [[nodiscard]] bool enabled(b2BodyId body) const;
+
+    // True if Box2D moves the body in each step. A sleeping body is not
+    // awake: it rested long enough that Box2D stopped work on it. So is a
+    // disabled body, a body that never moves (static), and a body that is
+    // not in this world.
+    [[nodiscard]] bool awake(b2BodyId body) const;
+
     // True if the body is alive and belongs to this world.
     [[nodiscard]] bool owns(b2BodyId body) const;
     [[nodiscard]] int bodyCount() const { return bodyCount_; }
     // Every shape on every body. Each add...() call above adds at most one.
+    // A disabled body and its shape still count: they still exist.
     [[nodiscard]] int shapeCount() const { return shapeCount_; }
     // The shapes Box2D really holds on one body, or 0 for a body that is not
     // in this world.

@@ -3,13 +3,23 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <limits>
+#include <numbers>
 
 using namespace haganav::core;
 
 namespace {
 
 constexpr float kStep = 1.0F / 60.0F;
+constexpr float kPi = std::numbers::pi_v<float>;
+constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
+constexpr float kInfinity = std::numeric_limits<float>::infinity();
+
+// A life-size car: 4.4 m long and 1.8 m wide, about 1200 kg.
+constexpr Vec2 kCarHalfSize{2.2F, 0.9F};
+constexpr float kCarDensity = 150.0F;
 
 // Pushes a circle of radius 0.3 m east at 7 m/s (11.7 cm a step) into a wall
 // whose west face is at x = 5, for 1 s. It tries 12 starts, spread across
@@ -83,4 +93,180 @@ TEST_CASE("setSafetyFactor refuses a bad value and a body from another world") {
     CHECK_FALSE(physics.setSafetyFactor(body, std::numeric_limits<float>::quiet_NaN()));
     CHECK_FALSE(physics.setSafetyFactor(body, std::numeric_limits<float>::infinity()));
     CHECK_FALSE(physics.setSafetyFactor(stranger, 0.1F));
+}
+
+TEST_CASE("a car body adds one body and one shape") {
+    PhysicsWorld physics;
+    const b2BodyId car = physics.addCarBody({0.0F, 0.0F}, 0.0F, kCarHalfSize, kCarDensity, true);
+    CHECK(physics.owns(car));
+    CHECK(physics.bodyCount() == 1);
+    CHECK(physics.shapeCount() == 1);
+    CHECK(physics.shapesOn(car) == 1);
+    CHECK(physics.enabled(car));
+    CHECK(physics.awake(car));
+}
+
+TEST_CASE("a car body turns by its angular velocity in one step") {
+    PhysicsWorld physics;
+    const b2BodyId car = physics.addCarBody({0.0F, 0.0F}, 0.0F, kCarHalfSize, kCarDensity, true);
+    physics.setAngularVelocity(car, 2.0F);
+    CHECK(physics.angularVelocity(car) == doctest::Approx(2.0F));
+    physics.step(kStep);
+    // 2 rad/s for 1/60 s turns it 1/30 rad counter-clockwise.
+    CHECK(physics.heading(car) == doctest::Approx(2.0F * kStep).epsilon(0.01));
+    CHECK(physics.angularVelocity(car) == doctest::Approx(2.0F)); // nothing slows it down
+    // It turns about its center, so the center stays put.
+    CHECK(physics.position(car).x == doctest::Approx(0.0F));
+    CHECK(physics.position(car).y == doctest::Approx(0.0F));
+}
+
+TEST_CASE("a body that never spins ignores a turn rate") {
+    PhysicsWorld physics;
+    const b2BodyId person = physics.addDynamicCircle({0.0F, 0.0F}, 0.3F);
+    physics.setAngularVelocity(person, 2.0F);
+    physics.step(kStep);
+    CHECK(physics.angularVelocity(person) == 0.0F);
+    CHECK(physics.heading(person) == 0.0F);
+}
+
+TEST_CASE("heading() gives back the heading from addCarBody() and teleport()") {
+    PhysicsWorld physics;
+    const b2BodyId car = physics.addCarBody({3.0F, 4.0F}, 1.0F, kCarHalfSize, kCarDensity, true);
+    CHECK(physics.heading(car) == doctest::Approx(1.0F));
+
+    // A teleport sets the place and the heading, and stops all motion.
+    physics.setVelocity(car, {5.0F, 0.0F});
+    physics.setAngularVelocity(car, 1.0F);
+    physics.teleport(car, {-2.0F, 7.0F}, -2.5F);
+    CHECK(physics.heading(car) == doctest::Approx(-2.5F));
+    CHECK(physics.position(car).x == doctest::Approx(-2.0F));
+    CHECK(physics.position(car).y == doctest::Approx(7.0F));
+    CHECK(physics.velocity(car).x == 0.0F);
+    CHECK(physics.angularVelocity(car) == 0.0F);
+
+    // The teleport without a heading keeps the heading.
+    physics.teleport(car, {1.0F, 1.0F});
+    CHECK(physics.heading(car) == doctest::Approx(-2.5F));
+
+    // Headings come back between -pi and pi: three quarters of a turn
+    // counter-clockwise points the same way as a quarter turn clockwise.
+    physics.teleport(car, {1.0F, 1.0F}, 1.5F * kPi);
+    CHECK(physics.heading(car) == doctest::Approx(-0.5F * kPi));
+}
+
+TEST_CASE("a sleeping car stays put until another body hits it") {
+    PhysicsWorld physics;
+    const b2BodyId parked =
+        physics.addCarBody({5.0F, 0.0F}, 0.0F, kCarHalfSize, kCarDensity, false);
+    const b2BodyId mover =
+        physics.addCarBody({-20.0F, 0.0F}, 0.0F, kCarHalfSize, kCarDensity, true);
+    CHECK_FALSE(physics.awake(parked));
+    CHECK(physics.awake(mover));
+    physics.setVelocity(mover, {10.0F, 0.0F});
+
+    // The gap between the cars is 20.6 m, so at 10 m/s the mover needs
+    // about 2 s to reach the parked car. Until then it sleeps and stays put.
+    bool sleptInPlace = true;
+    for (int i = 0; i < 90; ++i) {
+        physics.step(kStep);
+        const Vec2 p = physics.position(parked);
+        sleptInPlace = sleptInPlace && !physics.awake(parked) && p.x == 5.0F && p.y == 0.0F;
+    }
+    CHECK(sleptInPlace);
+
+    // The hit wakes it, and the mover pushes it east.
+    for (int i = 0; i < 90; ++i) {
+        physics.step(kStep);
+    }
+    CHECK(physics.awake(parked));
+    CHECK(physics.position(parked).x > 6.0F);
+}
+
+TEST_CASE("a disabled car does not move, and nothing hits it") {
+    PhysicsWorld physics;
+    const b2BodyId parked = physics.addCarBody({5.0F, 0.0F}, 0.0F, kCarHalfSize, kCarDensity, true);
+    const b2BodyId mover = physics.addCarBody({-5.0F, 0.0F}, 0.0F, kCarHalfSize, kCarDensity, true);
+    physics.setEnabled(parked, false);
+    CHECK_FALSE(physics.enabled(parked));
+    CHECK_FALSE(physics.awake(parked));
+    // The disabled body still exists, with its shape.
+    CHECK(physics.bodyCount() == 2);
+    CHECK(physics.shapeCount() == 2);
+    CHECK(physics.shapesOn(parked) == 1);
+
+    physics.setVelocity(parked, {0.0F, 10.0F}); // a disabled body ignores this
+    physics.setVelocity(mover, {10.0F, 0.0F});
+    for (int i = 0; i < 120; ++i) {
+        physics.step(kStep);
+    }
+    // The mover drove right through the parked car's spot. The parked car
+    // did not move.
+    CHECK(physics.position(mover).x == doctest::Approx(15.0F).epsilon(0.01));
+    CHECK(physics.position(parked).x == 5.0F);
+    CHECK(physics.position(parked).y == 0.0F);
+
+    // Enabled again, it is solid again. The mover hits it and pushes it east.
+    physics.setEnabled(parked, true);
+    CHECK(physics.enabled(parked));
+    physics.teleport(mover, {-5.0F, 0.0F}, 0.0F);
+    constexpr float kMoverSpeed = 10.0F;
+    physics.setVelocity(mover, {kMoverSpeed, 0.0F});
+    float smallestGap = std::numeric_limits<float>::max();
+    for (int i = 0; i < 120; ++i) {
+        physics.step(kStep);
+        smallestGap = std::min(smallestGap, physics.position(parked).x - physics.position(mover).x);
+    }
+    // Box2D sweeps a moving body only against static shapes, not against
+    // another moving body. So the mover may sink into the car by up to one
+    // step of travel (17 cm here) before the contact pushes them apart. It
+    // never passes through.
+    CHECK(smallestGap > (2.0F * kCarHalfSize.x) - (kMoverSpeed * kStep));
+    CHECK(physics.position(parked).x > 6.0F);
+}
+
+TEST_CASE("bad body ids and bad numbers give NaN or false and change nothing") {
+    PhysicsWorld physics;
+    PhysicsWorld other;
+    const b2BodyId stranger = other.addCarBody({1.0F, 2.0F}, 0.5F, kCarHalfSize, kCarDensity, true);
+    for (const b2BodyId bad : std::array{stranger, b2_nullBodyId}) {
+        CHECK(std::isnan(physics.heading(bad)));
+        CHECK(std::isnan(physics.angularVelocity(bad)));
+        CHECK_FALSE(physics.enabled(bad));
+        CHECK_FALSE(physics.awake(bad));
+        physics.setAngularVelocity(bad, 1.0F);
+        physics.setEnabled(bad, false);
+        physics.teleport(bad, {9.0F, 9.0F}, 2.0F);
+    }
+    // The stranger's own world saw no change.
+    CHECK(other.enabled(stranger));
+    CHECK(other.heading(stranger) == doctest::Approx(0.5F));
+    CHECK(other.angularVelocity(stranger) == 0.0F);
+    CHECK(other.position(stranger).x == 1.0F);
+
+    // Bad numbers for a good body change nothing.
+    const b2BodyId car = physics.addCarBody({0.0F, 0.0F}, 0.0F, kCarHalfSize, kCarDensity, true);
+    physics.setAngularVelocity(car, kNaN);
+    physics.setAngularVelocity(car, kInfinity);
+    CHECK(physics.angularVelocity(car) == 0.0F);
+    physics.teleport(car, {kNaN, 0.0F});
+    physics.teleport(car, {kNaN, 0.0F}, 1.0F);
+    physics.teleport(car, {1.0F, 1.0F}, kInfinity);
+    CHECK(physics.position(car).x == 0.0F);
+    CHECK(physics.position(car).y == 0.0F);
+    CHECK(physics.heading(car) == 0.0F);
+
+    // addCarBody() turns bad numbers away and adds nothing.
+    CHECK_FALSE(
+        physics.owns(physics.addCarBody({kNaN, 0.0F}, 0.0F, kCarHalfSize, kCarDensity, true)));
+    CHECK_FALSE(
+        physics.owns(physics.addCarBody({0.0F, 0.0F}, kNaN, kCarHalfSize, kCarDensity, true)));
+    CHECK_FALSE(
+        physics.owns(physics.addCarBody({0.0F, 0.0F}, 0.0F, {0.0F, 0.9F}, kCarDensity, true)));
+    CHECK_FALSE(
+        physics.owns(physics.addCarBody({0.0F, 0.0F}, 0.0F, {2.2F, -0.9F}, kCarDensity, true)));
+    CHECK_FALSE(physics.owns(physics.addCarBody({0.0F, 0.0F}, 0.0F, kCarHalfSize, 0.0F, true)));
+    CHECK_FALSE(
+        physics.owns(physics.addCarBody({0.0F, 0.0F}, 0.0F, kCarHalfSize, kInfinity, true)));
+    CHECK(physics.bodyCount() == 1);
+    CHECK(physics.shapeCount() == 1);
 }
