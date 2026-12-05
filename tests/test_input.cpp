@@ -6,7 +6,9 @@
 #include <cmath>
 #include <limits>
 
+using haganav::core::clampDrive;
 using haganav::core::clampMove;
+using haganav::core::DriveInput;
 using haganav::core::InputState;
 using haganav::core::Vec2;
 
@@ -24,6 +26,11 @@ TEST_CASE("a new input does nothing") {
     CHECK(input.move.y == 0.0F);
     CHECK_FALSE(input.run);
     CHECK(input.zoom == 0.0F);
+    CHECK_FALSE(input.toggleFreeCamera);
+    CHECK(input.drive.throttle == 0.0F);
+    CHECK(input.drive.brake == 0.0F);
+    CHECK(input.drive.steer == 0.0F);
+    CHECK_FALSE(input.enterExit);
 }
 
 TEST_CASE("clampMove keeps a straight full press as it is") {
@@ -81,4 +88,53 @@ TEST_CASE("clampMove turns NaN and infinity into zero") {
         CHECK(result.x == 0.0F);
         CHECK(result.y == 0.0F);
     }
+}
+
+TEST_CASE("clampDrive keeps values in range as they are") {
+    const DriveInput full = clampDrive({.throttle = 1.0F, .brake = 1.0F, .steer = -1.0F});
+    CHECK(full.throttle == 1.0F);
+    CHECK(full.brake == 1.0F);
+    CHECK(full.steer == -1.0F);
+
+    const DriveInput gentle = clampDrive({.throttle = 0.25F, .brake = 0.0F, .steer = 0.5F});
+    CHECK(gentle.throttle == 0.25F);
+    CHECK(gentle.brake == 0.0F);
+    CHECK(gentle.steer == 0.5F);
+}
+
+TEST_CASE("clampDrive pulls values back into range") {
+    const DriveInput high = clampDrive({.throttle = 3.0F, .brake = 1.5F, .steer = 2.0F});
+    CHECK(high.throttle == 1.0F);
+    CHECK(high.brake == 1.0F);
+    CHECK(high.steer == 1.0F);
+
+    // Pedals cannot go below 0. Steer can, but only to -1.
+    const DriveInput low = clampDrive({.throttle = -1.0F, .brake = -0.5F, .steer = -4.0F});
+    CHECK(low.throttle == 0.0F);
+    CHECK(low.brake == 0.0F);
+    CHECK(low.steer == -1.0F);
+
+    // Each field is clamped on its own: one bad field leaves the others alone.
+    const DriveInput mixed = clampDrive({.throttle = 0.5F, .brake = 9.0F, .steer = -0.3F});
+    CHECK(mixed.throttle == 0.5F);
+    CHECK(mixed.brake == 1.0F);
+    CHECK(mixed.steer == -0.3F);
+}
+
+TEST_CASE("clampDrive turns NaN and infinity into zero") {
+    constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
+    constexpr float kInf = std::numeric_limits<float>::infinity();
+    const std::array badValues{kNaN, kInf, -kInf};
+    for (const float bad : badValues) {
+        const DriveInput result = clampDrive({.throttle = bad, .brake = bad, .steer = bad});
+        CHECK(result.throttle == 0.0F);
+        CHECK(result.brake == 0.0F);
+        CHECK(result.steer == 0.0F);
+    }
+
+    // A bad field becomes 0, and the good fields keep their values.
+    const DriveInput mixed = clampDrive({.throttle = kNaN, .brake = 0.75F, .steer = kInf});
+    CHECK(mixed.throttle == 0.0F);
+    CHECK(mixed.brake == 0.75F);
+    CHECK(mixed.steer == 0.0F);
 }
