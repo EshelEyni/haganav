@@ -249,7 +249,7 @@ TEST_CASE("placeStartPlayer moves the player out of a building") {
                 maybeWorld.emplace();
             }
             World& world = *maybeWorld;
-            REQUIRE(world.carCount() > 0);
+            REQUIRE_FALSE(world.carIsTraffic(0)); // car 0 is a parked car
             // The middle of the car: free of walls, but not of the car.
             const Vec2 onCar = world.carPosition(0);
             REQUIRE_FALSE(world.touchesSolid(onCar, kSpawnClearance));

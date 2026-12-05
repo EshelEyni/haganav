@@ -54,7 +54,8 @@ struct CarFigure {
 [[nodiscard]] GroundBox carFigureBounds(Vec2 position);
 
 // The cars to draw at `alpha` of the way from the previous simulation step
-// to the current one (0 to 1): each car whose figure bounds touch `view`.
+// to the current one (0 to 1): each active car whose figure bounds touch
+// `view`. An inactive traffic car is never drawn (see World::carActive()).
 // If more than `maxCars` do, only the `maxCars` closest to the middle of
 // `view` are kept. The car indices come back sorted, smallest first.
 [[nodiscard]] std::vector<std::size_t> carsInView(const World& world, float alpha, GroundBox view,

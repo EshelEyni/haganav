@@ -181,6 +181,7 @@ World::World() : buildings_(makeTestScene()) {
     previousCratePosition_ = cratePosition().value_or(Vec2{});
 
     cars_.add(physics_, makeTestCars());
+    cars_.addTrafficPool(physics_, kMaxTrafficCars, areaMin_);
     addPlayer(kTestPlayerStart);
 }
 
@@ -197,6 +198,9 @@ World::World(const CityMap& map, const CityProps& props)
     // The parked cars stand along the curbs. They are the first bodies that
     // can move, so they come after every static shape.
     cars_.add(physics_, placeParkedCars(map, *solids_, kCarHalfSize, kParkedCarSeed));
+    // The traffic pool comes after them. Its cars wait, turned off, at the
+    // south-west corner. Nothing touches them there, and nothing draws them.
+    cars_.addTrafficPool(physics_, kMaxTrafficCars, areaMin_);
 
     // The player starts on the sidewalk closest to the city center (the map
     // origin, or as close as the bounds allow). Cars park in the road, not
@@ -250,6 +254,14 @@ bool World::carTouchesSolid(const TurnedBox& box) const {
 
 void World::placeCar(std::size_t i, Vec2 at, float heading, Vec2 velocity) {
     cars_.place(physics_, i, at, heading, velocity);
+}
+
+void World::activateCar(std::size_t i, Vec2 at, float heading, std::uint32_t look) {
+    cars_.activate(physics_, i, at, heading, look);
+}
+
+void World::deactivateCar(std::size_t i) {
+    cars_.deactivate(physics_, i);
 }
 
 // The sweep must start below walking speed, or a walker could still sink
@@ -365,7 +377,10 @@ void World::stepOnFoot(Vec2 walk, bool run) {
 }
 
 void World::stepInCar(std::size_t car, DriveInput drive) {
-    cars_.beforeStep(physics_, kStep, Cars::Driver{.car = car, .input = drive});
+    // The list of every car with a driver in this step. For now that is
+    // only the player's car. The traffic AI will add its cars to it.
+    const std::array<Cars::Driver, 1> drivers{{{.car = car, .input = drive}}};
+    cars_.beforeStep(physics_, kStep, drivers);
     physics_.step(kStep);
     cars_.afterStep(physics_);
     // The player rides along. The previous values come from the car too, so
@@ -383,7 +398,10 @@ void World::stepInCar(std::size_t car, DriveInput drive) {
 }
 
 void World::getIn() {
-    const std::optional<std::size_t> car = cars_.nearest(playerPosition_, kEnterRange);
+    // Only a car with no driver: a parked car, or one the player left. An
+    // active traffic car always has its AI driver, so E ignores it.
+    const std::optional<std::size_t> car =
+        cars_.nearest(playerPosition_, kEnterRange, Cars::Find::NoAiDriver);
     if (!car) {
         return; // no car is near: E does nothing
     }
@@ -512,14 +530,22 @@ void World::checkCars(std::vector<std::string>& broken) const {
         broken.push_back("car " + std::to_string(i) + " " + std::string(rule));
     };
     for (std::size_t i = 0; i < cars_.count(); ++i) {
-        if (!insideArea(cars_.position(i)) || !std::isfinite(cars_.heading(i))) {
-            report(i, "is outside the area or not finite");
-            continue;
-        }
+        const bool lost = !insideArea(cars_.position(i)) || !std::isfinite(cars_.heading(i));
         // A city has thousands of cars, and most of them sleep. A car that
         // did not move cannot have moved into a wall or gone too fast. Its
         // last check still holds, so skip the slower tests.
-        if (!cars_.moved(i)) {
+        if (!lost && !cars_.moved(i)) {
+            continue;
+        }
+        // An inactive car is out of the world. It waits, turned off, for the
+        // traffic AI, so none of these rules apply to it. This test comes
+        // after the cheap ones above, so the thousands of sleeping cars
+        // never get here, and the check costs them nothing.
+        if (!cars_.active(i)) {
+            continue;
+        }
+        if (lost) {
+            report(i, "is outside the area or not finite");
             continue;
         }
         if (carTouchesSolid({cars_.position(i), kInnerHalfSize, cars_.heading(i)})) {
@@ -528,6 +554,15 @@ void World::checkCars(std::vector<std::string>& broken) const {
         // As for the player, the speed comes from the distance moved.
         if (carFasterThanTopSpeed(cars_.previousPosition(i), cars_.position(i))) {
             report(i, "moves faster than top speed");
+        }
+    }
+    // Only a traffic car's body is ever turned off or on, so only the pool
+    // needs this check. A parked car is always active, and nothing turns its
+    // body off. Asking Box2D about all 3000 parked cars in every step made a
+    // headless run about 15% slower.
+    for (const std::size_t i : cars_.trafficCars()) {
+        if (const std::optional<std::string_view> problem = cars_.bodyProblem(physics_, i)) {
+            report(i, *problem);
         }
     }
     // No car may sink into a person. Every car is a Box2D bullet, so a fast
@@ -617,7 +652,8 @@ std::vector<std::string> World::checkInvariants() const {
     checkCars(broken);
     // Test scene: every building plus four walls plus the crate.
     // City: one static body holds every solid shape.
-    // Both: one more body for the player, and one for each car.
+    // Both: one more body for the player, and one for each car. That counts
+    // every traffic car too: a body that is off still exists.
     constexpr int kPlayerBodies = 1;
     const int sceneBodies = solids_ ? 1 : static_cast<int>(buildings_.size()) + 4 + 1;
     const int carBodies = static_cast<int>(cars_.count());

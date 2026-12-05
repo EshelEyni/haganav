@@ -58,8 +58,9 @@ inline constexpr float kSolidOverlapTolerance = 0.05F;
 //   bouncing physics crate.
 // - City: a loaded city map with its parked cars (placeParkedCars()). The
 //   player can walk the whole map.
-// In both, the player walks on foot and can get into any car with E. The
-// camera follows the player, or the car the player drives.
+// In both, the player walks on foot and can get into any parked car with E.
+// The camera follows the player, or the car the player drives. Both also
+// hold a pool of kMaxTrafficCars traffic cars, all inactive at the start.
 class World {
 public:
     // The test scene.
@@ -174,17 +175,30 @@ public:
     [[nodiscard]] float previousCarHeading(std::size_t i) const { return cars_.previousHeading(i); }
     // A random number that picks the car's color.
     [[nodiscard]] std::uint32_t carLook(std::size_t i) const { return cars_.look(i); }
+    // True if car `i` takes part in the world (see Cars::active()). Only
+    // active cars are drawn. Parked cars are always active.
+    [[nodiscard]] bool carActive(std::size_t i) const { return cars_.active(i); }
+    // True if car `i` is a traffic car: one of the kMaxTrafficCars slots
+    // after the parked cars (see Cars::addTrafficPool()).
+    [[nodiscard]] bool carIsTraffic(std::size_t i) const { return cars_.isTraffic(i); }
 
     // The car the player sits in, or std::nullopt on foot.
-    // E next to a car gets the player in (see kEnterRange in cars.hpp). That
-    // steals the car. E in a car slower than kMaxExitSpeed gets the player
-    // out, beside the driver's door if that spot is free.
+    // E next to a car with no driver gets the player in (see kEnterRange in
+    // cars.hpp). That steals the car. An active traffic car always has its
+    // AI driver, so E ignores it. E in a car slower than kMaxExitSpeed gets
+    // the player out, beside the driver's door if that spot is free.
     [[nodiscard]] std::optional<std::size_t> playerCar() const { return playerCar_; }
 
     // Moves car `i` at once to `at`, turned to `heading`, and gives it
     // `velocity`. Like placePlayer(), it does not check for solids. Tests use
     // it to put a car in a wall or to throw it.
     void placeCar(std::size_t i, Vec2 at, float heading, Vec2 velocity = {});
+
+    // Turns traffic car `i` on, standing still at `at`, or off again (see
+    // Cars::activate() and Cars::deactivate()). Neither does anything for a
+    // parked car. Like placeCar(), activateCar() does not check for solids.
+    void activateCar(std::size_t i, Vec2 at, float heading, std::uint32_t look);
+    void deactivateCar(std::size_t i);
 
     // How much faster than a run a recent push lets the player move, in
     // meters per second. 0 when nothing pushed the player in the last

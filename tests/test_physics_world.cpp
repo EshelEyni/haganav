@@ -107,6 +107,34 @@ TEST_CASE("a car body adds one body and one shape") {
     CHECK(physics.awake(car));
 }
 
+TEST_CASE("a car body made with BodyStart::Off starts turned off, and turns on later") {
+    PhysicsWorld physics;
+    const b2BodyId off =
+        physics.addCarBody({0.0F, 0.0F}, 0.0F, kCarHalfSize, kCarDensity, BodyStart::Off);
+    // A second car on the very same spot, also off: they do not touch.
+    const b2BodyId twin =
+        physics.addCarBody({0.0F, 0.0F}, 0.0F, kCarHalfSize, kCarDensity, BodyStart::Off);
+    CHECK(physics.owns(off));
+    CHECK(physics.bodyCount() == 2);
+    CHECK(physics.shapeCount() == 2);
+    CHECK(physics.shapesOn(off) == 1);
+    CHECK_FALSE(physics.enabled(off));
+    CHECK_FALSE(physics.awake(off));
+    physics.step(kStep);
+    CHECK(physics.movedBodies().empty());
+    CHECK(physics.position(twin).x == 0.0F);
+
+    // Turned on somewhere else, it is a normal awake car.
+    physics.teleport(off, {10.0F, 0.0F}, 0.0F);
+    physics.setEnabled(off, true);
+    CHECK(physics.enabled(off));
+    CHECK(physics.awake(off));
+    physics.setVelocity(off, {5.0F, 0.0F});
+    physics.step(kStep);
+    CHECK(physics.position(off).x > 10.0F);
+    CHECK(physics.position(twin).x == 0.0F);
+}
+
 TEST_CASE("a car body turns by its angular velocity in one step") {
     PhysicsWorld physics;
     const b2BodyId car = physics.addCarBody({0.0F, 0.0F}, 0.0F, kCarHalfSize, kCarDensity, true);

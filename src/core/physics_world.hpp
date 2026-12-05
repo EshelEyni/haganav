@@ -25,6 +25,13 @@ inline constexpr std::uint64_t kPropCategory = 0b10;
 // ~ flips every bit: every bit is set except the kPropCategory bit.
 inline constexpr std::uint64_t kCarMask = ~kPropCategory;
 
+// How a new car body starts (see PhysicsWorld::addCarBody()).
+enum class BodyStart : std::uint8_t {
+    Awake,  // Box2D moves it from the first step
+    Asleep, // it stays put until another body touches it
+    Off,    // turned off, as setEnabled(false) does: out of the simulation
+};
+
 // A body that Box2D moved in the last step, and where it ended up.
 struct BodyMove {
     b2BodyId body{};
@@ -110,6 +117,13 @@ public:
     // a half size or the density is not above 0. Box2D would stop with an
     // assert on such values.
     b2BodyId addCarBody(Vec2 center, float heading, Vec2 halfSize, float density, bool awake);
+
+    // The same, with a third way to start: BodyStart::Off makes a car that
+    // starts turned off. It is the same as setEnabled(false) right after
+    // the add, but Box2D never puts the body in its search tree, so the add
+    // leaves no trace in the rest of the world. A traffic car waits like this
+    // until the game needs it (see Cars::addTrafficPool()).
+    b2BodyId addCarBody(Vec2 center, float heading, Vec2 halfSize, float density, BodyStart start);
 
     // Sets how fast a body moves, in meters per second. Box2D then moves it
     // on the next step() and stops it at walls. Does nothing for a body that

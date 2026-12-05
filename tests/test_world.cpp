@@ -482,7 +482,8 @@ TEST_CASE("a city world has the parked cars from placeParkedCars(), and they pas
     const std::vector<ParkedCar> expected =
         placeParkedCars(map, makeCollisionMap(map, {}), kCarHalfSize, kParkedCarSeed);
     REQUIRE_FALSE(expected.empty());
-    REQUIRE(world.carCount() == expected.size());
+    // The traffic pool comes after the parked cars.
+    REQUIRE(world.carCount() == expected.size() + kMaxTrafficCars);
     for (std::size_t i = 0; i < expected.size(); ++i) {
         CAPTURE(i);
         CHECK(world.carPosition(i).x == doctest::Approx(expected[i].center.x));
@@ -533,7 +534,7 @@ TEST_CASE("carTouchesSolid finds buildings and walls, in the test scene and in a
 
 TEST_CASE("a car teleported into a city building is reported") {
     World world(sampleMap());
-    REQUIRE(world.carCount() > 0);
+    REQUIRE_FALSE(world.carIsTraffic(0));    // car 0 is a parked car
     world.placeCar(0, {15.0F, 10.0F}, 0.0F); // the middle of the square house
     const std::vector<std::string> broken = world.checkInvariants();
     CHECK(reports(broken, "car 0 is inside a solid"));
@@ -928,4 +929,116 @@ TEST_CASE("in free camera a fast car does not move or zoom the camera") {
     CHECK(world.cameraDistance() == kCameraStartDistance);
     CHECK(world.cameraFocus().x == focus.x);
     CHECK(world.cameraFocus().y == focus.y);
+}
+
+// --- The traffic pool --------------------------------------------------------
+
+namespace {
+
+// The first traffic car of the test scene: the pool comes after its parked
+// cars.
+const std::size_t kFirstTraffic = makeTestCars().size();
+
+// Walks the player south for `seconds`, and returns the first broken rules.
+std::vector<std::string> walkSouth(World& world, float seconds) {
+    InputState south;
+    south.move = {0.0F, -1.0F};
+    return runChecked(world, south, static_cast<int>(seconds * kSimHz));
+}
+
+} // namespace
+
+TEST_CASE("every world holds the traffic pool after its parked cars, all inactive") {
+    const auto checkPool = [](World& world, std::size_t parked) {
+        REQUIRE(world.carCount() == parked + kMaxTrafficCars);
+        for (std::size_t i = 0; i < world.carCount(); ++i) {
+            CAPTURE(i);
+            CHECK(world.carIsTraffic(i) == (i >= parked));
+            CHECK(world.carActive(i) == (i < parked));
+        }
+        // The pool waits at the area's south-west corner, where nothing
+        // touches it.
+        const Vec2 rest = world.carPosition(parked);
+        CHECK(rest.x == doctest::Approx(world.areaMin().x));
+        CHECK(rest.y == doctest::Approx(world.areaMin().y));
+        CHECK_FALSE(world.touchesCar(rest, 1.0F));
+        // The body and shape counts include the pool's bodies, which are off.
+        CHECK(world.checkInvariants().empty());
+        CHECK(runChecked(world, InputState{}, kSimHz).empty());
+    };
+    SUBCASE("the test scene") {
+        World world;
+        checkPool(world, makeTestCars().size());
+    }
+    SUBCASE("a city") {
+        const CityMap map = sampleMap();
+        World world(map);
+        const std::vector<ParkedCar> parked =
+            placeParkedCars(map, makeCollisionMap(map, {}), kCarHalfSize, kParkedCarSeed);
+        checkPool(world, parked.size());
+    }
+}
+
+TEST_CASE("E next to an active traffic car does nothing, but a parked car still works") {
+    World world;
+    // East side of the middle street, level with the near car, facing north.
+    const Vec2 spot{5.5F, -5.0F};
+    world.activateCar(kFirstTraffic, spot, kNorth, 5);
+    CHECK(world.carActive(kFirstTraffic));
+    CHECK(world.carLook(kFirstTraffic) == 5U);
+    // 1 m west of its side: close enough to get in, if it were free.
+    world.placePlayer({spot.x - kCarHalfSize.y - 1.0F, spot.y});
+    REQUIRE(world.touchesCar(world.playerPosition(), kEnterRange));
+    world.update(pressE());
+    CHECK_FALSE(world.playerCar().has_value());
+    CHECK(world.checkInvariants().empty());
+    getInNearCar(world);
+}
+
+TEST_CASE("an active traffic car blocks the player, and after deactivateCar it does not") {
+    World world;
+    // East side of the middle street, facing north. Its north end is 2.2 m
+    // north of its center.
+    const Vec2 spot{5.5F, -20.0F};
+    world.activateCar(kFirstTraffic, spot, kNorth, 5);
+    CHECK(world.checkInvariants().empty());
+    world.placePlayer({spot.x, spot.y + 6.0F});
+    CHECK(walkSouth(world, 2.0F).empty());
+    // The player stops at the car's north end, and the car stays put.
+    const float northEnd = spot.y + kCarHalfSize.x;
+    CHECK(world.playerPosition().y > northEnd + kPlayerRadius - kSolidOverlapTolerance);
+    CHECK(world.playerPosition().y < northEnd + kPlayerRadius + 0.1F);
+    CHECK(distanceBetween(world.carPosition(kFirstTraffic), spot) < 0.01F);
+
+    // Turned off, the car is out of the way: the player walks on, past the
+    // spot where it stood.
+    world.deactivateCar(kFirstTraffic);
+    CHECK_FALSE(world.carActive(kFirstTraffic));
+    CHECK(world.checkInvariants().empty());
+    CHECK(walkSouth(world, 2.0F).empty());
+    CHECK(world.playerPosition().y < spot.y - kCarHalfSize.x - 5.0F);
+}
+
+TEST_CASE("the player's car pushes an active traffic car") {
+    World world;
+    getInNearCar(world); // the near car faces south
+    // A traffic car stands in its way, 15 m to the south, also facing south.
+    const Vec2 spot{world.carPosition(kNearCar).x, world.carPosition(kNearCar).y - 15.0F};
+    world.activateCar(kFirstTraffic, spot, -kNorth, 5);
+    InputState gas;
+    gas.drive.throttle = 1.0F;
+    CHECK(runChecked(world, gas, 2 * kSimHz).empty());
+    CHECK(world.carPosition(kFirstTraffic).y < spot.y - 1.0F);
+    CHECK(world.playerCar() == kNearCar);
+}
+
+TEST_CASE("an active traffic car gets the usual car checks, and an inactive one gets none") {
+    World world;
+    // The middle of the test scene's first block: inside a building.
+    const Vec2 inBuilding = makeTestScene().front().center;
+    world.placeCar(kFirstTraffic, inBuilding, 0.0F);
+    CHECK(world.checkInvariants().empty()); // inactive: out of the world
+    world.activateCar(kFirstTraffic, inBuilding, 0.0F, 5);
+    const std::string car = "car " + std::to_string(kFirstTraffic);
+    CHECK(reports(world.checkInvariants(), car + " is inside a solid"));
 }

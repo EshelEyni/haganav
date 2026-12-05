@@ -207,6 +207,12 @@ b2BodyId PhysicsWorld::addDynamicCircle(Vec2 center, float radius, float density
 
 b2BodyId PhysicsWorld::addCarBody(Vec2 center, float heading, Vec2 halfSize, float density,
                                   bool awake) {
+    return addCarBody(center, heading, halfSize, density,
+                      awake ? BodyStart::Awake : BodyStart::Asleep);
+}
+
+b2BodyId PhysicsWorld::addCarBody(Vec2 center, float heading, Vec2 halfSize, float density,
+                                  BodyStart start) {
     if (!isFinite(center) || !std::isfinite(heading) || !isPositive(halfSize.x) ||
         !isPositive(halfSize.y) || !isPositive(density)) {
         return b2_nullBodyId;
@@ -217,7 +223,10 @@ b2BodyId PhysicsWorld::addCarBody(Vec2 center, float heading, Vec2 halfSize, flo
     bodyDef.rotation = rotationFrom(heading);
     // A body may only sleep if sleep is on for it. It is on by default, so
     // isAwake = false really starts the car asleep.
-    bodyDef.isAwake = awake;
+    bodyDef.isAwake = start == BodyStart::Awake;
+    // A body made turned off still gets its shape. Box2D adds the shape to
+    // its search tree only when setEnabled() turns the body on.
+    bodyDef.isEnabled = start != BodyStart::Off;
     const b2BodyId body = b2CreateBody(id_, &bodyDef);
 
     // b2MakeBox() lines the box up with the body's own x axis. That axis
