@@ -9,6 +9,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <optional>
 
 namespace haganav::core {
@@ -57,6 +58,12 @@ void Cars::add(PhysicsWorld& physics, std::span<const ParkedCar> parked) {
         // A bad number in the map gives no body. Then setSafetyFactor() says
         // no and the position below is NaN, which the invariants report.
         physics.setSafetyFactor(car.body, kCarSafetyFactor);
+        // A bullet is also swept against moving bodies, such as a person. So
+        // a car at top speed stops at a person's side (see
+        // kCarOverlapTolerance). Box2D sweeps only a car that moves fast
+        // enough (see kCarSafetyFactor), so a parked or slow car costs
+        // nothing extra.
+        physics.setBullet(car.body, true);
         car.look = p.look;
         car.position = physics.position(car.body);
         car.previousPosition = car.position;
@@ -184,6 +191,35 @@ bool Cars::touches(Vec2 center, float radius) const {
         }
         return circleTouchesBox(center, radius, TurnedBox{car.position, kCarHalfSize, car.heading});
     });
+}
+
+float Cars::overlapDepth(Vec2 center, float radius) const {
+    if (!isFinite(center) || !std::isfinite(radius)) {
+        return std::numeric_limits<float>::quiet_NaN();
+    }
+    float deepest = 0.0F;
+    const float reach = radius + carReach();
+    for (const Car& car : cars_) {
+        // The cheap circle test first, as in touches(). "Not within" also
+        // skips a car whose place is NaN.
+        const float dx = center.x - car.position.x;
+        const float dy = center.y - car.position.y;
+        if (!((dx * dx) + (dy * dy) <= reach * reach)) {
+            continue;
+        }
+        // The signed distance is negative when the center is inside the box.
+        // Then the circle reaches in by its radius and more.
+        const float depth =
+            radius -
+            signedDistanceToBox(center, TurnedBox{car.position, kCarHalfSize, car.heading});
+        // A car with a NaN heading gives a NaN depth. Skip it, as the header
+        // says. checkCars() reports that car.
+        if (std::isnan(depth)) {
+            continue;
+        }
+        deepest = std::max(deepest, depth);
+    }
+    return deepest;
 }
 
 std::optional<std::size_t> Cars::nearest(Vec2 point, float range) const {
