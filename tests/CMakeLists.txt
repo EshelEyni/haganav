@@ -4,6 +4,7 @@ add_executable(haganav_tests
     test_bidi.cpp
     test_building_shape.cpp
     test_camera_rig.cpp
+    test_car.cpp
     test_canopy_textures.cpp
     test_city_map.cpp
     test_city_mesh.cpp

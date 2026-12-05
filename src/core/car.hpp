@@ -1,0 +1,145 @@
+#pragma once
+
+// A car's driving model: size, speeds, and the pure math that turns the
+// pedals and the wheel into a new velocity and turn rate.
+//
+// It works on plain numbers (velocity, heading, turn rate), not on a physics
+// body. The game reads those numbers from the car's Box2D body each step,
+// calls stepCarMotion(), and sets the result back on the body. Box2D then
+// moves the body and handles hits. That is the same pattern as the player in
+// World::update(). So the tests need no physics world.
+//
+// This is pure logic with no raylib.
+
+#include "core/input.hpp"
+#include "core/math.hpp"
+
+#include <numbers>
+
+namespace haganav::core {
+
+// --- Size ---------------------------------------------------------------------
+// Cars are life size: 4.4 m long, 1.8 m wide, 1.45 m tall. The game draws
+// them the same size as the physics box. Tune all the numbers below in play.
+// Tests use the names, not the numbers.
+
+// Half the car's length (x) and half its width (y), with the car facing east.
+// Box2D builds boxes from half sizes.
+inline constexpr Vec2 kCarHalfSize{2.2F, 0.9F}; // meters
+inline constexpr float kCarHeight = 1.45F;      // meters, only for drawing
+inline constexpr float kCarMass = 1200.0F;      // kilograms
+
+// The distance between the front and the rear axle. A longer wheelbase turns
+// in a wider circle for the same wheel angle.
+inline constexpr float kCarWheelbase = 2.6F; // meters
+
+// --- Engine and brakes --------------------------------------------------------
+
+inline constexpr float kCarTopSpeed = 30.0F; // meters per second (108 km/h)
+
+// The engine's full push from rest. The push fades as the car speeds up and
+// is zero at top speed, so the car never passes it. The fade is
+// "1 - (speed / top speed) squared". With that fade, this push takes the car
+// from 0 to 100 km/h in about kCarZeroTo100Seconds. (The math: the speed
+// then follows a tanh curve, and atanh(27.8 / 30) * 30 / 4.5 is about 10.9.)
+inline constexpr float kCarEngineAcceleration = 10.9F; // m/s per second
+
+// The 0 to 100 km/h time the engine push above aims for. The tests check
+// that the two numbers agree.
+inline constexpr float kCarZeroTo100Seconds = 4.5F;
+
+// How fast the brake slows a moving car.
+inline constexpr float kCarBrakeDeceleration = 14.0F; // m/s per second
+
+// How fast a car with no pedal pressed slows down by itself (rolling drag).
+inline constexpr float kCarCoastDeceleration = 1.5F; // m/s per second
+
+// Reverse gear. Holding the brake on a car that has almost stopped drives it
+// backward, up to this speed. The push fades the same way as the engine's.
+inline constexpr float kCarReverseSpeed = 8.0F;        // meters per second
+inline constexpr float kCarReverseAcceleration = 5.0F; // m/s per second
+
+// Below this forward speed the car counts as "almost stopped". Then the
+// brake pedal drives backward, and the gas pedal drives forward.
+// It is not exactly zero: a car resting against a wall keeps a tiny speed
+// from Box2D, and that must not stop the car from changing gear.
+inline constexpr float kCarStopSpeed = 0.5F; // meters per second
+
+// --- Steering -----------------------------------------------------------------
+
+// The front wheels' largest angle, when the car is slow.
+inline constexpr float kCarMaxSteerAngle = 35.0F * std::numbers::pi_v<float> / 180.0F;
+
+// The wheel angle shrinks as the car speeds up, so a fast car stays easy to
+// control. At this forward speed the angle is half of kCarMaxSteerAngle.
+inline constexpr float kCarSteerFadeSpeed = 8.0F; // meters per second
+
+// --- Tire grip ----------------------------------------------------------------
+
+// The most the tires can push sideways. Each step removes the car's sideways
+// speed, but only this much. A hard turn at speed needs more, so the car
+// slides a little.
+inline constexpr float kCarGrip = 9.0F; // m/s per second (0.9 g)
+
+// While the car slides, the rear tires turn its nose toward where it is
+// going. This is the extra turn rate, in radians per second, for each m/s
+// of sideways speed. Without it, a hard turn at speed keeps turning the nose
+// faster than the grip can turn the path, and the car spins out.
+inline constexpr float kCarSlideRecovery = 0.4F; // radians per second per (m/s)
+
+// The slide recovery grows from zero at rest to full at this forward speed.
+// So a car that stands still and gets pushed sideways does not spin.
+inline constexpr float kCarSlideRecoverySpeed = 5.0F; // meters per second
+
+// --- Parked car ---------------------------------------------------------------
+
+// A car with no driver has its parking brake on. It resists any push with up
+// to this much. So a person on foot cannot push a parked car.
+inline constexpr float kCarParkingBrake = 10.0F; // m/s per second
+
+// How fast the parking brake stops a parked car from spinning. It is the
+// rate that slows a front corner of the car by about kCarParkingBrake.
+inline constexpr float kCarParkedSpinBrake = kCarParkingBrake / kCarHalfSize.x; // rad/s per second
+
+// --- The model ----------------------------------------------------------------
+
+// How a car moves right now. The game reads these from the car's body.
+struct CarMotion {
+    Vec2 velocity;         // meters per second, ground axes (x east, y north)
+    float heading = 0.0F;  // the way the car's nose points, in radians: 0 east, pi/2 north
+    float turnRate = 0.0F; // radians per second. Positive turns counter-clockwise.
+};
+
+// The car's speed along the way its nose points. Negative when it rolls
+// backward.
+[[nodiscard]] float forwardSpeed(Vec2 velocity, float heading);
+
+// The car's speed across the way its nose points: how fast it slides.
+// Positive when it slides to its left.
+[[nodiscard]] float sidewaysSpeed(Vec2 velocity, float heading);
+
+// The front wheels' largest angle at this forward speed, in radians.
+// It is kCarMaxSteerAngle at rest and shrinks as the car speeds up.
+// Driving backward fast shrinks it the same way.
+[[nodiscard]] float maxSteerAngle(float speed);
+
+// One simulation step of driving. It returns the velocity and turn rate to
+// set on the car's body. The heading in the result is the one from `now`,
+// because Box2D turns the body, not this function.
+//
+// - The input goes through clampDrive() first.
+// - `brake` slows a car that rolls forward. On a car that has almost stopped,
+//   it drives backward. `throttle` on a car that rolls backward brakes first,
+//   then drives forward.
+// - Both pedals at once: the brake wins. The car brakes to a stop and stays
+//   there. It does not start in either direction.
+// - Steering uses a "bicycle model": one front and one rear wheel, a
+//   wheelbase apart. `steer` +1 (right) turns a forward-moving car
+//   clockwise. In reverse the car turns the other way, as in a real car.
+// - With no driver, the pedals and the wheel do nothing, and the parking
+//   brake slows any push.
+// - A motion or input with NaN gives a stopped car, never NaN.
+[[nodiscard]] CarMotion stepCarMotion(const CarMotion& now, DriveInput input, bool hasDriver,
+                                      float dt);
+
+} // namespace haganav::core
