@@ -364,11 +364,13 @@ std::vector<Vec2> cornerPath(const Line& a, const Line& b, Vec2 node,
     return path;
 }
 
-// The shortest distance from p to a polyline.
-float distanceToPath(std::span<const Vec2> path, Vec2 p) {
+// The shortest distance between two polylines. It is 0 where they cross.
+float distanceBetweenPaths(std::span<const Vec2> a, std::span<const Vec2> b) {
     float shortest = std::numeric_limits<float>::infinity();
-    for (std::size_t i = 0; i + 1 < path.size(); ++i) {
-        shortest = std::min(shortest, distanceToSegment(p, path[i], path[i + 1]));
+    for (std::size_t i = 0; i + 1 < a.size(); ++i) {
+        for (std::size_t j = 0; j + 1 < b.size(); ++j) {
+            shortest = std::min(shortest, distanceBetweenSegments(a[i], a[i + 1], b[j], b[j + 1]));
+        }
     }
     return shortest;
 }
@@ -379,8 +381,10 @@ struct CornerJoin {
     LineEnd a; // arm A's left side line
     LineEnd b; // arm B's right side line
     Vec2 node;
-    std::size_t road = 0;       // arm A's road: a Corner link gets it
-    float roadHalfWidth = 0.0F; // half the narrower of the two roads
+    std::size_t road = 0;          // arm A's road: a Corner link gets it
+    std::span<const Vec2> centerA; // arm A's center line (its piece's)
+    std::span<const Vec2> centerB; // arm B's center line
+    float roadHalfWidth = 0.0F;    // half the narrower of the two roads
 };
 
 // Joins the side line at end `a` to the one at end `b` (see
@@ -417,13 +421,16 @@ void joinCorner(std::vector<SideLine>& sides, const CornerJoin& join, Parts& par
     }
     const std::optional<Meeting> meeting = firstSegmentsMeet(lineA, lineB);
     std::vector<Vec2> path = cornerPath(lineA, lineB, join.node, meeting);
-    // A Corner link must keep off the road at the node. Both roads cover the
-    // ground within half the narrower road's width of the node. This rules
-    // out a straight link across a sharp fork, which would run through the
-    // middle of the junction. (The wider road's half width would be too
-    // strict: where a narrow road meets a wide one, the narrow road's own
-    // line already ends closer to the node than that.)
-    if (distanceToPath(path, join.node) >= join.roadHalfWidth) {
+    // A Corner link must keep off the two roads. So it stays at least half
+    // the narrower road's width from both center lines. This rules out a
+    // straight link across a sharp fork, which would run through the middle
+    // of the junction. It also rules out a link over a short arm, where two
+    // graph nodes stand a few meters apart. (The wider road's half width
+    // would be too strict: where a narrow road meets a wide one, the narrow
+    // road's own line already ends closer to the node than that.)
+    const float clearance = std::min(distanceBetweenPaths(path, join.centerA),
+                                     distanceBetweenPaths(path, join.centerB));
+    if (clearance >= join.roadHalfWidth) {
         const std::size_t from = parts.addNode(endA);
         const std::size_t to = parts.addNode(endB);
         setEnd(sides[a.side], a.atStart, 0.0F, from);
@@ -504,8 +511,14 @@ Parts buildLines(const CityMap& map, std::span<const Piece> pieces) {
             const std::size_t roadA = pieces[a.piece].road;
             const std::size_t roadB = pieces[b.piece].road;
             const float halfWidth = std::min(map.roads[roadA].width, map.roads[roadB].width) / 2.0F;
-            joinCorner(sides, {a.left, b.right, map.graph.nodes[node], roadA, halfWidth}, parts,
-                       corners);
+            const CornerJoin join{a.left,
+                                  b.right,
+                                  map.graph.nodes[node],
+                                  roadA,
+                                  pieces[a.piece].center.points,
+                                  pieces[b.piece].center.points,
+                                  halfWidth};
+            joinCorner(sides, join, parts, corners);
         }
     }
 

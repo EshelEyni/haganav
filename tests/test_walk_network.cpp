@@ -27,11 +27,11 @@ constexpr float kWidth = 6.5F;
 constexpr float kOffset = 4.45F;
 constexpr float kTolerance = 0.01F; // 1 cm
 
-Road makeRoad(std::vector<Vec2> points, std::string kind = "residential") {
+Road makeRoad(std::vector<Vec2> points, std::string kind = "residential", float width = kWidth) {
     Road road;
     road.kind = std::move(kind);
     road.drivable = true;
-    road.width = kWidth;
+    road.width = width;
     road.points = std::move(points);
     return road;
 }
@@ -322,6 +322,40 @@ TEST_CASE("a bend gets a crossing on the inside and a Corner link on the outside
     CHECK(corner->length == doctest::Approx(2.0F * kOffset));
     CHECK(network.linksAt(corner->from).size() == 2);
     CHECK(network.linksAt(corner->to).size() == 2);
+}
+
+TEST_CASE("a narrow road that goes on as a wide one keeps both sidewalks joined") {
+    // A residential road comes from the west to (0, 0). There it goes on east
+    // as a 10 m tertiary road with 3.2 m sidewalks. Its lines are
+    // 10 / 2 + 3.2 / 2 = 6.6 m from the center line, so the lines do not meet
+    // end to end. The narrow road's line ends 4.45 m from the node, inside
+    // half the wide road's width (5 m). A short Corner link still joins each
+    // side: it keeps half the narrow road's width off both center lines.
+    constexpr float kWideOffset = 6.6F;
+    CityMap map;
+    map.roads.push_back(makeRoad({{-50.0F, 0.0F}, {0.0F, 0.0F}}));
+    map.roads.push_back(makeRoad({{0.0F, 0.0F}, {50.0F, 0.0F}}, "tertiary", 10.0F));
+    map.graph.nodes = {{-50.0F, 0.0F}, {0.0F, 0.0F}, {50.0F, 0.0F}};
+    addTwoWay(map, 0, 1, 0);
+    addTwoWay(map, 1, 2, 1);
+    const WalkNetwork network = buildWalkNetwork(map, openGround());
+    checkWellFormed(network);
+    REQUIRE(countLinks(network, WalkLinkKind::Corner) == 2);
+    for (const float side : {1.0F, -1.0F}) {
+        CAPTURE(side);
+        const std::optional<std::size_t> narrow = nodeAt(network, {0.0F, side * kOffset});
+        const std::optional<std::size_t> wide = nodeAt(network, {0.0F, side * kWideOffset});
+        REQUIRE(narrow);
+        REQUIRE(wide);
+        // Each end has its sidewalk line and the Corner link between them.
+        CHECK(network.linksAt(*narrow).size() == 2);
+        CHECK(network.linksAt(*wide).size() == 2);
+    }
+    for (const WalkLink& link : network.links()) {
+        if (link.kind == WalkLinkKind::Corner) {
+            CHECK(link.length == doctest::Approx(kWideOffset - kOffset));
+        }
+    }
 }
 
 TEST_CASE("a sharp fork cuts the inner lines where they really cross") {
