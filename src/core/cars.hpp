@@ -47,6 +47,15 @@ inline constexpr float kCarSafetyFactor = 0.02F;
 // The rest is room for rounding.
 inline constexpr float kCarSpeedTolerance = 3.5F;
 
+// How far a car may sink into a person before World::checkInvariants()
+// complains, in meters. Every car is a Box2D bullet (see Cars::add()), so a
+// fast car stops at a person's side. In tests/test_cars.cpp a car at top
+// speed, with the gas held on, sank 6 mm into a person pinned to a wall. It
+// sank 2.2 cm into a person pinned to a parked car, because the person was
+// pressed a little into the parked car too. Without bullets, the car sank up
+// to 34 cm. 5 cm is the same room that kSolidOverlapTolerance gives a wall.
+inline constexpr float kCarOverlapTolerance = 0.05F;
+
 // How close the player's center must be to a car's box to get in, in
 // meters. A player who touches the car is one radius (0.45 m) away. So the
 // player may stand about a meter off the door and still get in.
@@ -135,6 +144,14 @@ public:
 
     // True if a circle touches a car. Just touching counts.
     [[nodiscard]] bool touches(Vec2 center, float radius) const;
+
+    // How deep a circle reaches into the cars, in meters: the most that any
+    // car's box overlaps it. 0 if it touches no car. It takes any circle, so
+    // it works for the player and for any other person.
+    // NaN if the center or the radius is not finite, so a check written as
+    // "not within the tolerance" reports it. A car whose place is not
+    // finite is skipped here. World::checkInvariants() reports that car.
+    [[nodiscard]] float overlapDepth(Vec2 center, float radius) const;
 
     // The car whose box is closest to `point`, if that box is no more than
     // `range` meters away. A point inside a box is 0 m away. When two cars

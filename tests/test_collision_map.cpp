@@ -427,6 +427,22 @@ TEST_CASE("distanceToBox and circleTouchesBox inside, on the edge and outside") 
     }
 }
 
+TEST_CASE("signedDistanceToBox is negative inside, by the distance to the nearest edge") {
+    for (const float heading : {0.0F, 0.5F, kPi / 2.0F, 2.0F, -1.0F}) {
+        CAPTURE(heading);
+        const TurnedBox box = car({3.0F, -2.0F}, heading);
+        // Inside: 0.9 m from the sides at the center, 0.2 m from the front.
+        CHECK(signedDistanceToBox(box.center, box) == doctest::Approx(-0.9F));
+        CHECK(signedDistanceToBox(pointOnBox(box, 2.0F, 0.1F), box) == doctest::Approx(-0.2F));
+        // On the edge, and outside: the same as distanceToBox().
+        CHECK(std::abs(signedDistanceToBox(pointOnBox(box, 2.2F, 0.5F), box)) < 1e-4F);
+        CHECK(signedDistanceToBox(pointOnBox(box, 3.7F, 0.0F), box) == doctest::Approx(1.5F));
+        CHECK(signedDistanceToBox(pointOnBox(box, -5.2F, 4.9F), box) == doctest::Approx(5.0F));
+    }
+    CHECK(std::isnan(signedDistanceToBox({kNaN, 0.0F}, car({0.0F, 0.0F}, 0.0F))));
+    CHECK(std::isnan(signedDistanceToBox({1.0F, 1.0F}, car({0.0F, 0.0F}, kInfinity))));
+}
+
 TEST_CASE("nearestOnBox keeps a point inside and moves a point outside onto the edge") {
     for (const float heading : {0.0F, 0.5F, kPi / 2.0F, 2.0F, -1.0F}) {
         CAPTURE(heading);

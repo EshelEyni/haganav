@@ -530,6 +530,14 @@ void World::checkCars(std::vector<std::string>& broken) const {
             report(i, "moves faster than top speed");
         }
     }
+    // No car may sink into a person. Every car is a Box2D bullet, so a fast
+    // car stops at a person's side, the way it stops at a wall. The player in
+    // a car has no body in the physics world, so only the player on foot
+    // counts. Written as "not within" on purpose: a NaN depth is reported.
+    if (!playerCar_ &&
+        !(cars_.overlapDepth(playerPosition_, kPlayerRadius) <= kCarOverlapTolerance)) {
+        broken.emplace_back("a car sinks into the player");
+    }
 }
 
 void World::checkPlayerOnFoot(std::vector<std::string>& broken) const {

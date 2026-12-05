@@ -1,5 +1,7 @@
 #include "core/car.hpp"
 #include "core/cars.hpp"
+#include "core/collision_map.hpp"
+#include "core/math.hpp"
 #include "core/physics_world.hpp"
 
 #include <doctest/doctest.h>
@@ -302,6 +304,46 @@ TEST_CASE("a car drives through a kPropCategory circle, but a person and a plain
     CHECK(physics.position(blocked).x >= carFace - kSkin);
 }
 
+namespace {
+
+// A person of radius 0.45 m stands with their back to a wall. A car is
+// thrown at them at 30 m/s, its nose 0.3 m away. Returns the deepest the car
+// got into the person in 1 s, in meters. `bullet` makes the car a bullet.
+float deepestCarInPerson(bool bullet) {
+    constexpr float kPersonRadius = 0.45F;
+    constexpr float kSpeed = 30.0F;
+    PhysicsWorld physics;
+    physics.addStaticBox({-1.0F, 0.0F}, {1.0F, 5.0F}); // its east face is at x = 0
+    const b2BodyId person = physics.addDynamicCircle({kPersonRadius, 0.0F}, kPersonRadius, 250.0F);
+    REQUIRE(physics.setSafetyFactor(person, 0.1F));
+    const float carX = (2.0F * kPersonRadius) + 0.3F + kCarHalfSize.x;
+    const b2BodyId car = physics.addCarBody({carX, 0.0F}, kPi, kCarHalfSize, kCarDensity, true);
+    REQUIRE(physics.setSafetyFactor(car, kCarSafetyFactor));
+    REQUIRE(physics.setBullet(car, bullet));
+    CHECK(physics.bullet(car) == bullet);
+    physics.setVelocity(car, {-kSpeed, 0.0F});
+    float deepest = 0.0F;
+    for (int i = 0; i < 60; ++i) {
+        physics.step(kStep);
+        const TurnedBox box{physics.position(car), kCarHalfSize, physics.heading(car)};
+        const float depth = kPersonRadius - signedDistanceToBox(physics.position(person), box);
+        deepest = std::max(deepest, depth);
+    }
+    return deepest;
+}
+
+} // namespace
+
+TEST_CASE("a fast bullet car stops at a person, and a plain car sinks into them") {
+    // Box2D sweeps a plain body only against static shapes. So in the step
+    // of the hit, the plain car drives a long way into the person.
+    const float plain = deepestCarInPerson(false);
+    const float bullet = deepestCarInPerson(true);
+    CHECK(plain > 0.2F);
+    // A bullet is swept against the person too. It stops at their side.
+    CHECK(bullet < 0.02F);
+}
+
 TEST_CASE("bad body ids and bad numbers give NaN or false and change nothing") {
     PhysicsWorld physics;
     PhysicsWorld other;
@@ -311,6 +353,8 @@ TEST_CASE("bad body ids and bad numbers give NaN or false and change nothing") {
         CHECK(std::isnan(physics.angularVelocity(bad)));
         CHECK_FALSE(physics.enabled(bad));
         CHECK_FALSE(physics.awake(bad));
+        CHECK_FALSE(physics.bullet(bad));
+        CHECK_FALSE(physics.setBullet(bad, true));
         physics.setAngularVelocity(bad, 1.0F);
         physics.setEnabled(bad, false);
         physics.teleport(bad, {9.0F, 9.0F}, 2.0F);

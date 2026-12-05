@@ -13,10 +13,12 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <limits>
 #include <numbers>
+#include <numeric>
 #include <optional>
 #include <string>
 #include <vector>
@@ -356,9 +358,190 @@ TEST_CASE("a car at top speed that pins the player against a wall leaves every r
             CHECK(broken.empty());
             clean = broken.empty();
         }
-        // The car really reached the player at the wall. Box2D does not
-        // sweep one moving body against another, so at top speed the nose
-        // sinks into the player for a few steps before they are pushed apart.
+        // The car really reached the player at the wall. Each step also
+        // checked that the car did not sink into the player.
         CHECK(nearestNose < -9.0F + (2.0F * kPlayerRadius));
     }
+}
+
+TEST_CASE("Cars::overlapDepth measures how deep any circle reaches into a car") {
+    PhysicsWorld physics;
+    Cars cars;
+    // One car at the origin, facing east: its box runs from x = -2.2 to 2.2
+    // and from y = -0.9 to 0.9.
+    cars.add(physics, std::vector{ParkedCar{.center = {0.0F, 0.0F}, .heading = 0.0F, .look = 1}});
+    constexpr float kRadius = 0.3F; // a pedestrian, not only the player
+    // Clear of the car, or just touching it: 0.
+    CHECK(cars.overlapDepth({0.0F, 2.0F}, kRadius) == 0.0F);
+    CHECK(cars.overlapDepth({0.0F, kCarHalfSize.y + kRadius}, kRadius) == doctest::Approx(0.0F));
+    // 10 cm into the side, and 10 cm into the nose.
+    CHECK(cars.overlapDepth({0.0F, kCarHalfSize.y + kRadius - 0.1F}, kRadius) ==
+          doctest::Approx(0.1F));
+    CHECK(cars.overlapDepth({kCarHalfSize.x + kRadius - 0.1F, 0.0F}, kRadius) ==
+          doctest::Approx(0.1F));
+    // A center 0.2 m inside the side reaches in by its radius and 0.2 m more.
+    CHECK(cars.overlapDepth({0.0F, kCarHalfSize.y - 0.2F}, kRadius) ==
+          doctest::Approx(kRadius + 0.2F));
+    // A broken circle is never clear.
+    CHECK(std::isnan(cars.overlapDepth({kNaN, 0.0F}, kRadius)));
+    CHECK(std::isnan(cars.overlapDepth({0.0F, 0.0F}, kNaN)));
+}
+
+namespace {
+
+// What the person has at their back when the car hits them.
+enum class Backstop { Wall, ParkedCar };
+
+// What happened when a car drove into a pinned person.
+struct PinnedHit {
+    float deepest = 0.0F; // the deepest any car got into the person, in meters
+    bool reached = false; // the driven car came within 1 cm of the person
+};
+
+// A person stands with their back to a wall or to the side of a parked car.
+// A car drives at them with the gas held to the floor for 2 s. It starts at
+// top speed, its nose 0.3 m from the person, so it hits at 30 m/s. `side`
+// moves the car sideways, so its nose hits the person at another point.
+PinnedHit driveIntoPinnedPerson(Backstop backstop, float side) {
+    PhysicsWorld physics;
+    // The backstop's east face is at x = 0, and the person touches it.
+    if (backstop == Backstop::Wall) {
+        physics.addStaticBox({-1.0F, 0.0F}, {1.0F, 10.0F});
+    }
+    const b2BodyId person =
+        physics.addDynamicCircle({kPlayerRadius, 0.0F}, kPlayerRadius, kPlayerDensity);
+    REQUIRE(physics.setSafetyFactor(person, kPlayerSafetyFactor));
+    // The driven car faces west, toward the person. It is car 0.
+    const Vec2 start{(2.0F * kPlayerRadius) + 0.3F + kCarHalfSize.x, side};
+    std::vector<ParkedCar> parked{ParkedCar{.center = start, .heading = kPi, .look = 1}};
+    if (backstop == Backstop::ParkedCar) {
+        // A car facing north, 1 cm west of the person.
+        parked.push_back(
+            ParkedCar{.center = {-kCarHalfSize.y - 0.01F, 0.0F}, .heading = kPi / 2.0F, .look = 2});
+    }
+    Cars cars;
+    cars.add(physics, parked);
+    cars.place(physics, 0, start, kPi, {-kCarTopSpeed, 0.0F});
+    const Cars::Driver gas{.car = 0, .input = DriveInput{.throttle = 1.0F}};
+    PinnedHit hit;
+    for (int i = 0; i < 2 * kSimHz; ++i) {
+        physics.setVelocity(person, {}); // the person tries to stand still
+        cars.beforeStep(physics, kStep, gas);
+        physics.step(kStep);
+        cars.afterStep(physics);
+        const Vec2 at = physics.position(person);
+        hit.deepest = std::max(hit.deepest, cars.overlapDepth(at, kPlayerRadius));
+        const TurnedBox driven{cars.position(0), kCarHalfSize, cars.heading(0)};
+        hit.reached = hit.reached || circleTouchesBox(at, kPlayerRadius + 0.01F, driven);
+    }
+    return hit;
+}
+
+} // namespace
+
+TEST_CASE("a car with the gas held on stops at a pinned person, even at top speed") {
+    // Every car is a Box2D bullet, so it stops at the person's side. Without
+    // that, the car sank up to 34 cm into a person against a wall.
+    for (const Backstop backstop : {Backstop::Wall, Backstop::ParkedCar}) {
+        for (const float side : {0.0F, 0.4F, 0.8F, 1.2F}) {
+            CAPTURE(backstop == Backstop::Wall);
+            CAPTURE(side);
+            const PinnedHit hit = driveIntoPinnedPerson(backstop, side);
+            CHECK(hit.reached);
+            CHECK(hit.deepest <= kCarOverlapTolerance);
+        }
+    }
+}
+
+namespace {
+
+// The time of one physics step, in microseconds.
+struct StepTimes {
+    double median = 0.0;
+    double mean = 0.0;
+};
+
+// Times the physics step with 3000 parked cars and `moving` cars that drive
+// past them at 25 m/s. Each moving car passes 5 cm from a row of parked
+// cars. That is inside the margin Box2D keeps around each body, so a bullet
+// is swept against the parked cars it passes. `bullets` makes every car a
+// bullet, as Cars::add() does.
+StepTimes timeCarSteps(int moving, bool bullets) {
+    constexpr int kRows = 30;
+    constexpr int kPerRow = 100;
+    constexpr float kRowGap = 8.0F; // meters between rows of parked cars
+    constexpr float kCarGap = 5.0F; // meters between parked cars in a row
+    constexpr float kLane = 1.85F;  // a moving car's center, north of a row
+    constexpr float kSpeed = 25.0F; // meters per second
+    constexpr int kWarmUp = 10;
+    constexpr int kTimed = 300;
+    PhysicsWorld physics;
+    const auto addCar = [&physics, bullets](Vec2 at, bool awake) {
+        const b2BodyId car = physics.addCarBody(at, 0.0F, kCarHalfSize, kCarDensity, awake);
+        REQUIRE(physics.setSafetyFactor(car, kCarSafetyFactor));
+        REQUIRE(physics.setBullet(car, bullets));
+        return car;
+    };
+    for (int row = 0; row < kRows; ++row) {
+        for (int i = 0; i < kPerRow; ++i) {
+            addCar({static_cast<float>(i) * kCarGap, static_cast<float>(row) * kRowGap}, false);
+        }
+    }
+    std::vector<b2BodyId> movers;
+    for (int k = 0; k < moving; ++k) {
+        const float x = 10.0F + (static_cast<float>(k / kRows) * 250.0F);
+        const float y = (static_cast<float>(k % kRows) * kRowGap) + kLane;
+        movers.push_back(addCar({x, y}, true));
+    }
+    std::vector<double> times;
+    for (int i = 0; i < kWarmUp + kTimed; ++i) {
+        for (const b2BodyId mover : movers) {
+            physics.setVelocity(mover, {kSpeed, 0.0F});
+        }
+        const auto start = std::chrono::steady_clock::now();
+        physics.step(kStep);
+        const auto end = std::chrono::steady_clock::now();
+        if (i >= kWarmUp) {
+            times.push_back(std::chrono::duration<double, std::micro>(end - start).count());
+        }
+    }
+    StepTimes result;
+    result.mean = std::accumulate(times.begin(), times.end(), 0.0) / static_cast<double>(kTimed);
+    std::ranges::sort(times);
+    result.median = times[times.size() / 2];
+    return result;
+}
+
+} // namespace
+
+TEST_CASE("time car physics steps with and without bullets" * doctest::skip()) {
+    // Run it in a release build: haganav_tests --no-skip -tc="time car physics*"
+    for (const int moving : {1, 41}) {
+        const StepTimes plain = timeCarSteps(moving, false);
+        const StepTimes bullet = timeCarSteps(moving, true);
+        MESSAGE(moving << " moving cars and 3000 parked, per step: plain " << plain.median
+                       << " us (mean " << plain.mean << "), bullets " << bullet.median
+                       << " us (mean " << bullet.mean << ")");
+    }
+    // The new invariant asks every car how deep it reaches into the player.
+    PhysicsWorld physics;
+    Cars cars;
+    std::vector<ParkedCar> parked;
+    for (int i = 0; i < 3000; ++i) {
+        parked.push_back(ParkedCar{
+            .center = {static_cast<float>(i % 100) * 5.0F, static_cast<float>(i / 100) * 8.0F},
+            .heading = 0.0F,
+            .look = 0});
+    }
+    cars.add(physics, parked);
+    constexpr int kCalls = 1000;
+    float sum = 0.0F;
+    const auto start = std::chrono::steady_clock::now();
+    for (int i = 0; i < kCalls; ++i) {
+        sum += cars.overlapDepth({static_cast<float>(i % 500), 2.5F}, kPlayerRadius);
+    }
+    const auto end = std::chrono::steady_clock::now();
+    MESSAGE("overlapDepth with 3000 cars: "
+            << std::chrono::duration<double, std::micro>(end - start).count() / kCalls
+            << " us per call (sum " << sum << ")");
 }
