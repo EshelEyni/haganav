@@ -162,6 +162,9 @@ No model, sprite, name or look comes from another game. No car shows a real bran
   Where the car is in plain view, the copy lands on the same faces in the same colors, so it changes nothing there.
   Parked cars get no copy. They follow the canopy rule (#77), so a canopy hides them.
 - Only the cars in view are drawn: at most 300, the ones closest to the middle of the view.
+- Far out, when the view is taller than 300 m, a car is under about 12 pixels long.
+  Then each parked car is drawn as two plain blocks: the body, and the cabin with its dark windows and roof.
+  Its wheels and lamps would be smaller than a pixel anyway. The player's car always keeps its full shape and stripe.
 - Parked cars stand in the road along the curb. Israel drives on the right,
   so a parked car's nose points the way traffic moves on its side of the road.
   Cars never park along red-white curbs or on sidewalks. There are never so many that a road is blocked.

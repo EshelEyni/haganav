@@ -50,15 +50,19 @@ void clearMesh(MeshData& mesh) {
 
 } // namespace
 
-CarFigure buildCarFigure(Vec2 position, float heading, std::uint32_t look, bool playerAccent) {
-    // The same heading goes to both calls. buildCarMesh() only uses it to
+CarFigure buildCarFigure(Vec2 position, float heading, std::uint32_t look, bool playerAccent,
+                         CarDetail detail) {
+    // The same heading goes to both calls. The car mesh only uses it to
     // light the sides that face the sun, and placeMesh() turns the car to it.
     // The scale is 1: the car is drawn life size, like its physics box.
-    // (buildCarMesh() does not stretch heights with the size, so a scale
+    // (The car mesh does not stretch heights with the size, so a scale
     // would bend the car's shape anyway.)
+    const CarColors colors = carColors(look);
+    const MeshData mesh = detail == CarDetail::Far
+                              ? buildFarCarMesh(kCarHalfSize, heading, colors)
+                              : buildCarMesh(kCarHalfSize, heading, colors, playerAccent);
     CarFigure figure;
-    figure.body = placeMesh(buildCarMesh(kCarHalfSize, heading, carColors(look), playerAccent),
-                            position, heading, 1.0F);
+    figure.body = placeMesh(mesh, position, heading, 1.0F);
     figure.shadow = shadowOfMesh(figure.body);
     return figure;
 }
@@ -116,6 +120,7 @@ std::vector<std::size_t> carsInView(const World& world, float alpha, GroundBox v
 
 const CarFigures& CarFigureBuilder::build(const World& world, float alpha, GroundBox view) {
     const std::optional<std::size_t> playerCar = world.playerCar();
+    const bool farView = view.max.y - view.min.y > kFarCarViewHeight;
     figures_.built = 0;
     next_.clear();
     // Both lists are sorted by car index. So one walk along kept_ finds every
@@ -124,6 +129,8 @@ const CarFigures& CarFigureBuilder::build(const World& world, float alpha, Groun
     for (const std::size_t car : carsInView(world, alpha, view, maxCars_)) {
         const CarPose pose = poseAt(world, car, alpha);
         const bool accent = playerCar == car;
+        // The player's car keeps its full shape, so its stripe always shows.
+        const CarDetail detail = farView && !accent ? CarDetail::Far : CarDetail::Full;
         while (old != kept_.end() && old->car < car) {
             ++old;
         }
@@ -133,7 +140,7 @@ const CarFigures& CarFigureBuilder::build(const World& world, float alpha, Groun
         const bool same = old != kept_.end() && old->car == car &&
                           old->position.x == pose.position.x &&
                           old->position.y == pose.position.y && old->heading == pose.heading &&
-                          old->accent == accent;
+                          old->accent == accent && old->detail == detail;
         if (same) {
             // std::move hands the meshes over without copying them.
             next_.push_back(std::move(*old));
@@ -142,8 +149,9 @@ const CarFigures& CarFigureBuilder::build(const World& world, float alpha, Groun
                              .position = pose.position,
                              .heading = pose.heading,
                              .accent = accent,
+                             .detail = detail,
                              .figure = buildCarFigure(pose.position, pose.heading,
-                                                      world.carLook(car), accent)});
+                                                      world.carLook(car), accent, detail)});
             ++figures_.built;
         }
     }

@@ -21,8 +21,9 @@ namespace {
 
 constexpr float kPi = std::numbers::pi_v<float>;
 
-// A view so big that it holds every car of the test scene.
-constexpr GroundBox kWholeScene{{-500.0F, -500.0F}, {500.0F, 500.0F}};
+// A view that holds every car of the test scene. It is less than
+// kFarCarViewHeight tall, so the cars are built in full.
+constexpr GroundBox kWholeScene{{-120.0F, -120.0F}, {120.0F, 120.0F}};
 
 // The box around a mesh's points on the ground plane (x east, y north).
 GroundBox groundBounds(const MeshData& mesh) {
@@ -126,14 +127,32 @@ TEST_CASE("only the player's car gets the accent stripe") {
     // The stripe changes only colors, so the shadow is the same.
     CHECK(player.shadow.positions.size() == plain.shadow.positions.size());
 
-    // Nobody drives a car yet, so every car in the world is a plain parked car.
-    const World world;
+    // On foot, every car in the world is a plain parked car.
+    World world;
     REQUIRE(!world.playerCar().has_value());
     CarFigureBuilder builder;
-    const CarFigures& cars = builder.build(world, 1.0F, kWholeScene);
-    CHECK(cars.parked.triangleCount() > 0);
-    CHECK(cars.playerCar.positions.empty());
-    CHECK_FALSE(hasColor(cars.parked, kPlayerCarStripe));
+    const CarFigures& onFoot = builder.build(world, 1.0F, kWholeScene);
+    CHECK(onFoot.parked.triangleCount() > 0);
+    CHECK(onFoot.playerCar.positions.empty());
+    CHECK_FALSE(hasColor(onFoot.parked, kPlayerCarStripe));
+    // build() reuses its result, so keep the counts before the next call.
+    const std::size_t bodies = onFoot.parked.triangleCount();
+    const std::size_t shadows = onFoot.shadows.triangleCount();
+
+    // E 1 m from car 0 gets the player in. Then only car 0 has the stripe.
+    const Vec2 car = world.carPosition(0);
+    world.placePlayer({car.x + kCarHalfSize.y + 1.0F, car.y});
+    InputState pressE;
+    pressE.enterExit = true;
+    world.update(pressE);
+    REQUIRE(world.playerCar() == std::size_t{0});
+    const CarFigures& driving = builder.build(world, 1.0F, kWholeScene);
+    CHECK(driving.built == 1); // only car 0, which gained the stripe
+    CHECK(hasColor(driving.playerCar, kPlayerCarStripe));
+    CHECK_FALSE(hasColor(driving.parked, kPlayerCarStripe));
+    // Car 0 moved from the parked mesh to its own. It still casts a shadow.
+    CHECK(driving.parked.triangleCount() + driving.playerCar.triangleCount() == bodies);
+    CHECK(driving.shadows.triangleCount() == shadows);
 }
 
 TEST_CASE("every car in view is drawn, with its shadow") {
@@ -179,7 +198,7 @@ TEST_CASE("a car out of view is not built, and the cap holds") {
     // With a cap of 2, only the two cars closest to the middle of the view
     // are kept. The view is centered on car 0. Car 2 is about 40 m away,
     // car 1 about 46 m and car 3 about 51 m.
-    const GroundBox aroundFirst = viewAround(world.carPosition(0), 200.0F);
+    const GroundBox aroundFirst = viewAround(world.carPosition(0), 100.0F);
     CHECK(carsInView(world, 1.0F, aroundFirst).size() == 4);
     CHECK(carsInView(world, 1.0F, aroundFirst, 2) == std::vector<std::size_t>{0, 2});
     CHECK(kMaxDrawnCars == 300);
@@ -232,4 +251,40 @@ TEST_CASE("a car at rest is built once, and a car that moves is built again") {
     // they come back.
     CHECK(builder.build(world, 0.8F, viewAround({2000.0F, 0.0F}, 10.0F)).built == 0);
     CHECK(builder.build(world, 0.8F, kWholeScene).built == 4);
+}
+
+TEST_CASE("far out, parked cars are simple blocks, but the player's car keeps its stripe") {
+    World world;
+    const GroundBox farView = viewAround({0.0F, 0.0F}, 200.0F);
+    REQUIRE(farView.max.y - farView.min.y > kFarCarViewHeight);
+    REQUIRE(kWholeScene.max.y - kWholeScene.min.y < kFarCarViewHeight);
+
+    std::size_t blocks = 0;
+    std::size_t full = 0;
+    for (std::size_t i = 0; i < world.carCount(); ++i) {
+        const Vec2 at = world.carPosition(i);
+        const float heading = world.carHeading(i);
+        blocks += buildCarFigure(at, heading, world.carLook(i), false, CarDetail::Far)
+                      .body.triangleCount();
+        full += buildCarFigure(at, heading, world.carLook(i), false).body.triangleCount();
+    }
+    CHECK(blocks * 5 < full); // far cars are much cheaper to draw
+
+    CarFigureBuilder builder;
+    CHECK(builder.build(world, 1.0F, farView).parked.triangleCount() == blocks);
+    // Zooming in builds every car again, in full.
+    const CarFigures& near = builder.build(world, 1.0F, kWholeScene);
+    CHECK(near.built == 4);
+    CHECK(near.parked.triangleCount() == full);
+
+    // The player's car stays in full far out, so its stripe still shows.
+    const Vec2 car = world.carPosition(0);
+    world.placePlayer({car.x + kCarHalfSize.y + 1.0F, car.y});
+    InputState pressE;
+    pressE.enterExit = true;
+    world.update(pressE);
+    REQUIRE(world.playerCar() == std::size_t{0});
+    const CarFigures& driving = builder.build(world, 1.0F, farView);
+    CHECK(hasColor(driving.playerCar, kPlayerCarStripe));
+    CHECK_FALSE(hasColor(driving.parked, kPlayerCarStripe));
 }

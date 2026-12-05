@@ -354,6 +354,13 @@ void addLamps(CarPainter& paint) {
     }
 }
 
+// True if a car can be built with this size and heading. The finite tests
+// come first: NaN is not <= 0, so the size tests would miss it. A NaN would
+// turn into broken colors and corners.
+bool canBuild(Vec2 halfSize, float heading) {
+    return isFinite(halfSize) && std::isfinite(heading) && halfSize.x > 0.0F && halfSize.y > 0.0F;
+}
+
 } // namespace
 
 CarColors carColors(std::uint32_t look) {
@@ -361,10 +368,7 @@ CarColors carColors(std::uint32_t look) {
 }
 
 MeshData buildCarMesh(Vec2 halfSize, float heading, const CarColors& colors, bool playerAccent) {
-    // The finite tests come first: NaN is not <= 0, so the size tests would
-    // miss it. A NaN would turn into broken colors and corners.
-    if (!isFinite(halfSize) || !std::isfinite(heading) || halfSize.x <= 0.0F ||
-        halfSize.y <= 0.0F) {
+    if (!canBuild(halfSize, heading)) {
         return {};
     }
     CarPainter paint(halfSize, heading);
@@ -378,6 +382,25 @@ MeshData buildCarMesh(Vec2 halfSize, float heading, const CarColors& colors, boo
         addWheel(paint, -kAxleForward, side);
     }
     addLamps(paint);
+    return paint.take();
+}
+
+MeshData buildFarCarMesh(Vec2 halfSize, float heading, const CarColors& colors) {
+    if (!canBuild(halfSize, heading)) {
+        return {};
+    }
+    CarPainter paint(halfSize, heading);
+    // The body: one plain block from the ground to the hood.
+    const Ring body =
+        rectangle(-kDesignHalfSize.x, kDesignHalfSize.x, -kDesignHalfSize.y, kDesignHalfSize.y);
+    paint.walls(body, 0.0F, body, kHoodHeight, std::array{colors.body});
+    paint.cap(body, kHoodHeight, true, colors.body);
+    // The cabin has the same leaning windows as the full car. So from above
+    // it still shows a dark ring of glass around the roof.
+    const Ring base = rectangle(kCabinBack, kCabinFront, -kCabinHalfWidth, kCabinHalfWidth);
+    const Ring roof = rectangle(kRoofBack, kRoofFront, -kRoofHalfWidth, kRoofHalfWidth);
+    paint.walls(base, kHoodHeight, roof, kCarBodyHeight, std::array{kCarWindow});
+    paint.cap(roof, kCarBodyHeight, true, colors.body);
     return paint.take();
 }
 
