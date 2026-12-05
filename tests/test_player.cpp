@@ -484,3 +484,98 @@ TEST_CASE("fasterThanRun fires only for a step longer than a run") {
     // A broken position always counts as too fast.
     CHECK(fasterThanRun(start, {kNaN, 0.0F}));
 }
+
+TEST_CASE("fasterThanRun allows the extra speed of a push, and no more") {
+    // With no push, the limit is a run.
+    CHECK_FALSE(fasterThanRun(kRunSpeed));
+    CHECK(fasterThanRun(kRunSpeed + (2.0F * kPlayerSpeedTolerance)));
+    // A push that allows 10 m/s more lets the player go a run plus 10 m/s.
+    constexpr float kPush = 10.0F;
+    CHECK_FALSE(fasterThanRun(kRunSpeed + kPush, kPush));
+    // Faster than that still breaks the rule, push or not.
+    CHECK(fasterThanRun(kRunSpeed + kPush + (2.0F * kPlayerSpeedTolerance), kPush));
+    // A negative or NaN push allows nothing. A NaN speed is always too fast.
+    CHECK(fasterThanRun(kRunSpeed + 1.0F, -kPush));
+    CHECK(fasterThanRun(kRunSpeed + 1.0F, kNaN));
+    CHECK(fasterThanRun(kNaN, kPush));
+
+    // The distance form gets the same allowance.
+    const Vec2 start{3.0F, -4.0F};
+    const Vec2 pushedStep{start.x + ((kRunSpeed + 5.0F) * kStep), start.y};
+    CHECK(fasterThanRun(start, pushedStep));
+    CHECK_FALSE(fasterThanRun(start, pushedStep, 5.0F));
+    CHECK(fasterThanRun(start, pushedStep, 4.0F));
+}
+
+TEST_CASE("fastestPusher finds the bodies that can touch the player in one step") {
+    const Vec2 player{10.0F, 20.0F};
+    constexpr float kBodyRadius = 1.0F;
+    // A body whose circle is `gap` meters east of the player's circle.
+    const auto bodyAt = [player](float gap, float speed) {
+        return MovingBody{
+            {player.x + kPlayerRadius + kBodyRadius + gap, player.y}, kBodyRadius, speed};
+    };
+
+    CHECK(fastestPusher(player, kRunSpeed, {}) == 0.0F);
+    // A body that touches the player counts.
+    CHECK(fastestPusher(player, 0.0F, std::vector{bodyAt(0.0F, 9.0F)}) == 9.0F);
+    // A body 5 m away cannot reach the player in one step.
+    CHECK(fastestPusher(player, kRunSpeed, std::vector{bodyAt(5.0F, 9.0F)}) == 0.0F);
+    // The reach grows with speed. A 0.5 m gap is too far for a slow body,
+    // but a fast body crosses it in one step.
+    CHECK(fastestPusher(player, 0.0F, std::vector{bodyAt(0.5F, 1.0F)}) == 0.0F);
+    CHECK(fastestPusher(player, 0.0F, std::vector{bodyAt(0.5F, 30.0F)}) == 30.0F);
+    // The fastest of the bodies in reach wins. A fast body out of reach
+    // does not count.
+    const std::vector bodies{bodyAt(0.0F, 4.0F), bodyAt(0.0F, 7.0F), bodyAt(50.0F, 40.0F)};
+    CHECK(fastestPusher(player, kRunSpeed, bodies) == 7.0F);
+    // A broken body never counts.
+    MovingBody broken = bodyAt(0.0F, 9.0F);
+    broken.position.x = kNaN;
+    CHECK(fastestPusher(player, 0.0F, std::vector{broken}) == 0.0F);
+    CHECK(fastestPusher(player, 0.0F,
+                        std::vector{bodyAt(0.0F, std::numeric_limits<float>::infinity())}) == 0.0F);
+}
+
+TEST_CASE("rememberPush keeps a push for kPushMemorySteps steps, then forgets it") {
+    // No push gives nothing to remember.
+    PushMemory memory = rememberPush({}, 0.0F, kRunSpeed);
+    CHECK(memory.speed == 0.0F);
+    CHECK(memory.stepsLeft == 0);
+    // A 9 m/s push on a walking player allows 9 m/s more than a run.
+    memory = rememberPush(memory, 9.0F, kWalkSpeed);
+    CHECK(memory.speed == 9.0F);
+    CHECK(memory.stepsLeft == kPushMemorySteps);
+    // A weaker push later does not lower it.
+    memory = rememberPush(memory, 2.0F, kWalkSpeed);
+    CHECK(memory.speed == 9.0F);
+    // It lasts kPushMemorySteps steps with no push, and not one more.
+    for (int i = 0; i < kPushMemorySteps - 1; ++i) {
+        memory = rememberPush(memory, 0.0F, kRunSpeed);
+    }
+    CHECK(memory.speed == 9.0F);
+    CHECK_FALSE(fasterThanRun(kRunSpeed + 9.0F, memory.speed));
+    memory = rememberPush(memory, 0.0F, kRunSpeed);
+    CHECK(memory.speed == 0.0F);
+    CHECK(memory.stepsLeft == 0);
+    // Once it is forgotten, the player's own speed past a run fires again.
+    CHECK(fasterThanRun(kRunSpeed + 9.0F, memory.speed));
+    // A NaN push counts as no push.
+    CHECK(rememberPush({}, kNaN, kRunSpeed).speed == 0.0F);
+}
+
+TEST_CASE("a push adds to the speed the player already had above a run") {
+    // The first hit lands on a running player.
+    PushMemory memory = rememberPush({}, 10.0F, kRunSpeed);
+    CHECK(memory.speed == 10.0F);
+    // A second hit lands while the player is still 8 m/s faster than a run.
+    memory = rememberPush(memory, 10.0F, kRunSpeed + 8.0F);
+    CHECK(memory.speed == doctest::Approx(18.0F));
+    // A steady push on a player that moves with the pusher does not grow.
+    for (int i = 0; i < kStepsPerSecond; ++i) {
+        memory = rememberPush(memory, 10.0F, kRunSpeed + 8.0F);
+    }
+    CHECK(memory.speed == doctest::Approx(18.0F));
+    // A NaN own speed adds nothing to the push.
+    CHECK(rememberPush({}, 5.0F, kNaN).speed == 5.0F);
+}

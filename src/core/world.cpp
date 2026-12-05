@@ -19,6 +19,11 @@ constexpr float kStep = static_cast<float>(kSimStepSeconds);
 // same at any zoom. Milestone 1 used the same value.
 constexpr float kPanSpeedPerMeterOfDistance = 0.8F; // (m/s) per meter of distance
 
+// The length of a velocity: the speed, in meters per second.
+float speedOf(Vec2 velocity) {
+    return std::hypot(velocity.x, velocity.y);
+}
+
 // The point inside the box [min, max] that is closest to p.
 Vec2 clampToBox(Vec2 p, Vec2 min, Vec2 max) {
     return {std::clamp(p.x, min.x, max.x), std::clamp(p.y, min.y, max.y)};
@@ -121,6 +126,8 @@ void World::placePlayer(Vec2 at) {
     previousPlayerPosition_ = playerPosition_;
     playerWalk_ = WalkState{}; // standing still: the neutral pose
     previousPlayerWalk_ = playerWalk_;
+    playerControlSpeed_ = 0.0F;
+    pushMemory_ = PushMemory{}; // a fresh start: nothing has pushed it
     if (!freeCamera_) {
         cameraFocus_ = clampToBox(playerPosition_, areaMin_, areaMax_);
         previousCameraFocus_ = cameraFocus_;
@@ -172,11 +179,20 @@ void World::update(const InputState& input) {
     // When a wall stops the player, Box2D removes the speed into the wall,
     // so the player does not keep pressing on it at full speed.
     const Vec2 wanted = targetVelocity(walk, input.run);
-    physics_.setVelocity(player_, approachVelocity(physics_.velocity(player_), wanted, kStep));
+    const Vec2 control = approachVelocity(physics_.velocity(player_), wanted, kStep);
+    physics_.setVelocity(player_, control);
+    playerControlSpeed_ = speedOf(control);
     playerFacing_ = turnToward(playerFacing_, walk, kStep);
 
+    // A body may push the player at any moment in the step. So look for
+    // pushers both before and after the step, each with its own speeds.
+    const float pushBefore =
+        fastestPusher(previousPlayerPosition_, playerControlSpeed_, movingBodies());
     physics_.step(kStep);
     playerPosition_ = physics_.position(player_);
+    const float pushAfter =
+        fastestPusher(playerPosition_, speedOf(physics_.velocity(player_)), movingBodies());
+    pushMemory_ = rememberPush(pushMemory_, std::max(pushBefore, pushAfter), playerControlSpeed_);
     // The walk cycle moves by how far the body really went. Against a wall
     // the body stays put, so the legs stop too.
     const Vec2 moved{playerPosition_.x - previousPlayerPosition_.x,
@@ -238,6 +254,30 @@ std::optional<Vec2> World::cratePosition() const {
     return physics_.position(*crate_);
 }
 
+void World::placeCrate(Vec2 at, Vec2 velocity) {
+    if (!crate_) {
+        return;
+    }
+    physics_.teleport(*crate_, at);
+    physics_.setVelocity(*crate_, velocity);
+    previousCratePosition_ = physics_.position(*crate_);
+}
+
+std::vector<MovingBody> World::movingBodies() const {
+    std::vector<MovingBody> bodies;
+    if (crate_) {
+        // The circle around the square crate reaches its corners. The crate
+        // can spin, and then its corners move a little faster than its
+        // center. That does not matter here. The crate weighs 4 kg and the
+        // player about 160 kg, so a crate hit gives the player only a small
+        // part of the crate's speed, far less than the allowance.
+        const Vec2 half = crateHalfSize();
+        bodies.push_back(MovingBody{physics_.position(*crate_), std::hypot(half.x, half.y),
+                                    speedOf(physics_.velocity(*crate_))});
+    }
+    return bodies;
+}
+
 std::vector<std::string> World::checkInvariants() const {
     std::vector<std::string> broken;
     // A small local function. [this] lets it read the area of this world.
@@ -271,8 +311,17 @@ std::vector<std::string> World::checkInvariants() const {
     // The speed comes from the distance moved in the last step, not from the
     // body's velocity. Box2D pushes a body out of a wall by moving it, and
     // that push does not always stay in the velocity.
-    if (fasterThanRun(previousPlayerPosition_, playerPosition_)) {
+    // Another body may push the player faster than a run. The push memory
+    // allows that extra speed, but only near a pusher and for a short while.
+    if (fasterThanRun(previousPlayerPosition_, playerPosition_, pushMemory_.speed)) {
         broken.emplace_back("player moves faster than a run");
+    }
+    // The controls on their own must never ask for more than a run. This
+    // also catches a too-fast control while a wall keeps the player still.
+    // The controls start from the body's real velocity, so after a push they
+    // start fast too. That is why they get the same push allowance.
+    if (fasterThanRun(playerControlSpeed_, pushMemory_.speed)) {
+        broken.emplace_back("player controls ask for more than a run");
     }
     if (const std::optional<Vec2> crate = cratePosition()) {
         if (!isFinite(*crate) || std::abs(crate->x) > kTestAreaHalfSize ||

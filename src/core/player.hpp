@@ -6,7 +6,10 @@
 //
 // This is pure logic with no raylib.
 
+#include "core/fixed_timestep.hpp"
 #include "core/math.hpp"
+
+#include <span>
 
 namespace haganav::core {
 
@@ -32,9 +35,9 @@ inline constexpr float kPlayerAcceleration = kRunSpeed / kTimeToFullSpeed;
 // How fast the player may turn to face a new direction.
 inline constexpr float kTurnRate = 12.0F; // radians per second
 
-// Mass per square meter of the circle. About 70 kg for the whole player.
-// It makes the player much heavier than the test scene's crate, so a crate
-// that bumps into the player barely pushes it.
+// Mass per square meter of the circle. About 160 kg for the whole player.
+// It makes the player much heavier than the test scene's 4 kg crate, so a
+// crate that bumps into the player barely pushes it.
 inline constexpr float kPlayerDensity = 250.0F; // kg per square meter
 
 // When Box2D sweeps the player's body along its path, so it stops at a wall
@@ -55,6 +58,32 @@ inline constexpr float kPlayerSafetyFactor = 0.1F;
 // fasterThanRun() says yes. It leaves room for rounding.
 inline constexpr float kPlayerSpeedTolerance = 0.1F; // meters per second
 
+// Another body that moves and can push the player, such as the test crate.
+// The cars of milestone 4 join the same list.
+struct MovingBody {
+    Vec2 position;       // its center, in meters
+    float radius = 0.0F; // a circle around the whole body, in meters
+    float speed = 0.0F;  // meters per second
+};
+
+// Box2D lets two bodies start to push each other a little before they
+// touch, and lets them rest a little into each other. fastestPusher() adds
+// this much to the gap it allows, so a real push is never missed.
+inline constexpr float kPushSlack = 0.1F; // meters
+
+// How long a push still counts after the pushing body has gone. A pushed
+// player keeps some of the push speed, and the controls need a few steps to
+// slow it back down to a run. Even a push 60 m/s faster than a run is gone
+// in about half a second, whatever way the player steers. One second leaves
+// room to spare.
+inline constexpr int kPushMemorySteps = kSimHz;
+
+// What the player remembers about recent pushes.
+struct PushMemory {
+    float speed = 0.0F; // how much faster than a run a push lets it move, m/s
+    int stepsLeft = 0;  // steps until the push stops counting
+};
+
 // The velocity the player wants: the move input times the walk or run speed.
 // clampMove() caps the input first, so a diagonal press is not faster than
 // a straight one. Bad input (NaN) gives zero, so the player stops.
@@ -72,11 +101,40 @@ inline constexpr float kPlayerSpeedTolerance = 0.1F; // meters per second
 // The result is always between -pi and pi.
 [[nodiscard]] float turnToward(float facing, Vec2 direction, float dt);
 
-// True if going from `from` to `to` in one simulation step is faster than a
-// run, plus kPlayerSpeedTolerance. A point that is not finite also counts as
-// too fast, so a broken position is never called fine.
+// The speed of the fastest body in `bodies` that may have touched the
+// player in one step, or 0 if none could. `player` is the player's center
+// and `playerSpeed` its speed, both at the same moment as the bodies.
+// Two round things touch when the gap between their circles is 0. In one
+// step, that gap grows or shrinks by at most their two speeds times the
+// step time. So a body counts if its gap is no more than that, plus
+// kPushSlack. A body with a value that is not finite never counts.
+[[nodiscard]] float fastestPusher(Vec2 player, float playerSpeed,
+                                  std::span<const MovingBody> bodies);
+
+// The memory one step later. `pushSpeed` is the fastest pusher this step
+// (0 for none). `ownSpeed` is how fast the player moved before the push.
+// A push adds its speed to whatever the player already had above a run.
+// Many hits in a row add up that way, but a long steady push does not.
+// With no push, the memory counts down and then forgets.
+//
+// Why "adds its speed": a hit can give the player at most the pusher's own
+// speed on top of the player's speed. That holds when the hit does not
+// bounce, or when the pusher is no heavier than the player (the 4 kg crate
+// bounces, but it is light). A heavy body that bounces could throw the
+// player at up to twice its own speed. So the cars of milestone 4 must not
+// bounce off the player, or this allowance must grow.
+[[nodiscard]] PushMemory rememberPush(PushMemory memory, float pushSpeed, float ownSpeed);
+
+// True if `speed` is faster than a run plus `pushSpeed`, plus
+// kPlayerSpeedTolerance. `pushSpeed` is the extra speed a recent push
+// allows (PushMemory::speed). A negative or NaN push allows nothing. A
+// speed that is NaN counts as too fast, so a broken value is never fine.
+[[nodiscard]] bool fasterThanRun(float speed, float pushSpeed = 0.0F);
+
+// The same test for the distance from `from` to `to` in one simulation
+// step. A point that is not finite counts as too fast.
 // World::checkInvariants() uses it with the player's last two positions.
-[[nodiscard]] bool fasterThanRun(Vec2 from, Vec2 to);
+[[nodiscard]] bool fasterThanRun(Vec2 from, Vec2 to, float pushSpeed = 0.0F);
 
 // Blends two facings: t = 0 gives `from`, t = 1 gives `to`. The renderer
 // uses it to draw the facing between two simulation steps. A plain lerp()

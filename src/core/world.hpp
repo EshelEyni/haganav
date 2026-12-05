@@ -123,10 +123,20 @@ public:
     // counts, and so does a center that is not finite (see CollisionMap::overlaps()).
     [[nodiscard]] bool touchesSolid(Vec2 center, float radius) const;
 
+    // How much faster than a run a recent push lets the player move, in
+    // meters per second. 0 when nothing pushed the player in the last
+    // kPushMemorySteps steps. checkInvariants() allows this extra speed.
+    [[nodiscard]] float playerPushAllowance() const { return pushMemory_.speed; }
+
     // The physics crate exists only in the test scene.
     [[nodiscard]] std::optional<Vec2> cratePosition() const;
     [[nodiscard]] Vec2 previousCratePosition() const { return previousCratePosition_; }
     [[nodiscard]] static constexpr Vec2 crateHalfSize() { return {1.0F, 1.0F}; }
+
+    // Moves the crate at once to `at` and sets its velocity. Like
+    // placePlayer(), it does not check for solids. Tests use it to throw the
+    // crate at the player. Does nothing in a city, which has no crate.
+    void placeCrate(Vec2 at, Vec2 velocity);
 
     // What is solid in the city: buildings, walls, trunks, poles and the city
     // edge. Empty in the test scene, whose boxes live only in the physics world.
@@ -143,6 +153,10 @@ private:
     // PhysicsWorld::addStaticBody() asks.
     void addPlayer(Vec2 start);
 
+    // Every body that moves and can push the player, now. Today that is
+    // only the test scene crate. The cars of milestone 4 join this list.
+    [[nodiscard]] std::vector<MovingBody> movingBodies() const;
+
     std::vector<Building> buildings_;
     PhysicsWorld physics_;
     std::optional<b2BodyId> crate_;
@@ -155,6 +169,10 @@ private:
     float previousPlayerFacing_ = 0.0F;
     WalkState playerWalk_;
     WalkState previousPlayerWalk_;
+    // The speed the controls gave the player in the last step, in meters
+    // per second. It is the result of approachVelocity(), before physics.
+    float playerControlSpeed_ = 0.0F;
+    PushMemory pushMemory_;
     bool freeCamera_ = false;
     std::optional<CollisionMap> solids_;
     CityColliders colliders_;

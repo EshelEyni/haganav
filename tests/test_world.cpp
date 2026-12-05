@@ -141,6 +141,42 @@ TEST_CASE("the crate moves") {
     CHECK((end.x != start.x || end.y != start.y));
 }
 
+TEST_CASE("a crate that hits a running player from behind is a push, not a broken rule") {
+    World world;
+    // The street along y = 0 is open from the west wall to the east wall.
+    world.placePlayer({-80.0F, 0.0F});
+    InputState runEast;
+    runEast.move.x = 1.0F;
+    runEast.run = true;
+    run(world, runEast, 10); // long enough to reach full run speed
+    REQUIRE(world.checkInvariants().empty());
+    // The crate starts far away, so nothing has pushed the player yet.
+    REQUIRE(world.playerPushAllowance() == 0.0F);
+
+    // Throw the crate at the player's back, much faster than a run.
+    const Vec2 player = world.playerPosition();
+    world.placeCrate({player.x - 3.0F, player.y}, {50.0F, 0.0F});
+    bool pushedPastRun = false;
+    float largestAllowance = 0.0F;
+    for (int i = 0; i < 2 * kSimHz; ++i) {
+        world.update(runEast);
+        // The check with no push allowance: true when the hit really made the
+        // player faster than a run in this step.
+        pushedPastRun =
+            pushedPastRun || fasterThanRun(world.previousPlayerPosition(), world.playerPosition());
+        largestAllowance = std::max(largestAllowance, world.playerPushAllowance());
+        const auto broken = world.checkInvariants();
+        CHECK(broken.empty());
+        if (!broken.empty()) {
+            break; // one failure says enough
+        }
+    }
+    CHECK(pushedPastRun);
+    CHECK(largestAllowance >= 50.0F);
+    // The crate bounced away west long ago, so the push is forgotten.
+    CHECK(world.playerPushAllowance() == 0.0F);
+}
+
 namespace {
 
 CityMap smallCity() {
