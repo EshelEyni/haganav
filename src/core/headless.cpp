@@ -4,6 +4,7 @@
 #include "core/fixed_timestep.hpp"
 #include "core/player.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -210,6 +211,7 @@ HeadlessReport runHeadless(World& world, std::uint64_t frames, const ExtraCheck&
         } else if (world.touchesSolid(world.playerPosition(), kPlayerRadius + kWallContactMargin)) {
             ++report.wallContactFrames;
         }
+        report.peakPedestrians = std::max(report.peakPedestrians, world.activePedestrianCount());
         auto broken = world.checkInvariants();
         // An empty std::function is "false", so this only runs when a check was given.
         if (extraCheck) {
@@ -230,7 +232,9 @@ HeadlessReport runHeadless(World& world, std::uint64_t frames, const ExtraCheck&
     // From the default start, the first script cycle reaches a wall and
     // steals a car. A full cycle with no contact means "not inside a solid"
     // was never really tested. A full cycle with no drive means the cars
-    // were never really tested. Either one fails the run.
+    // were never really tested. In a city with sidewalks, a full cycle with
+    // no pedestrian means their rules were never really tested. Any one of
+    // them fails the run. The test scene has no sidewalks.
     if (requireContactAndDrive && report.ok && report.framesRun >= kScriptCycleFrames) {
         if (report.wallContactFrames == 0) {
             report.violations.emplace_back(
@@ -239,8 +243,12 @@ HeadlessReport runHeadless(World& world, std::uint64_t frames, const ExtraCheck&
         if (report.driveFrames == 0) {
             report.violations.emplace_back("the player never drove in a full script cycle");
         }
+        if (world.hasSidewalks() && report.peakPedestrians == 0) {
+            report.violations.emplace_back("no pedestrians in a full script cycle");
+        }
         report.ok = report.violations.empty();
     }
+    report.pedestrians = world.activePedestrianCount();
     report.finalCameraFocus = world.cameraFocus();
     report.finalPlayerPosition = world.playerPosition();
     report.finalCratePosition = world.cratePosition();
@@ -261,10 +269,12 @@ std::string toJson(const HeadlessReport& report) {
                                   : std::string("null");
     return std::format(R"({{"ok":{},"frames_requested":{},"frames_run":{},)"
                        R"("wall_contact_frames":{},"drive_frames":{},)"
+                       R"("pedestrians":{},"peak_pedestrians":{},)"
                        R"("camera":[{},{}],"player":[{},{}],"crate":{},"violations":[{}]}})",
                        report.ok, report.framesRequested, report.framesRun,
-                       report.wallContactFrames, report.driveFrames,
-                       jsonNumber(report.finalCameraFocus.x), jsonNumber(report.finalCameraFocus.y),
+                       report.wallContactFrames, report.driveFrames, report.pedestrians,
+                       report.peakPedestrians, jsonNumber(report.finalCameraFocus.x),
+                       jsonNumber(report.finalCameraFocus.y),
                        jsonNumber(report.finalPlayerPosition.x),
                        jsonNumber(report.finalPlayerPosition.y), crate, violations);
 }

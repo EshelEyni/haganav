@@ -315,6 +315,55 @@ float Cars::overlapDepth(Vec2 center, float radius) const {
     return deepest;
 }
 
+std::vector<float> Cars::overlapDepths(std::span<const Vec2> centers, float radius) const {
+    constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
+    std::vector<float> depths(centers.size(), 0.0F);
+    if (!std::isfinite(radius)) {
+        std::ranges::fill(depths, kNaN);
+        return depths;
+    }
+    // The box around every circle, grown by how far a car's center can be
+    // from a circle it touches. A car whose center is outside this box
+    // touches none of them. A circle that is not finite gets NaN, as in
+    // overlapDepth(), and stays out of the box.
+    const float reach = radius + carReach();
+    constexpr float kInf = std::numeric_limits<float>::infinity();
+    Vec2 low{kInf, kInf};
+    Vec2 high{-kInf, -kInf};
+    for (std::size_t k = 0; k < centers.size(); ++k) {
+        if (!isFinite(centers[k])) {
+            depths[k] = kNaN;
+            continue;
+        }
+        low = {std::min(low.x, centers[k].x - reach), std::min(low.y, centers[k].y - reach)};
+        high = {std::max(high.x, centers[k].x + reach), std::max(high.y, centers[k].y + reach)};
+    }
+    for (const Car& car : cars_) {
+        // "Not inside" also skips a car whose place is NaN, as
+        // overlapDepth() does. With no finite circle, the box is empty, so
+        // every car is skipped here.
+        const Vec2 p = car.position;
+        const bool inBox = p.x >= low.x && p.x <= high.x && p.y >= low.y && p.y <= high.y;
+        if (!car.active || !inBox) {
+            continue;
+        }
+        for (std::size_t k = 0; k < centers.size(); ++k) {
+            // The same tests as in overlapDepth(), one circle at a time.
+            const float dx = centers[k].x - p.x;
+            const float dy = centers[k].y - p.y;
+            if (std::isnan(depths[k]) || !((dx * dx) + (dy * dy) <= reach * reach)) {
+                continue;
+            }
+            const float depth =
+                radius - signedDistanceToBox(centers[k], TurnedBox{p, kCarHalfSize, car.heading});
+            if (!std::isnan(depth)) {
+                depths[k] = std::max(depths[k], depth);
+            }
+        }
+    }
+    return depths;
+}
+
 std::optional<std::size_t> Cars::nearest(Vec2 point, float range, Find find) const {
     std::optional<std::size_t> best;
     float bestDistance = 0.0F;

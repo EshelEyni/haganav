@@ -4,6 +4,7 @@
 #include "core/input.hpp"
 #include "core/world.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -25,6 +26,11 @@ struct HeadlessReport {
     // The frames that ended with the player in a car. A run with none never
     // drove, so it did not test the car physics or the driven car's rules.
     std::uint64_t driveFrames = 0;
+    // How many pedestrians were active at the end, and the most that were
+    // active after any frame. A city run with a peak of 0 never tested the
+    // pedestrians. The test scene has none.
+    std::size_t pedestrians = 0;
+    std::size_t peakPedestrians = 0;
     Vec2 finalCameraFocus;
     Vec2 finalPlayerPosition;
     std::optional<Vec2> finalCratePosition; // empty in city mode
@@ -91,9 +97,10 @@ using ExtraCheck = std::function<std::vector<std::string>(const World&, std::uin
 //   cycle had at least one wall contact frame and at least one drive frame.
 //   From the default start, the first cycle reaches a wall and steals a car.
 //   A run with no contact did not really test the collisions, and a run
-//   with no drive did not test the cars. A start the user picked
-//   (--player-at) may be far from any wall or car, so main() turns the rule
-//   off for it.
+//   with no drive did not test the cars. In a city with sidewalks, at least
+//   one pedestrian must have been active too, or the run did not test the
+//   pedestrians. A start the user picked (--player-at) may be far from any
+//   wall, car or sidewalk, so main() turns the rule off for it.
 [[nodiscard]] HeadlessReport runHeadless(World& world, std::uint64_t frames,
                                          const ExtraCheck& extraCheck = {},
                                          bool requireContactAndDrive = true);

@@ -192,15 +192,18 @@ TEST_CASE("at the nodes of a grid a person turns every way but straight back") {
     CHECK(person.topSpeed <= kPedestrianRunSpeed + kSpeedSlack);
 }
 
-TEST_CASE("a small push is made up at no more than the run speed") {
+TEST_CASE("a small push is made up at the catch-up speed, while the person walks on") {
     const WalkNetwork network = longLine();
     Person person = personOn(network, 0, 100.0F, true);
     person.step(network);
     person.position.y += 0.5F; // less than kOffPlaceDistance, so no Return
     person.step(network);
     CHECK(person.walker.state == WalkerState::Walk);
-    // (place - position) / dt would be about 30 m/s. The cap holds it to a run.
-    CHECK(lengthOf(person.velocity) == doctest::Approx(kPedestrianRunSpeed));
+    // The walk east goes on at the person's speed. The way back south would
+    // be 0.5 m in one step, about 30 m/s. The cap holds it to kCatchUpSpeed.
+    // Floats near x = 100 are coarse, so allow 1 percent.
+    CHECK(person.velocity.x == doctest::Approx(person.walker.speed).epsilon(0.01));
+    CHECK(person.velocity.y == doctest::Approx(-kCatchUpSpeed));
     for (int i = 0; i < kStepsPerSecond; ++i) {
         person.step(network);
     }

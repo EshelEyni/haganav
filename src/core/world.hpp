@@ -9,6 +9,7 @@
 #include "core/map/city_props.hpp"
 #include "core/map/parked_cars.hpp"
 #include "core/math.hpp"
+#include "core/people/pedestrians.hpp"
 #include "core/physics_world.hpp"
 #include "core/player.hpp"
 #include "core/walk_cycle.hpp"
@@ -56,8 +57,8 @@ inline constexpr float kSolidOverlapTolerance = 0.05F;
 // The whole game state. It runs in one of two modes:
 // - Test scene: some box buildings, walls, a few parked cars, and one
 //   bouncing physics crate.
-// - City: a loaded city map with its parked cars (placeParkedCars()). The
-//   player can walk the whole map.
+// - City: a loaded city map with its parked cars (placeParkedCars()) and
+//   its pedestrians (Pedestrians). The player can walk the whole map.
 // In both, the player walks on foot and can get into any parked car with E.
 // The camera follows the player, or the car the player drives. Both also
 // hold a pool of kMaxTrafficCars traffic cars, all inactive at the start.
@@ -74,8 +75,10 @@ public:
 
     // Advances the world by exactly one fixed simulation step:
     // E first gets the player in or out of a car. Then the input sets the
-    // velocity of the player on foot, or drives the player's car. Then
-    // physics moves everything, and the camera glides toward the player.
+    // velocity of the player on foot, or drives the player's car. In a
+    // city, pedestrians far from the camera leave, new ones appear, and each
+    // one's brain picks a velocity. Then physics moves everything, and the
+    // camera glides toward the player.
     // While the player drives, the camera looks a little ahead of the car
     // and rises as it speeds up (see "The driving camera" in camera_rig.hpp).
     // In free camera the move input pans the camera. The player gets no move
@@ -200,6 +203,45 @@ public:
     void activateCar(std::size_t i, Vec2 at, float heading, std::uint32_t look);
     void deactivateCar(std::size_t i);
 
+    // The pedestrians, now and one step ago, so the renderer can
+    // interpolate (see Pedestrians). Only a city has them: the pool holds
+    // kMaxPedestrians slots there, and none in the test scene. Only active
+    // ones take part in the world. `i` must be below pedestrianCount(). A
+    // bigger index throws std::out_of_range.
+    [[nodiscard]] std::size_t pedestrianCount() const {
+        return pedestrians_ ? pedestrians_->count() : 0;
+    }
+    [[nodiscard]] std::size_t activePedestrianCount() const {
+        return pedestrians_ ? pedestrians_->activeCount() : 0;
+    }
+    [[nodiscard]] bool pedestrianActive(std::size_t i) const { return people().active(i); }
+    [[nodiscard]] Vec2 pedestrianPosition(std::size_t i) const { return people().position(i); }
+    [[nodiscard]] Vec2 previousPedestrianPosition(std::size_t i) const {
+        return people().previousPosition(i);
+    }
+    [[nodiscard]] float pedestrianFacing(std::size_t i) const { return people().facing(i); }
+    [[nodiscard]] float previousPedestrianFacing(std::size_t i) const {
+        return people().previousFacing(i);
+    }
+    [[nodiscard]] WalkState pedestrianWalk(std::size_t i) const { return people().walk(i); }
+    [[nodiscard]] WalkState previousPedestrianWalk(std::size_t i) const {
+        return people().previousWalk(i);
+    }
+    // 0 standing, 1 lying (see downAmount() in walker.hpp).
+    [[nodiscard]] float pedestrianDown(std::size_t i) const { return people().down(i); }
+    // A random number that picks the person's clothes (pedestrianColors()).
+    [[nodiscard]] std::uint32_t pedestrianLook(std::size_t i) const { return people().look(i); }
+    // What the person's brain is doing. Tests use it.
+    [[nodiscard]] WalkerState pedestrianState(std::size_t i) const { return people().state(i); }
+    // True if the city has sidewalks where pedestrians can appear. The test
+    // scene has none.
+    [[nodiscard]] bool hasSidewalks() const { return pedestrians_ && pedestrians_->hasSidewalks(); }
+
+    // Moves active pedestrian `i` at once to `at`, standing still. Like
+    // placePlayer(), it does not check for solids. The person then walks
+    // back to the sidewalk. Tests use it.
+    void placePedestrian(std::size_t i, Vec2 at);
+
     // How much faster than a run a recent push lets the player move, in
     // meters per second. 0 when nothing pushed the player in the last
     // kPushMemorySteps steps. checkInvariants() allows this extra speed.
@@ -231,11 +273,22 @@ private:
     void addPlayer(Vec2 start);
 
     // Every body that moves and can push the player, now: the test scene
-    // crate and every awake car.
+    // crate, every awake car and every active pedestrian.
     [[nodiscard]] std::vector<MovingBody> movingBodies() const;
+
+    // The city's pedestrians. The test scene has none, so there it throws
+    // std::out_of_range, as a bad index does.
+    [[nodiscard]] const Pedestrians& people() const;
+
+    // True if `p` is inside the area. NaN fails every comparison, so a
+    // broken point is never inside.
+    [[nodiscard]] bool insideArea(Vec2 p) const;
 
     // Adds the car invariants to `broken` (see checkInvariants()).
     void checkCars(std::vector<std::string>& broken) const;
+
+    // Adds the pedestrian invariants to `broken` (see checkInvariants()).
+    void checkPedestrians(std::vector<std::string>& broken) const;
 
     // Add the player's invariants to `broken`, on foot or in car `car`.
     void checkPlayerOnFoot(std::vector<std::string>& broken) const;
@@ -261,14 +314,27 @@ private:
     // not move the camera.
     void standPlayer(Vec2 at);
 
-    // One step of the player on foot: the controls set the body's velocity,
-    // physics moves everything, then the walk cycle and the push memory
-    // catch up.
-    void stepOnFoot(Vec2 walk, bool run);
+    // One step of everything that moves, around the physics step. This is
+    // the one place that steps physics:
+    // 1. Before it, every mover gets its velocity: the player on foot (from
+    //    `walk` and `run`) or the player's car (from `drive`), every other
+    //    car, and the pedestrians.
+    // 2. Box2D moves them all at once.
+    // 3. After it, each one reads where it went.
+    void stepMovers(Vec2 walk, bool run, DriveInput drive);
 
-    // One step in car `car`: the car gets the drive input, physics moves
-    // everything, then the player's position and facing follow the car.
-    void stepInCar(std::size_t car, DriveInput drive);
+    // The player on foot, before the physics step: the controls set the
+    // body's velocity and the facing.
+    void controlPlayer(Vec2 walk, bool run);
+
+    // The player on foot, after the physics step: the position, the push
+    // memory and the walk cycle catch up. `pushBefore` is the fastest body
+    // that could push the player, found just before the step.
+    void walkPlayer(float pushBefore);
+
+    // The player in car `car`, after the physics step: the player's
+    // position and facing follow the car.
+    void ridePlayer(std::size_t car);
 
     std::vector<Building> buildings_;
     PhysicsWorld physics_;
@@ -293,6 +359,8 @@ private:
     // The car the player drives. Its body is in cars_, so this is only its
     // index there.
     std::optional<std::size_t> playerCar_;
+    // Only a city has pedestrians. The test scene leaves this empty.
+    std::optional<Pedestrians> pedestrians_;
     Vec2 areaMin_{-kTestAreaHalfSize, -kTestAreaHalfSize};
     Vec2 areaMax_{kTestAreaHalfSize, kTestAreaHalfSize};
     std::uint64_t tick_ = 0;

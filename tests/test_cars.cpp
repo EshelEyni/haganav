@@ -417,6 +417,47 @@ TEST_CASE("Cars::overlapDepth measures how deep any circle reaches into a car") 
     CHECK(std::isnan(cars.overlapDepth({0.0F, 0.0F}, kNaN)));
 }
 
+TEST_CASE("Cars::overlapDepths gives overlapDepth for each circle, in one pass") {
+    PhysicsWorld physics;
+    Cars cars;
+    cars.add(physics,
+             std::vector{ParkedCar{.center = {0.0F, 0.0F}, .heading = 0.0F, .look = 1},
+                         ParkedCar{.center = {3.0F, 1.0F}, .heading = 0.7F, .look = 2},
+                         ParkedCar{.center = {200.0F, -50.0F}, .heading = 2.0F, .look = 3}});
+    // Inactive traffic cars wait right on the first car. They touch nobody.
+    cars.addTrafficPool(physics, 2, {0.0F, 0.0F});
+    constexpr float kRadius = 0.3F;
+    // Clear, touching, a little in, deep in, between two cars, near the far
+    // car, far from all of them, and broken.
+    const std::vector<Vec2> centers{{0.0F, 2.0F},
+                                    {0.0F, kCarHalfSize.y + kRadius},
+                                    {kCarHalfSize.x + kRadius - 0.1F, 0.0F},
+                                    {0.0F, kCarHalfSize.y - 0.2F},
+                                    {1.9F, 0.9F},
+                                    {201.0F, -50.0F},
+                                    {-500.0F, 500.0F},
+                                    {kNaN, 0.0F}};
+    const std::vector<float> depths = cars.overlapDepths(centers, kRadius);
+    REQUIRE(depths.size() == centers.size());
+    for (std::size_t k = 0; k < centers.size(); ++k) {
+        CAPTURE(k);
+        const float one = cars.overlapDepth(centers[k], kRadius);
+        if (std::isnan(one)) {
+            CHECK(std::isnan(depths[k]));
+        } else {
+            // The same math on the same numbers gives the same bits.
+            CHECK(depths[k] == one);
+        }
+    }
+    CHECK(depths[3] == doctest::Approx(kRadius + 0.2F));
+    CHECK(depths[4] > 0.0F); // the second car, turned, reaches this spot
+    CHECK(depths[6] == 0.0F);
+    // A broken radius breaks every entry. No circles give no entries.
+    const std::vector<float> broken = cars.overlapDepths(centers, kNaN);
+    CHECK(std::ranges::all_of(broken, [](float d) { return std::isnan(d); }));
+    CHECK(cars.overlapDepths({}, kRadius).empty());
+}
+
 namespace {
 
 // What the person has at their back when the car hits them.
