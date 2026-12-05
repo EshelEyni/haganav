@@ -338,7 +338,20 @@ Routes::Routes(const CityMap& map, std::vector<Lane> lanes)
             out, [this](std::size_t e) { return facts_[e].reverse.has_value(); });
         const std::size_t arms =
             out.size() + inEdges[node].size() - static_cast<std::size_t>(pairs);
-        if (arms >= 3) {
+        // A bend sharper than kSharpTurnDegrees gets the junction setback.
+        // With the short one, its turn would be too tight to drive.
+        bool sharpBend = false;
+        if (arms == 2) {
+            for (const std::size_t in : inEdges[node]) {
+                for (const std::size_t next : out) {
+                    if (facts_[in].reverse != next &&
+                        turnAngle(lastDirections[in], firstDirections[next]) > kSharpTurn) {
+                        sharpBend = true;
+                    }
+                }
+            }
+        }
+        if (arms >= 3 || sharpBend) {
             float widest = 0.0F;
             const auto widen = [&](std::span<const std::size_t> edgeList) {
                 for (const std::size_t e : edgeList) {

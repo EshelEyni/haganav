@@ -38,10 +38,10 @@ constexpr float kNearUTurnDegrees = 120.0F;
 
 // A two-way 6.5 m street. Each lane runs 6.5 / 4 = 1.625 m right of the
 // center line. A junction of such streets has a setback of
-// 6.5 / 2 + 1.5 = 4.75 m.
+// 6.5 / 2 + 1.5 = 4.75 m, raised to kMinJunctionSetback (6.5 m).
 constexpr float kStreetWidth = 6.5F;
 constexpr float kHalfLane = 1.625F;
-constexpr float kStreetSetback = 4.75F;
+constexpr float kStreetSetback = kMinJunctionSetback;
 
 // The index of the graph node at p, if there is one.
 std::optional<std::size_t> findNode(const CityMap& map, Vec2 p) {
@@ -157,13 +157,20 @@ float slowest(std::span<const PathPoint> path) {
 
 } // namespace
 
-TEST_CASE("a junction's setback comes from its widest arm, kept between 4 and 12 m") {
+TEST_CASE("a junction's setback comes from its widest arm, kept between 6.5 and 12 m") {
     const CityMap map = plusInARing();
     const Routes routes = routesFor(map);
     CHECK(routes.setback(0) == doctest::Approx(kStreetSetback)); // the plus junction: 4 arms
     CHECK(routes.setback(1) == doctest::Approx(kStreetSetback)); // the north end: 3 arms
 
-    // A T junction of 3 m wide roads: 3 / 2 + 1.5 = 3 m, raised to 4 m.
+    // A T junction with one 12 m wide arm: 12 / 2 + 1.5 = 7.5 m.
+    CityMap mainRoad;
+    addRoad(mainRoad, {kCenter, kNorth}, 12.0F, "primary");
+    addRoad(mainRoad, {kCenter, kEast});
+    addRoad(mainRoad, {kCenter, kWest});
+    CHECK(routesFor(mainRoad).setback(0) == doctest::Approx(7.5F));
+
+    // A T junction of 3 m wide roads: 3 / 2 + 1.5 = 3 m, raised to 6.5 m.
     CityMap narrow;
     addRoad(narrow, {kCenter, kNorth}, 3.0F);
     addRoad(narrow, {kCenter, kEast}, 3.0F);
@@ -178,20 +185,35 @@ TEST_CASE("a junction's setback comes from its widest arm, kept between 4 and 12
     CHECK(routesFor(wide).setback(0) == doctest::Approx(kMaxJunctionSetback));
 }
 
-TEST_CASE("a node with two arms has a 3 m setback, and a dead end none") {
-    CityMap map;
-    addRoad(map, {kWest, kCenter});
-    addRoad(map, {kCenter, kNorth}); // a second road from the end of the first
-    const Routes routes = routesFor(map);
-    CHECK(routes.setback(nodeIndex(map, kCenter)) == doctest::Approx(kTwoArmSetback));
-    CHECK(routes.setback(nodeIndex(map, kWest)) == 0.0F);
-    CHECK(routes.setback(nodeIndex(map, kNorth)) == 0.0F);
-
-    // A one-way road also makes one arm, not two.
-    CityMap oneWay;
-    addRoad(oneWay, {kWest, kCenter}, kStreetWidth, "residential", true);
-    addRoad(oneWay, {kCenter, kEast}, kStreetWidth, "residential", true);
-    CHECK(routesFor(oneWay).setback(nodeIndex(oneWay, kCenter)) == doctest::Approx(kTwoArmSetback));
+TEST_CASE("a gentle bend has a 3 m setback, a sharp bend the junction setback, a dead end none") {
+    // A road from the west to the center, and a second road on from there.
+    // The second road turns `degrees` from the first: + is left, - is right.
+    // Node 0 is the west end, node 1 the center, node 2 the far end.
+    const auto bend = [](float degrees, bool oneway) {
+        CityMap map;
+        const float angle = degrees * kRadiansPerDegree;
+        const Vec2 farEnd{100.0F * std::cos(angle), 100.0F * std::sin(angle)};
+        addRoad(map, {kWest, kCenter}, kStreetWidth, "residential", oneway);
+        addRoad(map, {kCenter, farEnd}, kStreetWidth, "residential", oneway);
+        return map;
+    };
+    // A one-way road makes one arm, just like a two-way road. So the center
+    // has 2 arms either way. kSharpTurnDegrees is 30 degrees.
+    for (const bool oneway : {false, true}) {
+        CAPTURE(oneway);
+        for (const float gentle : {0.0F, 20.0F, -25.0F}) {
+            CAPTURE(gentle);
+            CHECK(routesFor(bend(gentle, oneway)).setback(1) == doctest::Approx(kTwoArmSetback));
+        }
+        // The junction setback of two 6.5 m streets.
+        for (const float sharp : {35.0F, -60.0F, 90.0F}) {
+            CAPTURE(sharp);
+            CHECK(routesFor(bend(sharp, oneway)).setback(1) == doctest::Approx(kStreetSetback));
+        }
+    }
+    const Routes routes = routesFor(bend(90.0F, false));
+    CHECK(routes.setback(0) == 0.0F);
+    CHECK(routes.setback(2) == 0.0F);
 }
 
 TEST_CASE("a lane path stops a setback short of each node, on the right of the road") {
@@ -220,7 +242,7 @@ TEST_CASE("a lane path slows down at a sharp corner of its road") {
 }
 
 TEST_CASE("a lane shorter than its setbacks plus 1 m keeps only its middle point") {
-    // Two T junctions 8 m apart. Their setbacks add up to 9.5 m.
+    // Two T junctions 8 m apart. Their setbacks add up to 13 m.
     CityMap map;
     const Vec2 left{0.0F, 0.0F};
     const Vec2 right{8.0F, 0.0F};
@@ -514,12 +536,13 @@ TEST_CASE("time building the routes for the whole city" * doctest::skip()) {
             CHECK(routes.reverseOf(e).has_value());
         }
     }
-    std::size_t junctions = 0;
+    // Junctions and sharp bends both get the junction setback.
+    std::size_t widened = 0;
     for (std::size_t node = 0; node < map.graph.nodes.size(); ++node) {
-        junctions += routes.setback(node) >= kMinJunctionSetback ? 1 : 0;
+        widened += routes.setback(node) >= kMinJunctionSetback ? 1 : 0;
     }
-    MESSAGE(usableCount << " of " << edgeCount << " edges usable, " << junctions
-                        << " junctions; routes built in " << ms << " ms");
+    MESSAGE(usableCount << " of " << edgeCount << " edges usable, " << widened
+                        << " junctions and sharp bends; routes built in " << ms << " ms");
 #ifdef NDEBUG
     CHECK(ms < 100.0); // the issue's budget, for a release build
 #endif

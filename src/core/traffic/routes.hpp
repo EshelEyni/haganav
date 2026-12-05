@@ -35,14 +35,19 @@ namespace haganav::core {
 
 // At a junction (a node with 3 or more arms) the setback is the widest arm's
 // half width plus kJunctionSetbackExtra, kept between the two limits. So a
-// turn starts at the edge of the crossing road, not in its middle.
+// turn starts at the edge of the crossing road, not in its middle. The
+// lower limit keeps a turn wide enough for an AI car. The tightest circle a
+// car can drive has a radius of about 3.7 m at rest, and more as it speeds
+// up (see maxSteerAngle() in core/car.hpp). With this limit, a right turn
+// between two 6.5 m streets has a radius of about 4.7 m at its tightest.
 inline constexpr float kJunctionSetbackExtra = 1.5F; // meters
-inline constexpr float kMinJunctionSetback = 4.0F;   // meters
+inline constexpr float kMinJunctionSetback = 6.5F;   // meters
 inline constexpr float kMaxJunctionSetback = 12.0F;  // meters
 
 // A node with 2 arms is a bend, or a place where one road becomes another.
-// A short setback is enough to round off the corner there. A dead end
-// (1 arm) has no setback at all.
+// A short setback is enough to round off a gentle bend. A bend sharper than
+// kSharpTurnDegrees gets the junction setback, like a junction's turn. A
+// dead end (1 arm) has no setback at all.
 inline constexpr float kTwoArmSetback = 3.0F; // meters
 
 // A lane shorter than its two setbacks plus this keeps only its middle point.
