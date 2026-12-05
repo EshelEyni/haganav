@@ -258,9 +258,22 @@ Vec2 returnToNetwork(Walker& walker, const WalkNetwork& network, Vec2 position, 
     return scaled(toPlace, walker.speed / distance);
 }
 
+// The velocity that keeps a person on a place that moves from `before` to
+// `after` in this step. It has two parts. The first follows the place. The
+// second closes the gap a push left, but no faster than kCatchUpSpeed.
+// Without that cap a person would ask for a run back in every step, and a
+// running player could not push them aside.
+Vec2 followPlace(Vec2 before, Vec2 after, Vec2 position, float dt) {
+    const Vec2 follow = scaled(sub(after, before), 1.0F / dt);
+    const Vec2 catchUp = capped(scaled(sub(before, position), 1.0F / dt), kCatchUpSpeed);
+    return add(follow, catchUp);
+}
+
 // Walk and Cross: moves along the link, and returns the velocity that keeps
 // the person on their place.
 Vec2 walkOn(Walker& walker, const WalkNetwork& network, Vec2 position, Mulberry32& rng, float dt) {
+    // The place before the move. moveOnFoot() already checked that it exists.
+    const Vec2 before = placeOf(walker, network).value_or(position);
     const float speed =
         walker.state == WalkerState::Cross ? walker.speed * kCrossSpeedFactor : walker.speed;
     const float distance = speed * dt;
@@ -271,7 +284,7 @@ Vec2 walkOn(Walker& walker, const WalkNetwork& network, Vec2 position, Mulberry3
     walker.side = turnAngle(walker.side, angleOf(rightOf(travelOf(walker, link))),
                             kSideTurnPerMeter * distance);
     const Vec2 place = add(spotOn(link, walker.station).point, sideStep(walker.side));
-    return scaled(sub(place, position), 1.0F / dt);
+    return followPlace(before, place, position, dt);
 }
 
 // Every state except Down and GetUp.
@@ -310,8 +323,10 @@ Vec2 moveOnFoot(Walker& walker, const WalkNetwork& network, Vec2 position,
     case WalkerState::WaitToCross: {
         walker.timer += dt;
         if (!around.crossingClear || walker.timer < kMinWaitSeconds) {
-            const Vec2 toPlace = sub(placeOf(walker, network).value_or(position), position);
-            return lengthOf(toPlace) < kStandStill ? Vec2{} : scaled(toPlace, 1.0F / dt);
+            const Vec2 place = placeOf(walker, network).value_or(position);
+            return lengthOf(sub(place, position)) < kStandStill
+                       ? Vec2{}
+                       : followPlace(place, place, position, dt);
         }
         walker.state = WalkerState::Cross;
         walker.timer = 0.0F;

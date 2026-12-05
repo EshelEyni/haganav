@@ -63,6 +63,12 @@ inline constexpr float kMinWaitSeconds = 0.5F;
 // (by the player, say). They walk back to the network (Return).
 inline constexpr float kOffPlaceDistance = 0.6F; // meters
 
+// A smaller push leaves a gap to the place. The person makes it up while
+// they walk on, at no more than this speed. The cap keeps a person soft, so
+// a running player can push them aside. A person who asked for a run back in
+// every step would stand like a post.
+inline constexpr float kCatchUpSpeed = 1.5F; // meters per second
+
 // Return only looks this far for a network point. With none in reach, the
 // person stands still. The world removes them once they are out of view.
 inline constexpr float kReturnReach = 30.0F; // meters
@@ -178,7 +184,8 @@ inline constexpr std::uint32_t kSpeedSeedMix = 0x9E3779B9U;
 // - Return: walk straight to the nearest network point, then Walk on from
 //   there. With no network point within kReturnReach, stand still.
 // - In Walk, WaitToCross and Cross: a person more than kOffPlaceDistance
-//   from their place (pushed) switches to Return.
+//   from their place (pushed) switches to Return. A person closer than that
+//   makes up the gap at no more than kCatchUpSpeed.
 //
 // The facing turns toward the velocity, and the walk cycle moves with the
 // distance walked (kPedestrianGait). The velocity is never faster than
