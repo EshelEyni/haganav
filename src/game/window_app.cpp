@@ -122,6 +122,14 @@ core::InputState readKeyboard() {
     input.move.x = axis(KEY_A, KEY_LEFT, KEY_D, KEY_RIGHT);
     input.move.y = axis(KEY_S, KEY_DOWN, KEY_W, KEY_UP);
     input.run = IsKeyDown(KEY_LEFT_SHIFT);
+    // The same keys drive a car. Core reads `move` on foot and `drive` in a
+    // car, so filling both here is safe.
+    const auto pedal = [](int keyA, int keyB) {
+        return (IsKeyDown(keyA) || IsKeyDown(keyB)) ? 1.0F : 0.0F;
+    };
+    input.drive.throttle = pedal(KEY_W, KEY_UP);
+    input.drive.brake = pedal(KEY_S, KEY_DOWN);
+    input.drive.steer = axis(KEY_A, KEY_LEFT, KEY_D, KEY_RIGHT); // left is -1
     return input;
 }
 
@@ -255,6 +263,8 @@ int runWindowed(core::World& world, const core::CityMap* map, const core::CityPr
     // An F3 press waits here for the next sim step, like the wheel. A frame
     // may run no step at all, and then the press would be lost.
     bool pendingFreeCameraToggle = false;
+    // An E press (get in or out of a car) waits the same way.
+    bool pendingEnterExit = false;
 
     // --screenshot: let the first frames settle, then save one frame and quit.
     // --bench times its frames after those warmup frames, so the shot waits.
@@ -275,15 +285,20 @@ int runWindowed(core::World& world, const core::CityMap* map, const core::CityPr
         if (IsKeyPressed(KEY_F3)) {
             pendingFreeCameraToggle = !pendingFreeCameraToggle; // two quick presses cancel out
         }
+        if (IsKeyPressed(KEY_E)) {
+            pendingEnterExit = !pendingEnterExit; // like F3, two quick presses cancel out
+        }
 
         // 2. Simulation: zero or more fixed 60 Hz steps.
         const int steps = timestep.advance(static_cast<double>(GetFrameTime()));
         for (int i = 0; i < steps; ++i) {
-            // The wheel and F3 are applied once, in the first step.
+            // The wheel, F3 and E are applied once, in the first step.
             input.zoom = pendingZoom;
             input.toggleFreeCamera = pendingFreeCameraToggle;
+            input.enterExit = pendingEnterExit;
             pendingZoom = 0.0F;
             pendingFreeCameraToggle = false;
+            pendingEnterExit = false;
             world.update(input);
         }
 

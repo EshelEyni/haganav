@@ -1,8 +1,23 @@
 #include "core/input.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 namespace haganav::core {
+
+namespace {
+
+// Clamps one control into [low, high]. NaN and infinity become 0.
+// The finite check must come first: std::clamp compares with < and >, and
+// every comparison with NaN is false. So std::clamp would pass NaN through.
+float clampControl(float value, float low, float high) {
+    if (!std::isfinite(value)) {
+        return 0.0F;
+    }
+    return std::clamp(value, low, high);
+}
+
+} // namespace
 
 Vec2 clampMove(Vec2 move) {
     if (!isFinite(move)) {
@@ -20,6 +35,12 @@ Vec2 clampMove(Vec2 move) {
     }
     const double length = std::sqrt(lengthSquared);
     return {static_cast<float>(x / length), static_cast<float>(y / length)};
+}
+
+DriveInput clampDrive(DriveInput drive) {
+    return {.throttle = clampControl(drive.throttle, 0.0F, 1.0F),
+            .brake = clampControl(drive.brake, 0.0F, 1.0F),
+            .steer = clampControl(drive.steer, -1.0F, 1.0F)};
 }
 
 } // namespace haganav::core
