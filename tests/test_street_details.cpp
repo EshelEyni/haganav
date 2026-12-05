@@ -799,6 +799,79 @@ TEST_CASE("a roundabout ring: every arm gets its crossing, and red carries past 
     CHECK(beforeSeam > 0);
 }
 
+TEST_CASE("layoutCrossings gives each painted zebra, in the middle of its stripes") {
+    CityMap map = tJunction();
+    std::size_t northRoad = 1; // the road under the north crossing, 8 to 11 m up
+    SUBCASE("a T junction") {
+    }
+    SUBCASE("a side street split before its crossing") {
+        splitSideRoad(map, 5.0F);
+        northRoad = 2; // the second way, from 5 m on
+    }
+    SUBCASE("a side street split past its crossing") {
+        splitSideRoad(map, 12.0F);
+    }
+    const std::vector<Junction> junctions = findJunctions(map.graph, map.roads);
+    const std::vector<ZebraCrossing> zebras = layoutCrossings(map, junctions);
+    const std::vector<PaintPiece> stripes =
+        piecesOf(layoutRoadPaint(map, junctions), PaintKind::ZebraStripe);
+    REQUIRE(zebras.size() == 3);
+
+    // Each stripe's middle lies inside exactly one zebra's rectangle: up to
+    // halfLength across the road, and half the zebra's length along it.
+    std::size_t matched = 0;
+    for (const ZebraCrossing& zebra : zebras) {
+        CAPTURE(zebra.center.x);
+        CAPTURE(zebra.center.y);
+        CHECK(zebra.node == 1);
+        CHECK(std::hypot(zebra.across.x, zebra.across.y) == doctest::Approx(1.0F));
+        Vec2 sum;
+        std::size_t count = 0;
+        for (const PaintPiece& stripe : stripes) {
+            const Vec2 c = centerOf(stripe);
+            const Vec2 offset{c.x - zebra.center.x, c.y - zebra.center.y};
+            const float across = (offset.x * zebra.across.x) + (offset.y * zebra.across.y);
+            const float along = (offset.x * zebra.across.y) - (offset.y * zebra.across.x);
+            if (std::abs(across) <= zebra.halfLength && std::abs(along) <= kCrossingLength / 2.0F) {
+                sum = {sum.x + c.x, sum.y + c.y};
+                ++count;
+            }
+        }
+        // The stripes are spread evenly, so their middle is the zebra's center.
+        REQUIRE(count > 0);
+        const auto n = static_cast<float>(count);
+        CHECK(std::abs((sum.x / n) - zebra.center.x) <= 0.01F);
+        CHECK(std::abs((sum.y / n) - zebra.center.y) <= 0.01F);
+        matched += count;
+
+        if (std::abs(zebra.center.x) < 0.01F) { // the north crossing
+            CHECK(zebra.road == northRoad);
+            CHECK(zebra.halfLength == doctest::Approx(3.25F));
+            CHECK(zebra.center.y == doctest::Approx(9.5F));
+        } else { // west or east: the 8 m tertiary road
+            CHECK(zebra.road == 0);
+            CHECK(zebra.halfLength == doctest::Approx(4.0F));
+            CHECK(std::abs(zebra.center.x) == doctest::Approx(9.5F));
+        }
+    }
+    CHECK(matched == stripes.size());
+}
+
+TEST_CASE("layoutCrossings leaves out a crossing that the paint leaves out") {
+    // closeJunctions paints 3 crossings: the first junction's west and north
+    // ones, and the second junction's east one.
+    const CityMap map = closeJunctions();
+    const std::vector<ZebraCrossing> zebras =
+        layoutCrossings(map, findJunctions(map.graph, map.roads));
+    REQUIRE(zebras.size() == 3);
+    CHECK(zebras[0].node == 1);
+    CHECK(zebras[0].center.x < 0.0F); // west
+    CHECK(zebras[1].node == 1);
+    CHECK(zebras[1].center.y > 0.0F); // north
+    CHECK(zebras[2].node == 4);
+    CHECK(zebras[2].center.x > 3.0F); // east
+}
+
 TEST_CASE("edgeCenterLines gives the road points of each asked edge") {
     // The main road of tJunction has 3 points, and a graph node on each.
     // The side street is split into two ways 40 m north of the junction.
