@@ -1,8 +1,9 @@
 #pragma once
 
-// What is solid in the city, as plain data. It answers one fast question:
-// "does this circle touch a solid?". It also builds the matching Box2D
-// shapes, so the physics and the question always agree.
+// What is solid in the city, as plain data. It answers two fast questions:
+// "does this circle touch a solid?" (a person) and "does this turned box
+// touch a solid?" (a car). It also builds the matching Box2D shapes, so the
+// physics and the questions always agree.
 //
 // Solid: every building footprint (courtyards included, because the map
 // keeps only the outer outline), garden walls, tree and palm trunks, street
@@ -17,6 +18,7 @@
 #include "core/math.hpp"
 #include "core/physics_world.hpp"
 
+#include <array>
 #include <cstddef>
 #include <span>
 #include <vector>
@@ -61,6 +63,13 @@ public:
     // body should pass a radius a little smaller than the body's.
     [[nodiscard]] bool overlaps(Vec2 center, float radius) const;
 
+    // True if a turned box touches a solid polygon or circle, or reaches the
+    // city edge. Just touching counts. A box with any value that is not
+    // finite also counts, so a broken car is never called free.
+    // Footprints can be concave (an L or a U). This test handles that: a box
+    // in the empty corner of an L is free.
+    [[nodiscard]] bool overlapsBox(const TurnedBox& box) const;
+
     [[nodiscard]] std::span<const SolidPolygon> polygons() const { return polygons_; }
     [[nodiscard]] std::span<const SolidCircle> circles() const { return circles_; }
     [[nodiscard]] Vec2 boundsMin() const { return boundsMin_; }
@@ -79,6 +88,20 @@ private:
     std::vector<SolidCircle> circles_;
     GridIndex<Cell> grid_;
 };
+
+// The 4 corners of a box, counter-clockwise. The first is the back corner on
+// the right side. A negative half size counts as the same size, positive.
+[[nodiscard]] std::array<Vec2, 4> boxCorners(const TurnedBox& box);
+
+// The distance from `point` to the box. It is 0 inside the box and on its
+// edge. Outside, it is the distance to the nearest edge. If the point or the
+// box has a value that is not finite, the result is NaN.
+[[nodiscard]] float distanceToBox(Vec2 point, const TurnedBox& box);
+
+// True if a circle touches the box: they overlap, or their edges just touch.
+// A negative radius counts as 0. A value that is not finite (in the center,
+// the radius or the box) counts as touching.
+[[nodiscard]] bool circleTouchesBox(Vec2 center, float radius, const TurnedBox& box);
 
 // The collision map of a city: its bounds, every building footprint, and
 // the solid props. Each garden wall becomes its drawn box (wallOutline).

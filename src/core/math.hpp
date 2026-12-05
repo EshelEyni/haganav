@@ -23,6 +23,17 @@ struct GroundBox {
     Vec2 max; // north-east corner
 };
 
+// A box on the ground plane that can turn, such as a car seen from above.
+// The heading is an angle in radians, like the player's facing: 0 points
+// east, and it grows counter-clockwise, so pi/2 points north.
+// (OrientedBox in map/building_shape.hpp is a different thing: the box
+// around a building footprint, stored with an axis instead of a heading.)
+struct TurnedBox {
+    Vec2 center;
+    Vec2 halfSize; // x: half the length, along the heading. y: half the width, across it.
+    float heading = 0.0F;
+};
+
 // True when the boxes share some area, or touch.
 [[nodiscard]] constexpr bool overlaps(const GroundBox& a, const GroundBox& b) {
     return a.min.x <= b.max.x && b.min.x <= a.max.x && a.min.y <= b.max.y && b.min.y <= a.max.y;
