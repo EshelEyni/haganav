@@ -106,6 +106,14 @@ struct CurbSpan {
 [[nodiscard]] std::vector<std::vector<CurbSpan>> roadCurbSpans(const CityMap& map,
                                                                std::span<const Junction> junctions);
 
+// The center line of each road graph edge in `edges` (indices into
+// RoadGraph::edges), in the same order: the points of the edge's road from
+// its `from` node to its `to` node, both included. No other graph node lies
+// between them. A line is empty when the index or the edge is out of range,
+// or when the road does not link the two nodes. The walk network uses this.
+[[nodiscard]] std::vector<std::vector<Vec2>> edgeCenterLines(const CityMap& map,
+                                                             std::span<const std::size_t> edges);
+
 // What a piece of road paint is.
 enum class PaintKind : std::uint8_t {
     CenterDash,

@@ -957,6 +957,30 @@ std::vector<std::vector<CurbSpan>> roadCurbSpans(const CityMap& map,
     return spans;
 }
 
+std::vector<std::vector<Vec2>> edgeCenterLines(const CityMap& map,
+                                               std::span<const std::size_t> edges) {
+    const RoadGraph& graph = map.graph;
+    PointLookup nodes;
+    for (std::size_t i = 0; i < graph.nodes.size(); ++i) {
+        nodes.emplace(keyOf(graph.nodes[i]), i);
+    }
+    std::vector<std::vector<Vec2>> lines;
+    lines.reserve(edges.size());
+    for (const std::size_t e : edges) {
+        std::vector<Vec2>& line = lines.emplace_back();
+        if (e >= graph.edges.size()) {
+            continue;
+        }
+        const RoadEdge& edge = graph.edges[e];
+        if (edge.road < map.roads.size() && edge.from < graph.nodes.size() &&
+            edge.to < graph.nodes.size()) {
+            line = edgePoints(map.roads[edge.road].points, graph.nodes[edge.from],
+                              graph.nodes[edge.to], nodes);
+        }
+    }
+    return lines;
+}
+
 std::vector<PaintPiece> layoutRoadPaint(const CityMap& map, std::span<const Junction> junctions) {
     const StreetNetwork network(map, junctions);
     return layoutPaint(map, junctions, network);

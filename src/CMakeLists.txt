@@ -34,6 +34,7 @@ add_library(haganav_core STATIC
     core/map/triangulate.cpp
     core/map/walls_and_lamps.cpp
     core/options.cpp
+    core/people/walk_network.cpp
     core/physics_world.cpp
     core/file_io.cpp
     core/player.cpp
