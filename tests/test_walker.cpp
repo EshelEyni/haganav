@@ -426,23 +426,29 @@ TEST_CASE("walkers roam the whole city" * doctest::skip()) {
     REQUIRE(loaded.map);
     const CityMap& map = *loaded.map;
     const WalkNetwork network = buildWalkNetwork(map, makeCollisionMap(map, placeCityProps(map)));
+    int walkers = 0;
     int returns = 0;
     int turnsBack = 0;
+    int crossings = 0;
     float topSpeed = 0.0F;
     const std::size_t links = network.links().size();
     for (std::size_t i = 0; i < links; i += 25) {
         Person person = personOn(network, i, 0.0F, i % 2 == 0, static_cast<std::uint32_t>(i));
+        ++walkers;
         for (int s = 0; s < 120 * kStepsPerSecond; ++s) {
             const bool forward = person.walker.forward;
             const std::size_t link = person.walker.link;
+            const bool waiting = person.walker.state == WalkerState::WaitToCross;
             person.step(network);
             REQUIRE(isFinite(person.position));
             returns += person.walker.state == WalkerState::Return ? 1 : 0;
             turnsBack += (link == person.walker.link && forward != person.walker.forward) ? 1 : 0;
+            crossings += (waiting && person.walker.state == WalkerState::Cross) ? 1 : 0;
         }
         topSpeed = std::max(topSpeed, person.topSpeed);
     }
-    MESSAGE((links / 25) << " walkers, 120 s each: " << returns << " steps in Return, " << turnsBack
-                         << " turns back, top speed " << topSpeed << " m/s");
+    MESSAGE(walkers << " walkers, 120 s each: " << returns << " steps in Return, " << turnsBack
+                    << " turns back, " << crossings << " crossings, top speed " << topSpeed
+                    << " m/s");
     CHECK(topSpeed <= kPedestrianRunSpeed + kSpeedSlack);
 }
