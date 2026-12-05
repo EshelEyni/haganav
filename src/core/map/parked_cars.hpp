@@ -49,6 +49,10 @@ struct ParkedCar {
     Vec2 center;
     float heading = 0.0F;   // radians, like TurnedBox: 0 points east, counter-clockwise
     std::uint32_t look = 0; // a random number; it picks the body color
+    std::size_t road = 0;   // index into CityMap::roads: the road the car parks on
+    // Which side of the road: +1 is left of the road's point order, -1 is
+    // right of it. 0 means no road placed the car (the test scene's cars).
+    float side = 0.0F;
 };
 
 // The numbers that tests may change. The game uses the defaults.
