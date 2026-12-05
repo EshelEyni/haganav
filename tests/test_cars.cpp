@@ -12,10 +12,12 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <limits>
 #include <numbers>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -280,4 +282,83 @@ TEST_CASE("a turned car rests against a building corner without breaking a rule"
     const float reach = kCarHalfSize.x + 0.5F;
     world.placeCar(kNearCar, {corner.x + reach, corner.y + reach}, kPi / 4.0F, {-3.0F, -3.0F});
     CHECK(runClean(world, {}, 2 * kSimHz).empty());
+}
+
+TEST_CASE("exitSpots stand level with the front seats, just clear of the car") {
+    // A car at the origin, facing east. Its left side is north.
+    const TurnedBox car{{0.0F, 0.0F}, kCarHalfSize, 0.0F};
+    constexpr float kClearance = 0.65F;
+    const std::array<Vec2, 2> spots = exitSpots(car, kClearance);
+    const float out = kCarHalfSize.y + kClearance + kExitGap;
+    CHECK(spots[0].x == doctest::Approx(kFrontSeatForward));
+    CHECK(spots[0].y == doctest::Approx(out)); // the driver's side: left
+    CHECK(spots[1].x == doctest::Approx(kFrontSeatForward));
+    CHECK(spots[1].y == doctest::Approx(-out)); // the other side
+    for (const Vec2 spot : spots) {
+        CAPTURE(spot.y);
+        CHECK_FALSE(circleTouchesBox(spot, kClearance, car));
+        CHECK(distanceToBox(spot, car) == doctest::Approx(kClearance + kExitGap));
+    }
+    // A car facing south has its left side to the east.
+    const std::array<Vec2, 2> south = exitSpots({{10.0F, 0.0F}, kCarHalfSize, -kPi / 2.0F}, 0.5F);
+    CHECK(south[0].x == doctest::Approx(10.0F + kCarHalfSize.y + 0.5F + kExitGap));
+    CHECK(south[0].y == doctest::Approx(-kFrontSeatForward));
+}
+
+TEST_CASE("Cars::nearest finds the closest car in range, and the lower index on a tie") {
+    PhysicsWorld physics;
+    Cars cars;
+    // Two cars facing east, side by side, 6 m apart (north and south).
+    const std::vector<ParkedCar> parked{
+        ParkedCar{.center = {0.0F, 3.0F}, .heading = 0.0F, .look = 1},
+        ParkedCar{.center = {0.0F, -3.0F}, .heading = 0.0F, .look = 2},
+    };
+    cars.add(physics, parked);
+    // Halfway between them, each box is 3 - 0.9 = 2.1 m away.
+    CHECK_FALSE(cars.nearest({0.0F, 0.0F}, 2.0F).has_value());
+    CHECK(cars.nearest({0.0F, 0.0F}, 2.1F) == 0U); // a tie: the lower index
+    CHECK(cars.nearest({0.0F, -0.1F}, 2.1F) == 1U);
+    CHECK(cars.nearest({0.0F, 3.0F}, 0.0F) == 0U); // inside the box: 0 m away
+    CHECK(cars.nearest({50.0F, 0.0F}, kEnterRange) == std::nullopt);
+    CHECK(cars.nearest({kNaN, 0.0F}, kEnterRange) == std::nullopt);
+}
+
+TEST_CASE("a car at top speed that hits the standing player leaves every rule clean") {
+    // The player cannot drive into themselves, so the test throws a car at
+    // them, as fast as a car can go. The push allowance must cover the hit.
+    World world;
+    world.placeCar(kEastCar, {kTestPlayerStart.x - 8.0F, kTestPlayerStart.y}, 0.0F,
+                   {kCarTopSpeed, 0.0F});
+    CHECK(runClean(world, {}, 2 * kSimHz).empty());
+    // The car really hit the player and threw them east.
+    CHECK(world.playerPosition().x > kTestPlayerStart.x + 5.0F);
+}
+
+TEST_CASE("a car at top speed that pins the player against a wall leaves every rule clean") {
+    // The player stands against block 5's east face (x = -9). A car comes
+    // from the east at top speed and squeezes the player against the wall.
+    // Each run hits the player at a different point of the car's nose, so
+    // the player is squeezed out a different way.
+    for (const float offset : {0.0F, 0.4F, 0.8F, 1.2F}) {
+        CAPTURE(offset);
+        World world;
+        constexpr float kY = -22.0F;
+        world.placePlayer({-9.0F + kPlayerRadius + 0.05F, kY});
+        world.placeCar(kEastCar, {5.0F, kY + offset}, kPi, {-kCarTopSpeed, 0.0F});
+        float nearestNose = std::numeric_limits<float>::infinity();
+        bool clean = true;
+        for (int i = 0; i < 2 * kSimHz && clean; ++i) {
+            world.update({});
+            nearestNose = std::min(nearestNose, world.carPosition(kEastCar).x - kCarHalfSize.x);
+            const std::vector<std::string> broken = world.checkInvariants();
+            const std::string first = broken.empty() ? std::string() : broken.front();
+            CAPTURE(first);
+            CHECK(broken.empty());
+            clean = broken.empty();
+        }
+        // The car really reached the player at the wall. Box2D does not
+        // sweep one moving body against another, so at top speed the nose
+        // sinks into the player for a few steps before they are pushed apart.
+        CHECK(nearestNose < -9.0F + (2.0F * kPlayerRadius));
+    }
 }

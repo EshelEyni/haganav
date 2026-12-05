@@ -71,9 +71,11 @@ build\debug\haganav.exe --headless --frames 600   # run 600 sim frames, no windo
 Game controls (keep this list in step with `src/game/window_app.cpp` and the README):
 
 - `WASD` or the arrow keys walk. Hold Left `Shift` to run.
+- `E` gets into a car next to the player. In a car, `E` gets out, but only below 2 m/s.
+- In a car, `W` or `Up` is the gas. `S` or `Down` brakes, and then reverses. `A`/`D` or `Left`/`Right` steer.
 - The mouse wheel zooms.
 - `F2` turns the color grade on or off.
-- `F3` turns the free camera on or off. In the free camera, `WASD` and the arrows pan the camera, and the player stands still.
+- `F3` turns the free camera on or off. In the free camera, `WASD` and the arrows pan the camera, and the player stands still. `E` does nothing, and a car gets no gas or steering.
 - `Esc` quits.
 
 Agents place the player, take screenshots, and measure frame times with these options:

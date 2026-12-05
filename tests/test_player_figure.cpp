@@ -1,4 +1,5 @@
 #include "core/art/person_mesh.hpp"
+#include "core/car.hpp"
 #include "core/input.hpp"
 #include "core/map/city_mesh.hpp"
 #include "core/player.hpp"
@@ -120,4 +121,22 @@ TEST_CASE("a walking foot stays about where it landed") {
 
 TEST_CASE("a running foot stays about where it landed") {
     CHECK(std::abs(footSlide(kRunSpeed)) < 0.05F);
+}
+
+TEST_CASE("the figure is empty while the player sits in a car") {
+    World world;
+    // Stand 1 m from the side of the first test car, and get in.
+    const Vec2 car = world.carPosition(0);
+    world.placePlayer({car.x + kCarHalfSize.y + 1.0F, car.y});
+    CHECK_FALSE(buildPlayerFigure(world, 1.0F).positions.empty());
+    InputState pressE;
+    pressE.enterExit = true;
+    world.update(pressE);
+    REQUIRE(world.playerCar().has_value());
+    CHECK(buildPlayerFigure(world, 0.0F).positions.empty());
+    CHECK(buildPlayerFigure(world, 1.0F).positions.empty());
+    // E again in the car at rest: the player gets out, and shows again.
+    world.update(pressE);
+    REQUIRE_FALSE(world.playerCar().has_value());
+    CHECK_FALSE(buildPlayerFigure(world, 1.0F).positions.empty());
 }

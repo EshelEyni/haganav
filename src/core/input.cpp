@@ -8,7 +8,7 @@ namespace haganav::core {
 namespace {
 
 // Clamps one control into [low, high]. NaN and infinity become 0.
-// The finite check must come first: std::clamp compares with < and >, and
+// The finite check must come first: std::clamp compares only with <, and
 // every comparison with NaN is false. So std::clamp would pass NaN through.
 float clampControl(float value, float low, float high) {
     if (!std::isfinite(value)) {

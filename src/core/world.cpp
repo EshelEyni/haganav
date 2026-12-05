@@ -212,14 +212,22 @@ World::World(const CityMap& map, const CityProps& props)
     addPlayer(start.value_or(center));
 }
 
-void World::placePlayer(Vec2 at) {
+void World::standPlayer(Vec2 at) {
+    // Move the body first, then turn it on. So it never shows up in the
+    // physics world at its old spot, where the player got in.
     physics_.teleport(player_, at);
+    physics_.setEnabled(player_, true);
+    playerCar_.reset();
     playerPosition_ = physics_.position(player_);
     previousPlayerPosition_ = playerPosition_;
     playerWalk_ = WalkState{}; // standing still: the neutral pose
     previousPlayerWalk_ = playerWalk_;
     playerControlSpeed_ = 0.0F;
     pushMemory_ = PushMemory{}; // a fresh start: nothing has pushed it
+}
+
+void World::placePlayer(Vec2 at) {
+    standPlayer(at);
     if (!freeCamera_) {
         cameraFocus_ = clampToBox(playerPosition_, areaMin_, areaMax_);
         previousCameraFocus_ = cameraFocus_;
@@ -274,14 +282,42 @@ void World::update(const InputState& input) {
     }
     cameraDistance_ = applyZoom(cameraDistance_, input.zoom);
 
-    // In free camera the keys move the camera, so the player gets no move.
-    const Vec2 walk = freeCamera_ ? Vec2{} : input.move;
+    // In free camera the keys move the camera, so the player gets no move,
+    // no drive input and no E.
+    if (input.enterExit && !freeCamera_) {
+        if (playerCar_) {
+            getOut(*playerCar_);
+        } else {
+            getIn();
+        }
+    }
+    if (playerCar_) {
+        stepInCar(*playerCar_, freeCamera_ ? DriveInput{} : input.drive);
+    } else {
+        stepOnFoot(freeCamera_ ? Vec2{} : input.move, input.run);
+    }
 
+    if (freeCamera_) {
+        // clampMove() keeps a diagonal pan as fast as a straight one.
+        const Vec2 pan = clampMove(input.move);
+        const float speed = cameraDistance_ * kPanSpeedPerMeterOfDistance;
+        cameraFocus_ = {cameraFocus_.x + (pan.x * speed * kStep),
+                        cameraFocus_.y + (pan.y * speed * kStep)};
+    } else {
+        cameraFocus_ = followFocus(cameraFocus_, playerPosition_, kStep);
+    }
+    // The player stays inside the area, so the follow camera does too. The
+    // clamp still guards the free camera and any float rounding.
+    cameraFocus_ = clampToBox(cameraFocus_, areaMin_, areaMax_);
+    ++tick_;
+}
+
+void World::stepOnFoot(Vec2 walk, bool run) {
     // Speed up or slow down toward the velocity the input asks for. Start
     // from the body's real velocity, not the one we asked for last step.
     // When a wall stops the player, Box2D removes the speed into the wall,
     // so the player does not keep pressing on it at full speed.
-    const Vec2 wanted = targetVelocity(walk, input.run);
+    const Vec2 wanted = targetVelocity(walk, run);
     // A person cannot push a car, so the player stops at a car's side as at
     // a wall. Box2D alone would let the player shove it. The controls change
     // the player's speed so fast that they push with about 22 kN, and the
@@ -294,7 +330,7 @@ void World::update(const InputState& input) {
     playerControlSpeed_ = speedOf(control);
     playerFacing_ = turnToward(playerFacing_, walk, kStep);
 
-    // No car has a driver yet. Each awake car gets its parking brake.
+    // Nobody drives, so each awake car gets its parking brake.
     cars_.beforeStep(physics_, kStep);
 
     // A body may push the player at any moment in the step. So look for
@@ -312,20 +348,70 @@ void World::update(const InputState& input) {
     const Vec2 moved{playerPosition_.x - previousPlayerPosition_.x,
                      playerPosition_.y - previousPlayerPosition_.y};
     playerWalk_ = advanceWalk(playerWalk_, std::hypot(moved.x, moved.y), kStep);
+}
 
-    if (freeCamera_) {
-        // clampMove() keeps a diagonal pan as fast as a straight one.
-        const Vec2 pan = clampMove(input.move);
-        const float speed = cameraDistance_ * kPanSpeedPerMeterOfDistance;
-        cameraFocus_ = {cameraFocus_.x + (pan.x * speed * kStep),
-                        cameraFocus_.y + (pan.y * speed * kStep)};
-    } else {
-        cameraFocus_ = followFocus(cameraFocus_, playerPosition_, kStep);
+void World::stepInCar(std::size_t car, DriveInput drive) {
+    cars_.beforeStep(physics_, kStep, Cars::Driver{.car = car, .input = drive});
+    physics_.step(kStep);
+    cars_.afterStep(physics_);
+    // The player rides along. The previous values come from the car too, so
+    // the renderer glides with the car. On the step the player got in, the
+    // car's previous place is where it stood, so the view jumps from the
+    // sidewalk into the car at once, with no glide.
+    playerPosition_ = cars_.position(car);
+    previousPlayerPosition_ = cars_.previousPosition(car);
+    playerFacing_ = cars_.heading(car);
+    previousPlayerFacing_ = cars_.previousHeading(car);
+    // The player's own body is out of the physics world, so nothing pushes
+    // it and its controls ask for nothing.
+    playerControlSpeed_ = 0.0F;
+    pushMemory_ = PushMemory{};
+}
+
+void World::getIn() {
+    const std::optional<std::size_t> car = cars_.nearest(playerPosition_, kEnterRange);
+    if (!car) {
+        return; // no car is near: E does nothing
     }
-    // The player stays inside the area, so the follow camera does too. The
-    // clamp still guards the free camera and any float rounding.
-    cameraFocus_ = clampToBox(cameraFocus_, areaMin_, areaMax_);
-    ++tick_;
+    // The body leaves the physics world, so the car does not hit it. It
+    // waits, turned off, at the spot where the player got in.
+    physics_.setEnabled(player_, false);
+    playerCar_ = car;
+    playerWalk_ = WalkState{}; // sitting: the neutral pose
+    previousPlayerWalk_ = playerWalk_;
+}
+
+void World::getOut(std::size_t car) {
+    // Written as "not slower" on purpose: a NaN speed keeps the player in.
+    if (!(cars_.speed(physics_, car) < kMaxExitSpeed)) {
+        return; // too fast: the player must brake first
+    }
+    const std::optional<Vec2> spot = findExitSpot(car);
+    if (!spot) {
+        return; // boxed in: the player stays in the car
+    }
+    // standPlayer() sets the previous position too. So the jump from the
+    // car's center to the door does not look like a run to the speed check.
+    const float heading = cars_.heading(car);
+    standPlayer(*spot);
+    playerFacing_ = heading;
+    previousPlayerFacing_ = heading;
+}
+
+std::optional<Vec2> World::findExitSpot(std::size_t i) const {
+    const auto blocked = [this](Vec2 p) {
+        return touchesSolid(p, kSpawnClearance) || touchesCar(p, kSpawnClearance);
+    };
+    const std::array<Vec2, 2> doors =
+        exitSpots(TurnedBox{cars_.position(i), kCarHalfSize, cars_.heading(i)}, kSpawnClearance);
+    for (const Vec2 door : doors) {
+        if (!blocked(door)) {
+            return door;
+        }
+    }
+    // Both doors are blocked, by a wall or another car. Search outward
+    // from the driver's door.
+    return findFreeSpot(doors[0], blocked);
 }
 
 void World::placeCamera(Vec2 focus, float distance) {
@@ -429,6 +515,44 @@ void World::checkCars(std::vector<std::string>& broken) const {
     }
 }
 
+void World::checkPlayerOnFoot(std::vector<std::string>& broken) const {
+    if (!physics_.enabled(player_)) {
+        broken.emplace_back("player is on foot, but its body is turned off");
+    }
+    // A smaller circle than the player's lets it rest a little into a wall,
+    // as Box2D allows. Any deeper means it got inside a solid.
+    if (touchesSolid(playerPosition_, kPlayerRadius - kSolidOverlapTolerance)) {
+        broken.emplace_back("player is inside a solid");
+    }
+    // The speed comes from the distance moved in the last step, not from the
+    // body's velocity. Box2D pushes a body out of a wall by moving it, and
+    // that push does not always stay in the velocity.
+    // Another body may push the player faster than a run. The push memory
+    // allows that extra speed, but only near a pusher and for a short while.
+    if (fasterThanRun(previousPlayerPosition_, playerPosition_, pushMemory_.speed)) {
+        broken.emplace_back("player moves faster than a run");
+    }
+    // The controls on their own must never ask for more than a run. This
+    // also catches a too-fast control while a wall keeps the player still.
+    // The controls start from the body's real velocity, so after a push they
+    // start fast too. That is why they get the same push allowance.
+    if (fasterThanRun(playerControlSpeed_, pushMemory_.speed)) {
+        broken.emplace_back("player controls ask for more than a run");
+    }
+}
+
+void World::checkPlayerInCar(std::size_t car, std::vector<std::string>& broken) const {
+    // The player's position is the car's, and checkCars() checks the car.
+    // So the on-foot checks would only check the car twice, with the wrong
+    // size and speed.
+    if (car >= cars_.count()) {
+        broken.emplace_back("player sits in a car that does not exist");
+    }
+    if (physics_.enabled(player_)) {
+        broken.emplace_back("player is in a car, but its body is still turned on");
+    }
+}
+
 std::vector<std::string> World::checkInvariants() const {
     std::vector<std::string> broken;
     // A small local function. [this] lets it read the area of this world.
@@ -454,25 +578,10 @@ std::vector<std::string> World::checkInvariants() const {
     if (physics_.shapesOn(player_) != 1) {
         broken.emplace_back("player body is missing from the physics world");
     }
-    // A smaller circle than the player's lets it rest a little into a wall,
-    // as Box2D allows. Any deeper means it got inside a solid.
-    if (touchesSolid(playerPosition_, kPlayerRadius - kSolidOverlapTolerance)) {
-        broken.emplace_back("player is inside a solid");
-    }
-    // The speed comes from the distance moved in the last step, not from the
-    // body's velocity. Box2D pushes a body out of a wall by moving it, and
-    // that push does not always stay in the velocity.
-    // Another body may push the player faster than a run. The push memory
-    // allows that extra speed, but only near a pusher and for a short while.
-    if (fasterThanRun(previousPlayerPosition_, playerPosition_, pushMemory_.speed)) {
-        broken.emplace_back("player moves faster than a run");
-    }
-    // The controls on their own must never ask for more than a run. This
-    // also catches a too-fast control while a wall keeps the player still.
-    // The controls start from the body's real velocity, so after a push they
-    // start fast too. That is why they get the same push allowance.
-    if (fasterThanRun(playerControlSpeed_, pushMemory_.speed)) {
-        broken.emplace_back("player controls ask for more than a run");
+    if (playerCar_) {
+        checkPlayerInCar(*playerCar_, broken);
+    } else {
+        checkPlayerOnFoot(broken);
     }
     if (const std::optional<Vec2> crate = cratePosition()) {
         if (!isFinite(*crate) || std::abs(crate->x) > kTestAreaHalfSize ||
