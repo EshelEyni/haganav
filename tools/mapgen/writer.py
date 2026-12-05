@@ -103,7 +103,7 @@ def summarize(map_data: dict, size: int, path: Path) -> str:
         f"  buildings: {len(map_data['buildings'])}\n"
         f"  land use:  {len(map_data['landuse'])}\n"
         f"  graph:     {len(graph['nodes'])} nodes, {len(graph['edges'])} edges "
-        f"(largest of {stats.get('components', 0)} parts; "
-        f"{stats.get('dropped_nodes', 0)} island nodes dropped)\n"
+        f"(largest of {stats.get('components', 0)} strongly connected parts; "
+        f"{stats.get('dropped_nodes', 0)} nodes dropped)\n"
         f"  bounds:    x {b[0]:.0f}..{b[2]:.0f} m, y {b[1]:.0f}..{b[3]:.0f} m"
     )
