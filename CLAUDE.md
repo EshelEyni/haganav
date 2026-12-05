@@ -197,6 +197,10 @@ A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` ru
     Box2D sweeps a moving car along its path (`kCarSafetyFactor`). The sweep needs Box2D's contact recycling off,
     and the `PhysicsWorld` constructor turns it off.
   - It never moves faster than `kCarTopSpeed` + `kCarSpeedTolerance` (30 + 3.5 m/s), measured by the distance it moved in the last step.
+  - It never sinks into the player on foot by more than `kCarOverlapTolerance` (5 cm) ("a car sinks into the player").
+    `Cars::overlapDepth()` takes any circle, so pedestrians can use the same check.
+    Every car is a Box2D bullet, so Box2D sweeps a fast car against moving bodies too, such as a person.
+    A car at top speed then stops at a person's side. Box2D does not sweep a bullet against another bullet, so car against car is not swept.
   From the default start, a run of a full cycle must touch a wall on foot and drive a car.
   Otherwise it fails with "the player never touched a solid in a full script cycle"
   or "the player never drove in a full script cycle". With `--player-at`, `main()` prints a note instead.

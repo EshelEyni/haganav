@@ -82,6 +82,21 @@ public:
         return std::hypot(outX, outY);
     }
 
+    // Like distance(), but a point inside the box gets a negative value:
+    // minus its distance to the nearest edge.
+    [[nodiscard]] float signedDistance(Vec2 p) const {
+        const Vec2 q = local(p);
+        // How far past each side the point is. A negative value means it is
+        // that far inside.
+        const float pastX = std::abs(q.x) - half_.x;
+        const float pastY = std::abs(q.y) - half_.y;
+        if (pastX <= 0.0F && pastY <= 0.0F) {
+            // Inside. The nearest edge is the one the point is least inside.
+            return std::max(pastX, pastY);
+        }
+        return std::hypot(std::max(pastX, 0.0F), std::max(pastY, 0.0F));
+    }
+
     [[nodiscard]] Vec2 half() const { return half_; }
 
 private:
@@ -143,6 +158,13 @@ float distanceToBox(Vec2 point, const TurnedBox& box) {
         return std::numeric_limits<float>::quiet_NaN();
     }
     return BoxFrame(box).distance(point);
+}
+
+float signedDistanceToBox(Vec2 point, const TurnedBox& box) {
+    if (!isFinite(point) || !isFiniteBox(box)) {
+        return std::numeric_limits<float>::quiet_NaN();
+    }
+    return BoxFrame(box).signedDistance(point);
 }
 
 Vec2 nearestOnBox(Vec2 point, const TurnedBox& box) {

@@ -21,9 +21,11 @@ add_executable(haganav_tests
     test_headless.cpp
     test_input.cpp
     test_label_font.cpp
+    test_lanes.cpp
     test_minimap.cpp
     test_options.cpp
     test_parked_cars.cpp
+    test_pedestrian_figures.cpp
     test_person_mesh.cpp
     test_physics_world.cpp
     test_plants.cpp
@@ -31,6 +33,7 @@ add_executable(haganav_tests
     test_player_figure.cpp
     test_rooftop_props.cpp
     test_spawn.cpp
+    test_spawn_ring.cpp
     test_stop_word.cpp
     test_street_details.cpp
     test_street_index.cpp
@@ -38,6 +41,8 @@ add_executable(haganav_tests
     test_sun_shadow.cpp
     test_surface_textures.cpp
     test_title_lines.cpp
+    test_traffic_driver.cpp
+    test_traffic_path.cpp
     test_triangulate.cpp
     test_walk_cycle.cpp
     test_walk_network.cpp

@@ -130,6 +130,17 @@ public:
     // same reason as setVelocity().
     bool setSafetyFactor(b2BodyId body, float safetyFactor);
 
+    // Makes a body a "bullet", or a plain body again. Box2D sweeps every
+    // fast body along its path against static shapes (see
+    // setSafetyFactor()). It sweeps a bullet against moving bodies too, such
+    // as a person. So a fast bullet stops at a person's side instead of
+    // sinking into them for a step.
+    // Box2D sweeps a bullet after every other body has moved, against their
+    // new places. It does not sweep a bullet against another bullet.
+    // Returns false, and changes nothing, if `body` is not in this world.
+    // Not const, for the same reason as setVelocity().
+    bool setBullet(b2BodyId body, bool on);
+
     // Sets how fast a body turns, in radians per second ("angular
     // velocity"). A positive value turns it counter-clockwise, from east
     // toward north. Box2D then turns it on the next step(). Does nothing for
@@ -178,6 +189,10 @@ public:
     // disabled body, a body that never moves (static), and a body that is
     // not in this world.
     [[nodiscard]] bool awake(b2BodyId body) const;
+
+    // True if the body is a bullet (see setBullet()). False for a body that
+    // is not in this world.
+    [[nodiscard]] bool bullet(b2BodyId body) const;
 
     // Every body that Box2D moved in the last step(): each awake body that
     // can move. Box2D lists them itself as it steps. So with thousands of

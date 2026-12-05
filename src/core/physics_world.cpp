@@ -262,6 +262,16 @@ bool PhysicsWorld::setSafetyFactor(b2BodyId body, float safetyFactor) {
 
 // Not const, for the same reason as setVelocity() above.
 // NOLINTNEXTLINE(readability-make-member-function-const)
+bool PhysicsWorld::setBullet(b2BodyId body, bool on) {
+    if (!owns(body)) {
+        return false;
+    }
+    b2Body_SetBullet(body, on);
+    return true;
+}
+
+// Not const, for the same reason as setVelocity() above.
+// NOLINTNEXTLINE(readability-make-member-function-const)
 void PhysicsWorld::setAngularVelocity(b2BodyId body, float radiansPerSecond) {
     // Box2D stops with an assert on NaN or infinity in a debug build.
     if (owns(body) && std::isfinite(radiansPerSecond)) {
@@ -368,6 +378,10 @@ bool PhysicsWorld::enabled(b2BodyId body) const {
 
 bool PhysicsWorld::awake(b2BodyId body) const {
     return owns(body) && b2Body_IsAwake(body);
+}
+
+bool PhysicsWorld::bullet(b2BodyId body) const {
+    return owns(body) && b2Body_IsBullet(body);
 }
 
 } // namespace haganav::core

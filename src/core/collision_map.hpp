@@ -118,6 +118,12 @@ private:
 // box has a value that is not finite, the result is NaN.
 [[nodiscard]] float distanceToBox(Vec2 point, const TurnedBox& box);
 
+// Like distanceToBox(), but a point inside the box gets a negative value:
+// minus its distance to the nearest edge. So a circle of radius r around the
+// point reaches r - signedDistanceToBox() into the box. NaN for a value that
+// is not finite, as above.
+[[nodiscard]] float signedDistanceToBox(Vec2 point, const TurnedBox& box);
+
 // The point of the box closest to `point`. A point inside the box or on
 // its edge is its own answer (up to rounding). If the point or the box has
 // a value that is not finite, the result is NaN.

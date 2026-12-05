@@ -403,6 +403,35 @@ TEST_CASE("the same map and seed give the same cars, in the same order") {
         c, d, [](const ParkedCar& x, const ParkedCar& y) { return x.look == y.look; }));
 }
 
+TEST_CASE("each parked car names its road and the side of the road it stands on") {
+    SUBCASE("a road wide enough for both sides") {
+        // The points run east, so the left of the point order is north.
+        const std::vector<ParkedCar> cars = park(straightRoad("residential", 9.9F), noSolids());
+        REQUIRE_FALSE(cars.empty());
+        for (const ParkedCar& car : cars) {
+            CHECK(car.road == 0);
+            CHECK(car.side == (car.center.y > 0.0F ? 1.0F : -1.0F));
+        }
+        CHECK(std::ranges::any_of(cars, [](const ParkedCar& car) { return car.side > 0.0F; }));
+        CHECK(std::ranges::any_of(cars, [](const ParkedCar& car) { return car.side < 0.0F; }));
+    }
+    SUBCASE("the T junction: road 0 runs east, roads 1 and 2 run north") {
+        const std::vector<ParkedCar> cars = park(tJunction(), noSolids());
+        REQUIRE_FALSE(cars.empty());
+        for (const ParkedCar& car : cars) {
+            if (std::abs(car.center.y) < 4.0F) {
+                CHECK(car.road == 0);
+                CHECK(car.side == (car.center.y > 0.0F ? 1.0F : -1.0F));
+            } else {
+                // Road 1 ends 10 m north of the junction, where road 2 starts.
+                CHECK(car.road == (car.center.y < 10.0F ? 1U : 2U));
+                // The left of a road that runs north is west.
+                CHECK(car.side == (car.center.x < 0.0F ? 1.0F : -1.0F));
+            }
+        }
+    }
+}
+
 TEST_CASE("a broken car size or an empty map gives no cars") {
     const CityMap map = straightRoad("residential", 9.9F);
     const CollisionMap solids = noSolids();
