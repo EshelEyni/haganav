@@ -358,7 +358,7 @@ TEST_CASE("a car at top speed that pins the player against a wall leaves every r
         }
         // The car really reached the player at the wall. Box2D does not
         // sweep one moving body against another, so at top speed the nose
-        // sinks into the player for a step before they are pushed apart.
+        // sinks into the player for a few steps before they are pushed apart.
         CHECK(nearestNose < -9.0F + (2.0F * kPlayerRadius));
     }
 }
