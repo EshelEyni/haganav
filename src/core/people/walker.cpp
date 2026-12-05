@@ -337,7 +337,9 @@ void lieStill(Walker& walker, float dt) {
 } // namespace
 
 float walkSpeedOf(std::uint32_t seed) {
-    Mulberry32 rng(seed);
+    // XOR flips the bits where kSpeedSeedMix has a 1. So this generator never
+    // starts from the same number as one seeded with `seed` itself.
+    Mulberry32 rng(seed ^ kSpeedSeedMix);
     return kPedestrianMinWalkSpeed + (kPedestrianWalkSpeedRange * rng.nextFloat());
 }
 
@@ -351,7 +353,9 @@ Walker makeWalker(std::uint32_t seed, const WalkNetwork& network, std::size_t li
     if (link >= links.size()) {
         return walker; // in Return: the first step finds the network
     }
-    walker.station = std::isfinite(station) ? std::clamp(station, 0.0F, links[link].length) : 0.0F;
+    // std::clamp needs low <= high, so a broken negative length becomes 0.
+    const float length = std::max(links[link].length, 0.0F);
+    walker.station = std::isfinite(station) ? std::clamp(station, 0.0F, length) : 0.0F;
     walker.state = walkStateOn(links[link]);
     const Vec2 travel = travelOf(walker, links[link]);
     walker.facing = angleOf(travel);

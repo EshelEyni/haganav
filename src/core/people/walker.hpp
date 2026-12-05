@@ -111,12 +111,14 @@ struct Walker {
     std::size_t link = 0; // the link the person walks on (or walks back to)
     float station = 0.0F; // meters along the link, from its first point
     bool forward = true;  // true: toward the link's last point. False: back.
-    float speed = 0.0F;   // this person's walk speed, meters per second
-    float facing = 0.0F;  // radians: 0 points east, pi/2 points north
-    WalkState walk;       // the legs and arms, for the figure
-    float timer = 0.0F;   // seconds in the current state
-    float side = 0.0F;    // radians: the way from the line to the person's place
-    Vec2 dodge;           // the way the person steps while dodging (unit)
+    // This person's walk speed, meters per second. makeWalker() picks it
+    // from the seed. The default keeps a plain Walker{} able to move.
+    float speed = kPedestrianMinWalkSpeed;
+    float facing = 0.0F; // radians: 0 points east, pi/2 points north
+    WalkState walk;      // the legs and arms, for the figure
+    float timer = 0.0F;  // seconds in the current state
+    float side = 0.0F;   // radians: the way from the line to the person's place
+    Vec2 dodge;          // the way the person steps while dodging (unit)
 };
 
 // A moving car, or the player.
@@ -134,7 +136,12 @@ struct WalkerSurroundings {
 };
 
 // The walk speed of the person with this seed: kPedestrianMinWalkSpeed plus
-// up to kPedestrianWalkSpeedRange.
+// up to kPedestrianWalkSpeedRange. It mixes kSpeedSeedMix into the seed
+// first. So the caller may seed the step rng with the same number, and the
+// speed and the first turn still come from different random numbers.
+// The mix is 2^32 divided by the golden ratio. It is a common choice,
+// because its bits are a good mix of ones and zeros.
+inline constexpr std::uint32_t kSpeedSeedMix = 0x9E3779B9U;
 [[nodiscard]] float walkSpeedOf(std::uint32_t seed);
 
 // A new person standing on `link` at `station`, ready to walk. `forward`

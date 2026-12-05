@@ -166,10 +166,14 @@ TEST_CASE("at the nodes of a grid a person turns every way but straight back") {
         const bool forward = person.walker.forward;
         person.step(network);
         REQUIRE(person.walker.state == WalkerState::Walk); // never pushed off its place
-        if (person.walker.link == link) {
-            continue;
+        if (person.walker.link == link && person.walker.forward == forward) {
+            continue; // still on the same link: no node yet
         }
         ++nodes;
+        if (person.walker.link == link) {
+            ++back; // the same link, the other way: straight back
+            continue;
+        }
         const WalkLink& old = network.links()[link];
         const std::size_t node = forward ? old.to : old.from;
         const Vec2 before = travel(network, link, forward);
@@ -186,6 +190,22 @@ TEST_CASE("at the nodes of a grid a person turns every way but straight back") {
         CHECK(count > 0);
     }
     CHECK(person.topSpeed <= kPedestrianRunSpeed + kSpeedSlack);
+}
+
+TEST_CASE("a small push is made up at no more than the run speed") {
+    const WalkNetwork network = longLine();
+    Person person = personOn(network, 0, 100.0F, true);
+    person.step(network);
+    person.position.y += 0.5F; // less than kOffPlaceDistance, so no Return
+    person.step(network);
+    CHECK(person.walker.state == WalkerState::Walk);
+    // (place - position) / dt would be about 30 m/s. The cap holds it to a run.
+    CHECK(lengthOf(person.velocity) == doctest::Approx(kPedestrianRunSpeed));
+    for (int i = 0; i < kStepsPerSecond; ++i) {
+        person.step(network);
+    }
+    CHECK(person.walker.state == WalkerState::Walk);
+    CHECK(person.position.y == doctest::Approx(-kKeepRight).epsilon(1e-3));
 }
 
 TEST_CASE("at a dead end a person turns back calmly") {
