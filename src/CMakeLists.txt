@@ -41,7 +41,9 @@ add_library(haganav_core STATIC
     core/spawn.cpp
     core/text/bidi.cpp
     core/text/label_font.cpp
+    core/traffic/driver.cpp
     core/traffic/lanes.cpp
+    core/traffic/path.cpp
     core/walk_cycle.cpp
     core/world.cpp
 )
