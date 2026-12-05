@@ -337,10 +337,17 @@ enum class WalkEnd : std::uint8_t {
     Reach,    // it went as far as it was asked to
 };
 
+// A stretch of a walk along one road.
+struct WalkedRoad {
+    float start = 0.0F;   // meters along the walk where this road starts
+    std::size_t road = 0; // index into CityMap::roads
+};
+
 struct StreetWalk {
     Polyline line; // the center line walked, from the start node
     WalkEnd end = WalkEnd::Reach;
-    std::size_t junction = 0; // the junction reached, when end is Junction
+    std::size_t junction = 0;      // the junction reached, when end is Junction
+    std::vector<WalkedRoad> roads; // the roads walked, in order. The first starts at 0.
 };
 
 // Walks out from node `start` along `arm`. Where a street just passes
@@ -360,6 +367,9 @@ StreetWalk walkStreet(const CityMap& map, const StreetNetwork& network, std::siz
         if (edge.empty()) {
             walk.end = WalkEnd::DeadEnd; // the road does not link the nodes: bad data
             break;
+        }
+        if (walk.roads.empty() || walk.roads.back().road != arm.road) {
+            walk.roads.push_back({walked, arm.road});
         }
         for (std::size_t i = 1; i < edge.size(); ++i) {
             walked += lengthOf(sub(edge[i], edge[i - 1]));
@@ -539,6 +549,7 @@ void layoutCenterLine(const Polyline& line, std::span<const JunctionOnRoad> junc
 struct ArmPath {
     Polyline line; // starts at the junction
     float limit = 0.0F;
+    std::vector<WalkedRoad> roads; // the roads along `line`
 };
 
 ArmPath armPath(const CityMap& map, const StreetNetwork& network, const Junction& junction,
@@ -549,7 +560,19 @@ ArmPath armPath(const CityMap& map, const StreetNetwork& network, const Junction
     // A walk that stopped at kMarkingReach may have one just past it, so it
     // also takes only half. A dead end has no one to share with.
     const float limit = walk.end == WalkEnd::DeadEnd ? length : length / 2.0F;
-    return {std::move(walk.line), limit};
+    return {std::move(walk.line), limit, std::move(walk.roads)};
+}
+
+// The road under station `s` of an arm's path: the last one that starts
+// at or before it.
+std::size_t roadAt(const ArmPath& path, std::size_t firstRoad, float s) {
+    std::size_t road = firstRoad;
+    for (const WalkedRoad& walked : path.roads) {
+        if (walked.start <= s) {
+            road = walked.road;
+        }
+    }
+    return road;
 }
 
 // One junction marking (a crossing, a stop line or a word): its paint, and
@@ -561,13 +584,21 @@ struct Marking {
 
 // The markings of one junction arm that fit on it, nearest the junction
 // first: the crossing, then the stop line and עצור. Each one needs the one
-// before it. `start` is how far from the junction the crossing starts.
-std::vector<Marking> layoutArm(const ArmPath& path, const Road& road, bool stop, float start,
-                               Mulberry32& rng) {
+// before it.
+struct ArmMarkings {
     std::vector<Marking> markings;
+    ZebraCrossing zebra; // where the crossing is, if there is one
+};
+
+// Lays out the markings of one junction arm. `start` is how far from the
+// junction the crossing starts.
+ArmMarkings layoutArm(const ArmPath& path, const Junction& junction, const JunctionArm& arm,
+                      const Road& road, bool stop, float start, Mulberry32& rng) {
+    ArmMarkings result;
+    std::vector<Marking>& markings = result.markings;
     const float end = start + kCrossingLength;
     if (!path.line.usable() || end > path.limit) {
-        return markings;
+        return result;
     }
     const float half = road.width / 2.0F;
 
@@ -575,6 +606,7 @@ std::vector<Marking> layoutArm(const ArmPath& path, const Road& road, bool stop,
     const float middle = (start + end) / 2.0F;
     const Vec2 center = pointAt(path.line, middle);
     const Vec2 along = directionAt(path.line, middle); // away from the junction
+    result.zebra = {junction.node, roadAt(path, arm.road, middle), center, leftOf(along), half};
     const float usable = road.width - (2.0F * kStripeEdgeGap);
     const int stripes =
         static_cast<int>(std::floor((usable + kZebraGap) / (kZebraStripeWidth + kZebraGap)));
@@ -593,7 +625,7 @@ std::vector<Marking> layoutArm(const ArmPath& path, const Road& road, bool stop,
              wornAlpha(rng)});
     }
     if (!stop) {
-        return markings;
+        return result;
     }
 
     // Stop line, across the lane that drives toward the junction. With
@@ -604,7 +636,7 @@ std::vector<Marking> layoutArm(const ArmPath& path, const Road& road, bool stop,
     const float stopStart = end + kStopLineGap;
     const float stopEnd = stopStart + kStopLineWidth;
     if (stopEnd > path.limit) {
-        return markings;
+        return result;
     }
     const float stopMiddle = (stopStart + stopEnd) / 2.0F;
     Marking& stopMarking = markings.emplace_back();
@@ -621,7 +653,7 @@ std::vector<Marking> layoutArm(const ArmPath& path, const Road& road, bool stop,
     const float laneWidth = road.oneway ? road.width : half;
     const float width = std::min(laneWidth - (2.0F * kLaneEdgeGap), kStopTextMaxWidth);
     if (width < kStopTextMinWidth) {
-        return markings;
+        return result;
     }
     std::vector<std::vector<Vec2>> letters = stopWordOutlines(width, kStopTextLength);
     Vec2 low{0.0F, 0.0F}; // the box around the letters, in the word's own frame
@@ -636,7 +668,7 @@ std::vector<Marking> layoutArm(const ArmPath& path, const Road& road, bool stop,
     // down, away from it.
     const float textMiddle = stopEnd + kStopTextGap + high.y;
     if (textMiddle - low.y > path.limit) {
-        return markings;
+        return result;
     }
     const Vec2 forward = scaled(directionAt(path.line, textMiddle), -1.0F); // toward the junction
     const Vec2 right = leftOf(scaled(forward, -1.0F));                      // the reader's right
@@ -654,7 +686,7 @@ std::vector<Marking> layoutArm(const ArmPath& path, const Road& road, bool stop,
         }
         word.pieces.push_back({PaintKind::StopText, std::move(letter), alpha});
     }
-    return markings;
+    return result;
 }
 
 // True when two counter-clockwise quads overlap. Two convex shapes miss each
@@ -727,29 +759,21 @@ private:
     std::map<PointKey, std::vector<std::size_t>> cells_; // indices into placed_
 };
 
-std::vector<PaintPiece> layoutPaint(const CityMap& map, std::span<const Junction> junctions,
-                                    const StreetNetwork& network) {
-    std::vector<float> starts;     // where each junction's crossings start
-    std::vector<float> clearances; // how far its center lines stay away
-    for (const Junction& junction : junctions) {
-        starts.push_back(crossingStart(junction, map.roads));
-        clearances.push_back(starts.back() + kCrossingLength + kCenterLineClearance);
-    }
+// The junction markings that are painted: their paint pieces in the order
+// they are painted, and the zebra crossings among them.
+struct JunctionMarkings {
     std::vector<PaintPiece> pieces;
+    std::vector<ZebraCrossing> zebras;
+};
 
-    for (std::size_t r = 0; r < map.roads.size(); ++r) {
-        const Polyline line = makePolyline(map.roads[r].points);
-        if (!streetStyle(map.roads[r]).centerLine || !line.usable()) {
-            continue;
-        }
-        Mulberry32 rng(paintSeed(r, kCenterLineSalt));
-        layoutCenterLine(line, junctionsNear(line, map, network, kMarkingReach), clearances, rng,
-                         pieces);
-    }
-
-    std::vector<std::vector<Marking>> arms; // the markings of every junction arm
-    for (std::size_t j = 0; j < junctions.size(); ++j) {
-        const Junction& junction = junctions[j];
+// The one place that decides which junction markings are painted. Both
+// layoutRoadPaint() and layoutCrossings() call it, so the walk network
+// crosses a street exactly where the paint shows a zebra.
+JunctionMarkings layoutJunctionMarkings(const CityMap& map, std::span<const Junction> junctions,
+                                        const StreetNetwork& network) {
+    std::vector<ArmMarkings> arms; // the markings of every junction arm
+    for (const Junction& junction : junctions) {
+        const float start = crossingStart(junction, map.roads);
         int topRank = 0;
         for (const JunctionArm& arm : junction.arms) {
             topRank = std::max(topRank, streetStyle(map.roads[arm.road]).rank);
@@ -763,8 +787,8 @@ std::vector<PaintPiece> layoutPaint(const CityMap& map, std::span<const Junction
             }
             // Only a driver on a minor road toward the junction must stop.
             const bool stop = style.rank < topRank && arm.inbound;
-            arms.push_back(
-                layoutArm(armPath(map, network, junction, arm), road, stop, starts[j], rng));
+            arms.push_back(layoutArm(armPath(map, network, junction, arm), junction, arm, road,
+                                     stop, start, rng));
         }
     }
 
@@ -774,20 +798,50 @@ std::vector<PaintPiece> layoutPaint(const CityMap& map, std::span<const Junction
     // before any stop line, and every stop line before any word, so a
     // crossing always wins.
     constexpr std::size_t kMarkingsPerArm = 3; // crossing, stop line, word
+    JunctionMarkings result;
     MarkingSpace space;
     for (std::size_t step = 0; step < kMarkingsPerArm; ++step) {
-        for (std::vector<Marking>& arm : arms) {
-            if (step >= arm.size()) {
+        for (ArmMarkings& arm : arms) {
+            std::vector<Marking>& markings = arm.markings;
+            if (step >= markings.size()) {
                 continue;
             }
-            if (!space.isClear(arm[step].area)) {
-                arm.resize(step); // drops this marking and the ones after it
+            if (!space.isClear(markings[step].area)) {
+                markings.resize(step); // drops this marking and the ones after it
                 continue;
             }
-            space.place(arm[step].area);
-            std::ranges::move(arm[step].pieces, std::back_inserter(pieces));
+            space.place(markings[step].area);
+            std::ranges::move(markings[step].pieces, std::back_inserter(result.pieces));
+            if (step == 0) {
+                result.zebras.push_back(arm.zebra); // the crossing is painted
+            }
         }
     }
+    return result;
+}
+
+std::vector<PaintPiece> layoutPaint(const CityMap& map, std::span<const Junction> junctions,
+                                    const StreetNetwork& network) {
+    std::vector<float> clearances; // how far each junction's center lines stay away
+    for (const Junction& junction : junctions) {
+        clearances.push_back(crossingStart(junction, map.roads) + kCrossingLength +
+                             kCenterLineClearance);
+    }
+    std::vector<PaintPiece> pieces;
+
+    for (std::size_t r = 0; r < map.roads.size(); ++r) {
+        const Polyline line = makePolyline(map.roads[r].points);
+        if (!streetStyle(map.roads[r]).centerLine || !line.usable()) {
+            continue;
+        }
+        Mulberry32 rng(paintSeed(r, kCenterLineSalt));
+        layoutCenterLine(line, junctionsNear(line, map, network, kMarkingReach), clearances, rng,
+                         pieces);
+    }
+
+    // The junction markings go on top of the center lines.
+    std::ranges::move(layoutJunctionMarkings(map, junctions, network).pieces,
+                      std::back_inserter(pieces));
     return pieces;
 }
 
@@ -984,6 +1038,12 @@ std::vector<std::vector<Vec2>> edgeCenterLines(const CityMap& map,
 std::vector<PaintPiece> layoutRoadPaint(const CityMap& map, std::span<const Junction> junctions) {
     const StreetNetwork network(map, junctions);
     return layoutPaint(map, junctions, network);
+}
+
+std::vector<ZebraCrossing> layoutCrossings(const CityMap& map,
+                                           std::span<const Junction> junctions) {
+    const StreetNetwork network(map, junctions);
+    return layoutJunctionMarkings(map, junctions, network).zebras;
 }
 
 StreetMeshes buildStreetMeshes(const CityMap& map) {

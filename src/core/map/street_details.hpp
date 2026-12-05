@@ -143,6 +143,23 @@ struct PaintPiece {
 [[nodiscard]] std::vector<PaintPiece> layoutRoadPaint(const CityMap& map,
                                                       std::span<const Junction> junctions);
 
+// One zebra crossing that layoutRoadPaint() paints.
+struct ZebraCrossing {
+    std::size_t node = 0;    // the junction's road graph node
+    std::size_t road = 0;    // the road under the zebra's center (index into CityMap::roads)
+    Vec2 center;             // the middle of the zebra
+    Vec2 across;             // unit vector across the road
+    float halfLength = 0.0F; // half the road width: from the center to a curb
+};
+
+// The zebra crossings that layoutRoadPaint() paints, in the order it paints
+// them. A crossing that layoutRoadPaint() leaves out (it does not fit, or it
+// would overlap another marking) is left out here too: both use the same
+// code. Where a street is split into two ways near the junction, a crossing
+// past the split gets the second way as its road. The walk network uses this.
+[[nodiscard]] std::vector<ZebraCrossing> layoutCrossings(const CityMap& map,
+                                                         std::span<const Junction> junctions);
+
 // All the street meshes for the renderer, in three groups. Draw them in this
 // order: each group covers the one before it.
 struct StreetMeshes {
