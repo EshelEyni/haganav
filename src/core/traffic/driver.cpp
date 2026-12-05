@@ -30,10 +30,10 @@ float approachSpeed(float endSpeed, float room) {
     return std::sqrt((endSpeed * endSpeed) + (2.0F * kComfortBrake * std::max(room, 0.0F)));
 }
 
-// The wheel, from -1 (full left) to +1 (full right), that drives the car
-// along an arc through the point `lookAhead` meters along the path.
-float pursuitSteer(const CarMotion& now, Vec2 position, std::span<const PathPoint> path,
-                   const PathProjection& here, float speed) {
+// The wheel angle that drives the car along an arc through the point
+// `lookAhead` meters along the path, in radians. Positive turns left.
+float pursuitWheelAngle(const CarMotion& now, Vec2 position, std::span<const PathPoint> path,
+                        const PathProjection& here, float speed) {
     const float lookAhead =
         std::clamp(kLookAheadBase + (kLookAheadPerSpeed * speed), kMinLookAhead, kMaxLookAhead);
     const Vec2 goal = pointAlongPath(path, here.distance + lookAhead);
@@ -53,14 +53,44 @@ float pursuitSteer(const CarMotion& now, Vec2 position, std::span<const PathPoin
     // gentle path the two are almost the same. The bicycle model turns at
     // a curvature of tan(wheel angle) / wheelbase, so this wheel angle
     // drives that arc.
-    const float wheelAngle = std::atan(2.0F * kCarWheelbase * std::sin(alpha) / lookAhead);
+    return std::atan(2.0F * kCarWheelbase * std::sin(alpha) / lookAhead);
+}
 
-    // This wheel angle is positive for a left turn (counter-clockwise), like
-    // every angle in the game. But the steer input works the other way:
-    // steer +1 turns right (see stepCarMotion()). So the sign flips, and a
-    // goal on the left gives a negative steer. The car's largest wheel
-    // angle at this speed is maxSteerAngle(speed), so that is steer 1.
+// The steer input for a wheel angle. The wheel angle is positive for a left
+// turn (counter-clockwise), like every angle in the game. But the steer
+// input works the other way: steer +1 turns right (see stepCarMotion()). So
+// the sign flips, and a goal on the left gives a negative steer. The car's
+// largest wheel angle at this speed is maxSteerAngle(speed), so that is
+// steer 1.
+float steerFor(float wheelAngle, float speed) {
     return std::clamp(-wheelAngle / maxSteerAngle(speed), -1.0F, 1.0F);
+}
+
+// The highest speed at which the wheel still turns as far as `wheelAngle`,
+// but no less than kMinTurnSpeed and no more than kCarTopSpeed.
+// maxSteerAngle(v) = kCarMaxSteerAngle * fade / (fade + v). Solve that for
+// v, and the speed is fade * (kCarMaxSteerAngle / angle - 1).
+float steerReachSpeed(float wheelAngle) {
+    const float angle = std::abs(wheelAngle);
+    if (angle >= maxSteerAngle(kMinTurnSpeed)) {
+        return kMinTurnSpeed; // too tight even at a crawl
+    }
+    if (!(angle > 0.0F)) {
+        return kCarTopSpeed; // a straight wheel: any speed will do
+    }
+    // A tiny angle gives a huge speed, or even infinity. The min() keeps it
+    // finite.
+    return std::min(kCarTopSpeed, kCarSteerFadeSpeed * ((kCarMaxSteerAngle / angle) - 1.0F));
+}
+
+// The highest speed for a car `lateralError` meters off its line. See
+// kOffLineSpeedGain. A car right on the line gets kCarTopSpeed.
+float offLineSpeed(float lateralError) {
+    const float error = std::abs(lateralError);
+    if (!(error > kOffLineSpeedGain / (kCarTopSpeed - kMinTurnSpeed))) {
+        return kCarTopSpeed; // so close that the limit would be above top speed
+    }
+    return kMinTurnSpeed + (kOffLineSpeedGain / error);
 }
 
 // The speed the car should go at right now. See drivePath() in the header.
@@ -134,8 +164,10 @@ DriverCommand drivePath(const CarMotion& now, Vec2 position, std::span<const Pat
     }
 
     const float speed = forwardSpeed(now.velocity, now.heading);
-    const float steer = pursuitSteer(now, position, path, *here, speed);
-    const float target = targetSpeed(path, *here, speed, stopDistance);
+    const float wheelAngle = pursuitWheelAngle(now, position, path, *here, speed);
+    const float steer = steerFor(wheelAngle, speed);
+    const float target = std::min({targetSpeed(path, *here, speed, stopDistance),
+                                   steerReachSpeed(wheelAngle), offLineSpeed(here->lateralError)});
     const DriverCommand command{.input = driveInput(speed, target, steer),
                                 .lateralError = here->lateralError,
                                 .targetSpeed = target};

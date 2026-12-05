@@ -1,0 +1,107 @@
+#pragma once
+
+// A traffic agent: the mind of one AI car. It keeps a path ahead of the car,
+// picks the next road at each junction (routes.hpp), and turns the path
+// into pedals with the traffic driver (driver.hpp).
+//
+// The path is a "window": a short stretch of the car's route, from a little
+// behind the car to a good way ahead of it. As the car drives on, the agent
+// drops the path behind it and adds the next turn and lane ahead. So the
+// path never runs out, and it never grows long.
+//
+// When something knocks the car off its lane, the agent gives up: the car
+// is "stranded". A stranded car holds still, and the world removes it once
+// the player cannot see it (#195).
+//
+// This is pure logic with no raylib and no Box2D.
+
+#include "core/art/mulberry32.hpp"
+#include "core/car.hpp"
+#include "core/input.hpp"
+#include "core/math.hpp"
+#include "core/traffic/path.hpp"
+#include "core/traffic/routes.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+namespace haganav::core {
+
+// --- The path window ----------------------------------------------------------
+
+// The window keeps this much path behind the car. It drops points farther back.
+inline constexpr float kWindowBehind = 10.0F; // meters
+
+// The window reaches kWindowAheadBase + kWindowAheadPerSpeed * speed ahead of
+// the car, and never less than kMinWindowAhead. A car at 30 m/s needs about
+// 130 m to brake to a stop at kComfortBrake, and this gives it 140 m.
+inline constexpr float kMinWindowAhead = 60.0F;     // meters
+inline constexpr float kWindowAheadBase = 20.0F;    // meters
+inline constexpr float kWindowAheadPerSpeed = 4.0F; // meters per (m/s), so seconds
+
+// --- Stranded -----------------------------------------------------------------
+// A car is stranded when its sideways error is more than kStrandedOffset, or
+// its nose points more than kStrandedHeadingDegrees away from the path's
+// direction. A car that stopped with its front bumper less than
+// kStrandedEndGap from the end of a path with no way on is stranded too.
+inline constexpr float kStrandedOffset = 2.0F; // meters
+inline constexpr float kStrandedHeadingDegrees = 60.0F;
+inline constexpr float kStrandedEndGap = 2.0F; // meters
+
+// A lane in the window, after the one the car is on.
+struct WindowLane {
+    std::size_t edge = 0;
+    std::size_t firstPoint = 0; // the index in TrafficAgent::path where its lane path starts
+};
+
+struct TrafficAgent {
+    // The edge whose lane the car follows now. On the turn into the next
+    // lane, it is still the edge the car came from. It moves on once the car
+    // reaches the start of the next lane's path.
+    std::size_t edge = 0;
+    // The path window around and ahead of the car. It joins lane paths and
+    // turn paths end to start, so its points are at most kPathStep apart.
+    std::vector<PathPoint> path;
+    // The lanes in the window after `edge`, in driving order.
+    std::vector<WindowLane> lanesAhead;
+    Mulberry32 rng{0};         // this car's own choices. startAgent() seeds it.
+    float lateralError = 0.0F; // from the last step, meters, left is +
+    // True once the last lane in the window has no way on. Then the path
+    // ends there for good, and the car stops at its end.
+    bool pathEnds = false;
+    bool stranded = false;
+};
+
+// Starts an agent for a car that stands on `edge`, `station` meters along
+// the edge's lane (Lane::points) from its first point. That is the same
+// measure as LaneTrim and SpawnSpot::station. The window covers
+// kWindowBehind behind that spot and at least kMinWindowAhead ahead of it.
+//
+// Each agent has its own Mulberry32, seeded with `seed`. So one car's
+// choices never change another car's, and the same seed gives the same
+// route.
+//
+// An edge with no lane path (Routes left it out, or a bad index) gives a
+// stranded agent with an empty path. The edge does not need to be usable:
+// a car on a road with no way on drives to its end and stops there.
+[[nodiscard]] TrafficAgent startAgent(const Routes& routes, std::size_t edge, float station,
+                                      std::uint32_t seed);
+
+// One step of the agent. `now` and `position` are the car's motion and its
+// center, as the game reads them from the car's body. `stopDistance` is how
+// far ahead along the path the front bumper must stop. Infinity means "no
+// stop".
+//
+// - It moves `edge` on to the lane the car has reached, drops the path more
+//   than kWindowBehind behind the car, and adds turns and lanes ahead until
+//   the window is long enough (see kMinWindowAhead).
+// - It drives with drivePath() and keeps the driver's lateral error. When
+//   the path ends, the car also stops at the path's end: the stop is the
+//   nearer of that and `stopDistance`.
+// - A stranded car holds both pedals, now and on every later step. A car
+//   whose position or motion is not a finite number is stranded too.
+[[nodiscard]] DriveInput stepAgent(TrafficAgent& agent, const Routes& routes, const CarMotion& now,
+                                   Vec2 position, float stopDistance);
+
+} // namespace haganav::core

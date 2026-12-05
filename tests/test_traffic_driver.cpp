@@ -246,6 +246,37 @@ TEST_CASE("drivePath gives a held stop for a path with an infinite cap") {
     checkHeldStop(drivePath(car.motion, car.position, uncapped, kInf));
 }
 
+TEST_CASE("drivePath slows to a crawl for a turn its wheel cannot make") {
+    // The car stands on its path, but faces east while the path runs north.
+    // The arc to the goal needs more wheel than the car has even at
+    // kMinTurnSpeed. The caps alone would allow the city speed.
+    const AiCar car({0.0F, 0.0F}, 0.0F, 0.0F);
+    std::vector<PathPoint> path = startPath({0.0F, -5.0F}, kCitySpeed);
+    lineTo(path, {0.0F, 100.0F}, kCitySpeed);
+    const DriverCommand command = drivePath(car.motion, car.position, path, kInf);
+    CHECK(command.targetSpeed == doctest::Approx(kMinTurnSpeed));
+    CHECK(command.input.steer == doctest::Approx(-1.0F)); // full left
+    CHECK(command.input.throttle > 0.0F);
+}
+
+TEST_CASE("drivePath drives slowly while the car is off its line") {
+    std::vector<PathPoint> path = startPath({-10.0F, 0.0F}, kCitySpeed);
+    lineTo(path, {100.0F, 0.0F}, kCitySpeed);
+    // At rest beside the path, facing along it. The wheel can make these
+    // gentle arcs, so only the off-line rule slows the car.
+    for (const float offset : {1.0F, -0.5F}) {
+        CAPTURE(offset);
+        const AiCar car({0.0F, offset}, 0.0F, 0.0F);
+        const DriverCommand command = drivePath(car.motion, car.position, path, kInf);
+        CHECK(command.targetSpeed ==
+              doctest::Approx(kMinTurnSpeed + (kOffLineSpeedGain / std::abs(offset))));
+    }
+    // On the line, the cap rules.
+    const AiCar onLine({0.0F, 0.0F}, 0.0F, 0.0F);
+    CHECK(drivePath(onLine.motion, onLine.position, path, kInf).targetSpeed ==
+          doctest::Approx(kCitySpeed));
+}
+
 // --- Driving runs -----------------------------------------------------------------
 // Each run drives the car at 60 Hz with stepCarMotion(), as the game does.
 
@@ -382,4 +413,66 @@ TEST_CASE("the car stops just before a stop point and stays there") {
         CHECK(car.position.y == doctest::Approx(stoppedPosition.y));
         checkDrivingRules(car);
     }
+}
+
+TEST_CASE("a car that starts 1 m off its line gets back on it before it speeds up") {
+    std::vector<PathPoint> path = startPath({0.0F, 0.0F}, kCitySpeed);
+    lineTo(path, {200.0F, 0.0F}, kCitySpeed);
+    AiCar car({0.0F, 1.0F}, 0.0F, 0.0F);
+    // The speed over the off-line limit, while the car is at least 0.2 m
+    // off. (Closer in, the limit is 7 m/s or more, and the pedals take a
+    // moment to follow it.)
+    float worstOverLimit = -kInf;
+    for (int i = 0; i < stepsFor(12.0F); ++i) {
+        const float error = std::abs(whereOnPath(path, car).lateralError);
+        if (error >= 0.2F) {
+            const float limit = kMinTurnSpeed + (kOffLineSpeedGain / error);
+            worstOverLimit = std::max(worstOverLimit, car.forward() - limit);
+        }
+        car.step(path);
+    }
+    MESSAGE("the speed passed the off-line limit by at most " << worstOverLimit << " m/s");
+    CHECK(worstOverLimit <= 0.5F);
+    CHECK(std::abs(whereOnPath(path, car).lateralError) < 0.05F);
+    CHECK(car.forward() > kCitySpeed - 0.5F);
+    checkDrivingRules(car);
+}
+
+TEST_CASE("at a corner tighter than its wheel can make, the car slows down and keeps close") {
+    // A 90 degree right corner of radius 3 m, like a right turn at a
+    // junction of two small streets. Its cap is 3 m/s, as the route code
+    // would give it. But even at rest the car cannot turn tighter than about
+    // 3.7 m, and at 3 m/s its wheel only makes about 5.5 m.
+    const float radius = 3.0F;
+    const float cap = 3.0F;
+    std::vector<PathPoint> path = startPath({0.0F, 0.0F}, kCitySpeed);
+    lineTo(path, {60.0F, 0.0F}, kCitySpeed);
+    const float cornerStart = pathLength(path);
+    arcBy(path, radius, -kPi / 2.0F, cap);
+    const float cornerEnd = pathLength(path);
+    lineTo(path, {60.0F + radius, -radius - 60.0F}, kCitySpeed);
+
+    AiCar car({0.0F, 0.0F}, 0.0F, kCitySpeed);
+    float worstError = 0.0F;
+    float worstErrorAfter = 0.0F; // more than 10 m past the corner
+    float slowestInCorner = kInf;
+    for (int i = 0; i < stepsFor(16.0F); ++i) {
+        car.step(path);
+        const PathProjection here = whereOnPath(path, car);
+        worstError = std::max(worstError, std::abs(here.lateralError));
+        if (here.distance >= cornerStart && here.distance <= cornerEnd) {
+            slowestInCorner = std::min(slowestInCorner, car.forward());
+        }
+        if (here.distance > cornerEnd + 10.0F) {
+            worstErrorAfter = std::max(worstErrorAfter, std::abs(here.lateralError));
+        }
+    }
+    MESSAGE("slowest in the corner " << slowestInCorner << " m/s; worst error " << worstError
+                                     << " m, " << worstErrorAfter << " m from 10 m past it");
+    CHECK(whereOnPath(path, car).distance > cornerEnd + 20.0F); // it went round
+    CHECK(slowestInCorner <= kMinTurnSpeed + 0.5F);             // below the 3 m/s cap
+    CHECK(slowestInCorner >= kMinTurnSpeed - 0.5F);
+    CHECK(worstError < 1.0F);
+    CHECK(worstErrorAfter < 0.3F);
+    checkDrivingRules(car);
 }

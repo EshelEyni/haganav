@@ -31,6 +31,21 @@ inline constexpr float kLookAheadPerSpeed = 0.5F; // meters per (m/s), so second
 inline constexpr float kMinLookAhead = 4.0F;      // meters
 inline constexpr float kMaxLookAhead = 14.0F;     // meters
 
+// --- Turning ------------------------------------------------------------------
+// A tight turn needs a big wheel angle. But the wheel's largest angle
+// shrinks as the car speeds up (maxSteerAngle() in core/car.hpp). So a car
+// that needs more wheel than it has at its speed slows down until the
+// wheel can make the turn. It never slows below kMinTurnSpeed for this. A
+// turn too tight for the wheel even then is taken at that crawl, as tight
+// as the car can.
+inline constexpr float kMinTurnSpeed = 2.0F; // meters per second
+
+// A car off its line slows down, so it is back on the line before it
+// speeds up again. A car `e` meters off drives at most
+// kMinTurnSpeed + kOffLineSpeedGain / e. One meter off, that is 3 m/s.
+// A tenth of a meter off, it is 12 m/s.
+inline constexpr float kOffLineSpeedGain = 1.0F; // m^2/s: a speed times a distance
+
 // --- Speed --------------------------------------------------------------------
 
 // How hard the driver plans to brake for a corner or a stop. It is a gentle
@@ -84,7 +99,9 @@ struct DriverCommand {
 // - The wheel follows the path by pure pursuit (see the steering numbers).
 // - The target speed is the path's cap at the car. It is lower when the
 //   car must slow down for a lower cap ahead, or for the stop, braking at
-//   kComfortBrake. It never passes kCarTopSpeed.
+//   kComfortBrake. It is also lower when the wheel cannot make the turn at
+//   this speed, or when the car is off its line (see the turning numbers).
+//   It never passes kCarTopSpeed.
 // - The pedals follow the target speed. When the target is below
 //   kHoldTargetSpeed and the car is no faster than kCarStopSpeed, the
 //   driver presses both pedals. Then the brake wins and holds the car, and
