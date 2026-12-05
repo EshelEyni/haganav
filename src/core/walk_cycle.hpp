@@ -7,6 +7,7 @@
 //
 // This is pure logic with no raylib.
 
+#include "core/player.hpp"       // kWalkSpeed and kRunSpeed: the player's gait
 #include "core/player_scale.hpp" // kPlayerFigureScale: the step length grows with it
 
 namespace haganav::core {
@@ -38,6 +39,20 @@ inline constexpr float kRunCycleMeters = kPersonRunCycleMeters * kPlayerFigureSc
 // How far the limbs swing at run speed. At walk speed they swing 1.
 inline constexpr float kRunStride = 1.5F;
 
+// How one kind of person walks: the length of a cycle and the speeds it
+// belongs to. The player and the pedestrians are drawn at different sizes
+// and move at different speeds, so each kind needs its own numbers.
+struct Gait {
+    float walkCycleMeters = 0.0F; // one cycle at walkSpeed and below
+    float runCycleMeters = 0.0F;  // one cycle at runSpeed and above
+    float walkSpeed = 0.0F;       // meters per second. The stride is 1 here.
+    float runSpeed = 0.0F;        // meters per second. The stride is kRunStride here.
+};
+
+// The player's gait: today's numbers. It is the default argument of the
+// functions below, so the player's calls need no change.
+inline constexpr Gait kPlayerGait{kWalkCycleMeters, kRunCycleMeters, kWalkSpeed, kRunSpeed};
+
 // The walk cycle's state. Two numbers are enough to pose the whole body.
 struct WalkState {
     // Where in the cycle the person is, from 0 up to (not including) 1.
@@ -49,20 +64,21 @@ struct WalkState {
     float stride = 0.0F;
 };
 
-// The length of one cycle at `speed` (meters per second). Up to walk speed
-// it is kWalkCycleMeters. Between walk and run speed it grows to
-// kRunCycleMeters, so running takes longer steps.
-[[nodiscard]] float cycleMeters(float speed);
+// The length of one cycle at `speed` (meters per second). Up to the gait's
+// walk speed it is the walk cycle. Between walk and run speed it grows to
+// the run cycle, so running takes longer steps.
+[[nodiscard]] float cycleMeters(float speed, Gait gait = kPlayerGait);
 
-// How far the limbs swing at `speed`. It grows from 0 at a stop to 1 at walk
-// speed, then on to kRunStride at run speed.
-[[nodiscard]] float strideAt(float speed);
+// How far the limbs swing at `speed`. It grows from 0 at a stop to 1 at the
+// gait's walk speed, then on to kRunStride at its run speed.
+[[nodiscard]] float strideAt(float speed, Gait gait = kPlayerGait);
 
 // One simulation step of the cycle: the person moved `distance` meters in
 // `dt` seconds. The phase moves on by the distance, so a person pushing
 // into a wall (who moves nowhere) does not walk on the spot. Bad input
 // (NaN, a negative distance, or no time) counts as standing still.
-[[nodiscard]] WalkState advanceWalk(WalkState walk, float distance, float dt);
+[[nodiscard]] WalkState advanceWalk(WalkState walk, float distance, float dt,
+                                    Gait gait = kPlayerGait);
 
 // The state between two simulation steps, for drawing. t = 0 gives `from`
 // and t = 1 gives `to`. The phase only grows, so when `to` is smaller than
