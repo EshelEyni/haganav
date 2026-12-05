@@ -1,6 +1,7 @@
 #include "core/collision_map.hpp"
 #include "core/map/city_map.hpp"
 #include "core/map/city_props.hpp"
+#include "core/map/street_details.hpp"
 #include "core/people/walk_network.hpp"
 
 #include <doctest/doctest.h>
@@ -74,6 +75,25 @@ float totalLength(const WalkNetwork& network) {
     float total = 0.0F;
     for (const WalkLink& link : network.links()) {
         total += link.length;
+    }
+    return total;
+}
+
+// The length of all the links of one kind.
+float lengthOfKind(const WalkNetwork& network, WalkLinkKind kind) {
+    float total = 0.0F;
+    for (const WalkLink& link : network.links()) {
+        if (link.kind == kind) {
+            total += link.length;
+        }
+    }
+    return total;
+}
+
+float totalLength(const std::vector<const WalkLink*>& links) {
+    float total = 0.0F;
+    for (const WalkLink* link : links) {
+        total += link->length;
     }
     return total;
 }
@@ -190,6 +210,44 @@ std::vector<Vec2> boxRing(Vec2 min, Vec2 max) {
     return {min, {max.x, min.y}, max, {min.x, max.y}};
 }
 
+// How many separate groups the network's nodes form. Two nodes are in the
+// same group when links join them. Crossing links count only if
+// `withCrossings` is true.
+std::size_t countGroups(const WalkNetwork& network, bool withCrossings) {
+    std::vector<bool> reached(network.nodes().size(), false);
+    std::size_t groups = 0;
+    for (std::size_t start = 0; start < reached.size(); ++start) {
+        if (reached[start]) {
+            continue;
+        }
+        // A new group: a breadth-first search finds all of it. The queue
+        // holds the nodes found so far, and `next` walks through it.
+        ++groups;
+        reached[start] = true;
+        std::vector<std::size_t> queue{start};
+        for (std::size_t next = 0; next < queue.size(); ++next) {
+            for (const std::size_t l : network.linksAt(queue[next])) {
+                const WalkLink& link = network.links()[l];
+                if (link.kind == WalkLinkKind::Crossing && !withCrossings) {
+                    continue;
+                }
+                for (const std::size_t node : {link.from, link.to}) {
+                    if (!reached[node]) {
+                        reached[node] = true;
+                        queue.push_back(node);
+                    }
+                }
+            }
+        }
+    }
+    return groups;
+}
+
+// The zebra crossings that the road paint shows on a map.
+std::vector<ZebraCrossing> zebrasOf(const CityMap& map) {
+    return layoutCrossings(map, findJunctions(map.graph, map.roads));
+}
+
 // The links whose points all lie on the line y = `y`.
 std::vector<const WalkLink*> linksAlong(const WalkNetwork& network, float y) {
     std::vector<const WalkLink*> found;
@@ -208,12 +266,14 @@ TEST_CASE("a plus junction gives 4 corners where the side lines meet") {
     const WalkNetwork network = buildWalkNetwork(plusJunction(), openGround());
     checkWellFormed(network);
 
-    // Each arm has a line on each side: 8 links. The 4 arms end at dead ends,
-    // which stay open. So there are no Corner links.
-    CHECK(network.links().size() == 8);
+    // Each arm has a line on each side: 8 lines. The 4 arms end at dead ends,
+    // which stay open. So there are no Corner links. The zebra crossing on
+    // each arm splits both of its lines: 16 Sidewalk links and 4 crossings.
+    CHECK(countLinks(network, WalkLinkKind::Sidewalk) == 16);
     CHECK(countLinks(network, WalkLinkKind::Corner) == 0);
-    // 4 corners and 8 dead ends.
-    CHECK(network.nodes().size() == 12);
+    CHECK(countLinks(network, WalkLinkKind::Crossing) == 4);
+    // 4 corners, 8 dead ends and 8 crossing ends.
+    CHECK(network.nodes().size() == 20);
 
     for (const Vec2 corner : {Vec2{kOffset, kOffset}, Vec2{-kOffset, kOffset},
                               Vec2{-kOffset, -kOffset}, Vec2{kOffset, -kOffset}}) {
@@ -227,10 +287,8 @@ TEST_CASE("a plus junction gives 4 corners where the side lines meet") {
         CHECK(network.links()[links[0]].road != network.links()[links[1]].road);
     }
     // Each line runs from its corner to the end of its arm: 50 - 4.45 m.
-    for (const WalkLink& link : network.links()) {
-        CHECK(link.length == doctest::Approx(50.0F - kOffset));
-        CHECK(link.kind == WalkLinkKind::Sidewalk);
-    }
+    CHECK(lengthOfKind(network, WalkLinkKind::Sidewalk) ==
+          doctest::Approx(8.0F * (50.0F - kOffset)));
 }
 
 TEST_CASE("a T junction cuts the main sidewalk across the side street only") {
@@ -253,11 +311,10 @@ TEST_CASE("a T junction cuts the main sidewalk across the side street only") {
             CHECK_FALSE((std::abs(p.y + kOffset) <= kTolerance && std::abs(p.x) < kOffset - 0.1F));
         }
     }
+    // The main road's crossings split each line once more.
     const std::vector<const WalkLink*> south = linksAlong(network, -kOffset);
-    REQUIRE(south.size() == 2);
-    for (const WalkLink* link : south) {
-        CHECK(link->length == doctest::Approx(50.0F - kOffset));
-    }
+    CHECK(south.size() == 4);
+    CHECK(totalLength(south) == doctest::Approx(2.0F * (50.0F - kOffset)));
 
     // The far side (north) runs straight through: two lines meet end to end
     // above the junction, and nothing else meets there.
@@ -265,12 +322,93 @@ TEST_CASE("a T junction cuts the main sidewalk across the side street only") {
     REQUIRE(middle);
     CHECK(network.linksAt(*middle).size() == 2);
     const std::vector<const WalkLink*> north = linksAlong(network, kOffset);
-    REQUIRE(north.size() == 2);
-    CHECK(north[0]->length + north[1]->length == doctest::Approx(100.0F));
+    CHECK(north.size() == 4);
+    CHECK(totalLength(north) == doctest::Approx(100.0F));
 
-    // Two lines on each side of the main road, and two along the side street.
+    // Two lines on each side of the main road, and two along the side
+    // street: 6 lines. Each of the 3 crossings splits 2 of them.
     CHECK(countLinks(network, WalkLinkKind::Corner) == 0);
-    CHECK(network.links().size() == 6);
+    CHECK(countLinks(network, WalkLinkKind::Crossing) == 3);
+    CHECK(countLinks(network, WalkLinkKind::Sidewalk) == 6 + 6);
+}
+
+TEST_CASE("a plus junction gets a straight crossing over each arm, through its zebra") {
+    const CityMap map = plusJunction();
+    const std::vector<ZebraCrossing> zebras = zebrasOf(map);
+    REQUIRE(zebras.size() == 4);
+    const WalkNetwork network = buildWalkNetwork(map, openGround());
+    checkWellFormed(network);
+    REQUIRE(countLinks(network, WalkLinkKind::Crossing) == 4);
+
+    for (const ZebraCrossing& zebra : zebras) {
+        CAPTURE(zebra.center.x);
+        CAPTURE(zebra.center.y);
+        // The zebras start 3.25 + 2.4 + 0.8 = 6.45 m from the junction's
+        // center, and they are 3 m long. So each center is 7.95 m out.
+        CHECK(std::hypot(zebra.center.x, zebra.center.y) == doctest::Approx(7.95F));
+        // The crossing link that passes within 5 cm of this zebra's center.
+        const auto link = std::ranges::find_if(network.links(), [&](const WalkLink& l) {
+            return l.kind == WalkLinkKind::Crossing && distanceToLink(l, zebra.center) <= 0.05F;
+        });
+        REQUIRE(link != network.links().end());
+        CHECK(link->road == zebra.road);
+        // Straight across: two points, both on the line through the center
+        // along `across`, each in the middle of the paving on its side.
+        REQUIRE(link->points.size() == 2);
+        CHECK(link->length == doctest::Approx(2.0F * kOffset));
+        for (const Vec2 end : link->points) {
+            const Vec2 offset{end.x - zebra.center.x, end.y - zebra.center.y};
+            const float sideways = (offset.x * zebra.across.y) - (offset.y * zebra.across.x);
+            CHECK(std::abs(sideways) <= 0.05F);
+            CHECK(std::hypot(offset.x, offset.y) == doctest::Approx(kOffset));
+        }
+        // Each end splits a sidewalk line, so 3 links meet there.
+        CHECK(network.linksAt(link->from).size() == 3);
+        CHECK(network.linksAt(link->to).size() == 3);
+    }
+}
+
+TEST_CASE("in a plus junction, every node can reach every other one") {
+    const WalkNetwork network = buildWalkNetwork(plusJunction(), openGround());
+    // The 4 corners of the junction are 4 groups of sidewalk lines. The
+    // crossings join them into one.
+    CHECK(countGroups(network, false) == 4);
+    CHECK(countGroups(network, true) == 1);
+}
+
+TEST_CASE("an arm with no sidewalk gets no crossing") {
+    // The south-north road is a shared street: pavers from edge to edge, and
+    // no sidewalks. Only the west-east road gets crossings.
+    CityMap map = plusJunction();
+    map.roads[1].kind = "living_street";
+    CHECK(zebrasOf(map).size() == 2);
+    const WalkNetwork network = buildWalkNetwork(map, openGround());
+    checkWellFormed(network);
+    REQUIRE(countLinks(network, WalkLinkKind::Crossing) == 2);
+    for (const WalkLink& link : network.links()) {
+        if (link.kind == WalkLinkKind::Crossing) {
+            CHECK(link.road == 0);
+            // Straight north-south, 7.95 m east or west of the junction.
+            CHECK(std::abs(link.points.front().x) == doctest::Approx(7.95F));
+            CHECK(link.points.back().x == doctest::Approx(link.points.front().x));
+        }
+    }
+}
+
+TEST_CASE("a crossing that touches a solid is dropped whole") {
+    // A lamp pole stands at the north end of the east arm's crossing.
+    CollisionMap solids = openGround();
+    solids.addCircle({7.95F, kOffset}, 0.1F);
+    const WalkNetwork network = buildWalkNetwork(plusJunction(), solids);
+    checkWellFormed(network);
+    // The other 3 crossings stay. No piece of the fourth one is left.
+    REQUIRE(countLinks(network, WalkLinkKind::Crossing) == 3);
+    for (const WalkLink& link : network.links()) {
+        if (link.kind == WalkLinkKind::Crossing) {
+            CHECK(link.length == doctest::Approx(2.0F * kOffset));
+            CHECK(distanceToLink(link, {7.95F, 0.0F}) > 1.0F);
+        }
+    }
 }
 
 TEST_CASE("a straight road split in two gives two unbroken lines") {
@@ -578,10 +716,28 @@ TEST_CASE("time the walk network for the whole city" * doctest::skip()) {
     const WalkNetwork network = buildWalkNetwork(map, solids);
     const auto built = std::chrono::steady_clock::now();
     const double ms = std::chrono::duration<double, std::milli>(built - start).count();
+    // Open ends: nodes with only one link, where a person must turn back.
+    std::size_t openEnds = 0;
+    for (std::size_t node = 0; node < network.nodes().size(); ++node) {
+        openEnds += network.linksAt(node).size() == 1 ? 1 : 0;
+    }
+    // A crossing is skipped when an end is too far from a sidewalk line.
+    // With no solids, every crossing that is not skipped is kept. So the
+    // open-ground network tells the skipped ones from the ones dropped at a
+    // solid.
+    const std::size_t zebras = zebrasOf(map).size();
+    const std::size_t crossings = countLinks(network, WalkLinkKind::Crossing);
+    const CollisionMap open(solids.boundsMin(), solids.boundsMax());
+    const std::size_t openCrossings =
+        countLinks(buildWalkNetwork(map, open), WalkLinkKind::Crossing);
     MESSAGE(network.nodes().size()
             << " nodes, " << network.links().size() << " links ("
-            << countLinks(network, WalkLinkKind::Corner) << " corners), "
-            << totalLength(network) / 1000.0F << " km, built in " << ms << " ms");
+            << countLinks(network, WalkLinkKind::Corner) << " corners, " << crossings
+            << " crossings), " << totalLength(network) / 1000.0F << " km, " << openEnds
+            << " open ends, built in " << ms << " ms. Of " << zebras << " zebras, "
+            << zebras - openCrossings << " were skipped (an end over " << kCrossingReach
+            << " m from a sidewalk line) and " << openCrossings - crossings
+            << " were dropped at a solid.");
     checkWellFormed(network);
     for (const WalkLink& link : network.links()) {
         for (const Vec2 p : link.points) {
