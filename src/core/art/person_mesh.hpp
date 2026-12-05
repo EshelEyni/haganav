@@ -48,6 +48,18 @@ inline constexpr PersonColors kPlayerColors{
 // the neutral pose: standing straight, arms down.
 [[nodiscard]] MeshData buildPersonMesh(float walkPhase, float stride, const PersonColors& colors);
 
+// The same person, tipped backward by `tipBack` radians. It turns around
+// the line across the feet: the line that runs left to right through the
+// origin, on the ground. Then it is lifted, so its lowest point rests on
+// the ground. At pi/2 the person lies on its back, with the feet at the
+// origin and the head behind them. A tip of 0 gives exactly
+// buildPersonMesh().
+//
+// The light is baked in after the turn. So a face that now looks up is
+// drawn at full brightness, as on a standing person.
+[[nodiscard]] MeshData buildTippedPersonMesh(float walkPhase, float stride,
+                                             const PersonColors& colors, float tipBack);
+
 // Puts a mesh from a person's own space into the world: grown by `scale`,
 // turned to `facing` and moved to stand at `position`. Facing is in
 // radians: 0 points east and pi/2 points north. The colors stay the same.

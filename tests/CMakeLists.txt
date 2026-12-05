@@ -25,6 +25,7 @@ add_executable(haganav_tests
     test_minimap.cpp
     test_options.cpp
     test_parked_cars.cpp
+    test_pedestrian_figures.cpp
     test_person_mesh.cpp
     test_physics_world.cpp
     test_plants.cpp
