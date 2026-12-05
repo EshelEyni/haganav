@@ -6,6 +6,7 @@ add_library(haganav_core STATIC
     core/art/person_mesh.cpp
     core/art/surface_textures.cpp
     core/camera_rig.cpp
+    core/car_figures.cpp
     core/car.cpp
     core/cars.cpp
     core/collision_map.cpp
@@ -58,6 +59,7 @@ if(HAGANAV_BUILD_GAME)
         game/hud.cpp
         game/shadow_mask.cpp
         game/street_names.cpp
+        game/triangle_drawing.cpp
         game/window_app.cpp
     )
     target_link_libraries(haganav PRIVATE haganav_core raylib)

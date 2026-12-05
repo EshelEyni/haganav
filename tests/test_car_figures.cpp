@@ -1,0 +1,235 @@
+#include "core/art/car_mesh.hpp"
+#include "core/car.hpp"
+#include "core/car_figures.hpp"
+#include "core/input.hpp"
+#include "core/map/city_mesh.hpp"
+#include "core/map/sun_shadow.hpp"
+#include "core/world.hpp"
+
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <limits>
+#include <numbers>
+#include <vector>
+
+using namespace haganav::core;
+
+namespace {
+
+constexpr float kPi = std::numbers::pi_v<float>;
+
+// A view so big that it holds every car of the test scene.
+constexpr GroundBox kWholeScene{{-500.0F, -500.0F}, {500.0F, 500.0F}};
+
+// The box around a mesh's points on the ground plane (x east, y north).
+GroundBox groundBounds(const MeshData& mesh) {
+    constexpr float kBig = std::numeric_limits<float>::max();
+    GroundBox box{{kBig, kBig}, {-kBig, -kBig}};
+    for (const Vec3 p : mesh.positions) {
+        const Vec2 g{p.x, -p.z}; // render z is minus north
+        box.min = {std::min(box.min.x, g.x), std::min(box.min.y, g.y)};
+        box.max = {std::max(box.max.x, g.x), std::max(box.max.y, g.y)};
+    }
+    return box;
+}
+
+Vec2 middleOf(const GroundBox& box) {
+    return {(box.min.x + box.max.x) / 2.0F, (box.min.y + box.max.y) / 2.0F};
+}
+
+// The middle of a mesh's points on the ground plane.
+Vec2 groundCenter(const MeshData& mesh) {
+    Vec2 sum;
+    for (const Vec3 p : mesh.positions) {
+        sum.x += p.x;
+        sum.y -= p.z;
+    }
+    const auto n = static_cast<float>(mesh.positions.size());
+    return {sum.x / n, sum.y / n};
+}
+
+bool hasColor(const MeshData& mesh, Rgba color) {
+    return std::ranges::find(mesh.colors, color) != mesh.colors.end();
+}
+
+// A small view around one spot.
+GroundBox viewAround(Vec2 at, float halfSize) {
+    return {{at.x - halfSize, at.y - halfSize}, {at.x + halfSize, at.y + halfSize}};
+}
+
+} // namespace
+
+TEST_CASE("a car is drawn life size where it stands, with its shadow to the north-east") {
+    const Vec2 at{12.0F, -30.0F};
+    const CarFigure facingEast = buildCarFigure(at, 0.0F, 3, false);
+    const CarFigure facingNorth = buildCarFigure(at, kPi / 2.0F, 3, false);
+    REQUIRE(facingEast.body.triangleCount() > 0);
+    REQUIRE(facingNorth.body.triangleCount() > 0);
+
+    // 4.4 m long and 1.8 m wide, like the physics box. The wheels add 2 cm
+    // on each side.
+    const GroundBox east = groundBounds(facingEast.body);
+    CHECK(east.max.x - east.min.x == doctest::Approx(2.0F * kCarHalfSize.x).epsilon(0.01));
+    CHECK(east.max.y - east.min.y == doctest::Approx(2.0F * kCarHalfSize.y + 0.04F).epsilon(0.01));
+    const GroundBox north = groundBounds(facingNorth.body);
+    CHECK(north.max.y - north.min.y == doctest::Approx(2.0F * kCarHalfSize.x).epsilon(0.01));
+    CHECK(middleOf(east).x == doctest::Approx(at.x).epsilon(0.001));
+    CHECK(middleOf(east).y == doctest::Approx(at.y).epsilon(0.001));
+
+    // The wheels stand on the ground, and the car is not drawn taller.
+    float bottom = 100.0F;
+    float top = -100.0F;
+    for (const Vec3 p : facingEast.body.positions) {
+        bottom = std::min(bottom, p.y);
+        top = std::max(top, p.y);
+    }
+    CHECK(bottom == doctest::Approx(0.0F).epsilon(0.001));
+    CHECK(top == doctest::Approx(kCarHeight));
+
+    // The shadow lies flat on the ground, as plain mask coverage, and falls
+    // away from the sun in the south-west.
+    REQUIRE(facingEast.shadow.triangleCount() > 0);
+    for (std::size_t i = 0; i < facingEast.shadow.positions.size(); ++i) {
+        CHECK(facingEast.shadow.positions[i].y == 0.0F);
+        CHECK(facingEast.shadow.colors[i] == kShadowCoverage);
+    }
+    const Vec2 shadowMiddle = groundCenter(facingEast.shadow);
+    const Vec2 bodyMiddle = groundCenter(facingEast.body);
+    CHECK(shadowMiddle.x > bodyMiddle.x + 0.1F);
+    CHECK(shadowMiddle.y > bodyMiddle.y + 0.1F);
+}
+
+TEST_CASE("a car's bounds hold its body and its shadow at any heading") {
+    const Vec2 at{-3.0F, 7.5F};
+    const GroundBox bounds = carFigureBounds(at);
+    for (const float heading : {0.0F, 0.4F, kPi / 4.0F, kPi / 2.0F, 2.5F, kPi, -1.0F}) {
+        CAPTURE(heading);
+        const CarFigure figure = buildCarFigure(at, heading, 0, false);
+        for (const MeshData* mesh : {&figure.body, &figure.shadow}) {
+            const GroundBox box = groundBounds(*mesh);
+            CHECK(box.min.x >= bounds.min.x);
+            CHECK(box.min.y >= bounds.min.y);
+            CHECK(box.max.x <= bounds.max.x);
+            CHECK(box.max.y <= bounds.max.y);
+        }
+    }
+}
+
+TEST_CASE("only the player's car gets the accent stripe") {
+    const CarFigure plain = buildCarFigure({}, 0.3F, 7, false);
+    const CarFigure player = buildCarFigure({}, 0.3F, 7, true);
+    CHECK_FALSE(hasColor(plain.body, kPlayerCarStripe));
+    CHECK(hasColor(player.body, kPlayerCarStripe));
+    // The stripe changes only colors, so the shadow is the same.
+    CHECK(player.shadow.positions.size() == plain.shadow.positions.size());
+
+    // Nobody drives a car yet, so every car in the world is a plain parked car.
+    const World world;
+    REQUIRE(!world.playerCar().has_value());
+    CarFigureBuilder builder;
+    const CarFigures& cars = builder.build(world, 1.0F, kWholeScene);
+    CHECK(cars.parked.triangleCount() > 0);
+    CHECK(cars.playerCar.positions.empty());
+    CHECK_FALSE(hasColor(cars.parked, kPlayerCarStripe));
+}
+
+TEST_CASE("every car in view is drawn, with its shadow") {
+    const World world;
+    REQUIRE(world.carCount() == 4);
+    CarFigureBuilder builder;
+    const CarFigures& cars = builder.build(world, 1.0F, kWholeScene);
+    CHECK(cars.built == 4);
+    std::size_t bodyTriangles = 0;
+    std::size_t shadowTriangles = 0;
+    for (std::size_t i = 0; i < world.carCount(); ++i) {
+        const CarFigure one =
+            buildCarFigure(world.carPosition(i), world.carHeading(i), world.carLook(i), false);
+        bodyTriangles += one.body.triangleCount();
+        shadowTriangles += one.shadow.triangleCount();
+    }
+    CHECK(cars.parked.triangleCount() == bodyTriangles);
+    CHECK(cars.shadows.triangleCount() == shadowTriangles);
+    CHECK(cars.parked.uvs.size() == cars.parked.positions.size());
+    CHECK(cars.parked.colors.size() == cars.parked.positions.size());
+}
+
+TEST_CASE("a car out of view is not built, and the cap holds") {
+    const World world;
+    // Far from every car: nothing is built.
+    CarFigureBuilder builder;
+    const CarFigures& none = builder.build(world, 1.0F, viewAround({2000.0F, 2000.0F}, 50.0F));
+    CHECK(none.built == 0);
+    CHECK(none.parked.positions.empty());
+    CHECK(none.shadows.positions.empty());
+
+    // A small view around one car finds only that car.
+    const Vec2 second = world.carPosition(1);
+    CHECK(carsInView(world, 1.0F, viewAround(second, 3.0F)) == std::vector<std::size_t>{1});
+
+    // A view that only sees the north-east tip of a car's shadow still
+    // draws the car, so the shadow does not pop in late at the screen edge.
+    const GroundBox bounds = carFigureBounds(second);
+    const GroundBox tip{{bounds.max.x - 0.1F, bounds.max.y - 0.1F},
+                        {bounds.max.x + 5.0F, bounds.max.y + 5.0F}};
+    CHECK(carsInView(world, 1.0F, tip) == std::vector<std::size_t>{1});
+
+    // With a cap of 2, only the two cars closest to the middle of the view
+    // are kept. The view is centered on car 0. Car 2 is about 40 m away,
+    // car 1 about 46 m and car 3 about 51 m.
+    const GroundBox aroundFirst = viewAround(world.carPosition(0), 200.0F);
+    CHECK(carsInView(world, 1.0F, aroundFirst).size() == 4);
+    CHECK(carsInView(world, 1.0F, aroundFirst, 2) == std::vector<std::size_t>{0, 2});
+    CHECK(kMaxDrawnCars == 300);
+
+    // The builder keeps to its cap too.
+    CarFigureBuilder capped(1);
+    const CarFigures& one = capped.build(world, 1.0F, aroundFirst);
+    CHECK(one.built == 1);
+    const CarFigure first =
+        buildCarFigure(world.carPosition(0), world.carHeading(0), world.carLook(0), false);
+    CHECK(one.parked.triangleCount() == first.body.triangleCount());
+}
+
+TEST_CASE("at alpha 0.5 a car is drawn halfway between its last two poses") {
+    World world;
+    // Shove car 1 west, the way it faces. It rolls on for a step.
+    const Vec2 start = world.carPosition(1);
+    world.placeCar(1, start, kPi, {-3.0F, 0.0F});
+    world.update(InputState{});
+    const Vec2 before = world.previousCarPosition(1);
+    const Vec2 now = world.carPosition(1);
+    REQUIRE(before.x - now.x > 0.01F);
+
+    const GroundBox view = viewAround(start, 3.0F);
+    CarFigureBuilder builder;
+    const Vec2 at0 = groundCenter(builder.build(world, 0.0F, view).parked);
+    const Vec2 atHalf = groundCenter(builder.build(world, 0.5F, view).parked);
+    const Vec2 at1 = groundCenter(builder.build(world, 1.0F, view).parked);
+    CHECK(at1.x - at0.x == doctest::Approx(now.x - before.x).epsilon(0.01));
+    CHECK(std::abs(atHalf.x - ((at0.x + at1.x) / 2.0F)) < 1e-3F);
+    CHECK(std::abs(atHalf.y - ((at0.y + at1.y) / 2.0F)) < 1e-3F);
+}
+
+TEST_CASE("a car at rest is built once, and a car that moves is built again") {
+    World world;
+    CarFigureBuilder builder;
+    const CarFigures& first = builder.build(world, 0.3F, kWholeScene);
+    CHECK(first.built == 4);
+    const std::size_t triangles = first.parked.triangleCount();
+    world.update(InputState{});
+    // Nothing moved the parked cars, so their meshes are reused, at any alpha.
+    const CarFigures& still = builder.build(world, 0.8F, kWholeScene);
+    CHECK(still.built == 0);
+    CHECK(still.parked.triangleCount() == triangles);
+
+    world.placeCar(2, {-45.0F, -7.0F}, 0.1F);
+    CHECK(builder.build(world, 0.8F, kWholeScene).built == 1);
+
+    // Cars that leave the view are forgotten, so they are built again when
+    // they come back.
+    CHECK(builder.build(world, 0.8F, viewAround({2000.0F, 0.0F}, 10.0F)).built == 0);
+    CHECK(builder.build(world, 0.8F, kWholeScene).built == 4);
+}
