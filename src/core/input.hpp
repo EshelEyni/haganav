@@ -8,6 +8,7 @@ namespace haganav::core {
 // player sits in a car. On foot it reads `InputState::move` instead.
 // Each field is a float, not a bool, so a gamepad trigger or stick can ask
 // for "a little" later. The keyboard only gives 0 or 1 (or -1).
+// Core clamps the fields with clampDrive() when it reads them.
 struct DriveInput {
     float throttle = 0.0F; // gas pedal: 0 (off) to 1 (floored)
     float brake = 0.0F;    // brake pedal: 0 to 1. On a stopped car it drives backward.

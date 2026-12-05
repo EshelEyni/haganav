@@ -17,7 +17,7 @@ TEST_CASE("The title line names the game, the place and the tick") {
 TEST_CASE("The controls hint is its own line") {
     // One line with both parts ran under the street plate (issue #126).
     const TitleLines lines = makeTitleLines("Rosh HaAyin", 42);
-    constexpr std::array<const char*, 5> kKeys{"WASD", "Shift", "wheel", "F2", "F3"};
+    constexpr std::array<const char*, 6> kKeys{"WASD", "Shift", "E get in", "wheel", "F2", "F3"};
     for (const char* key : kKeys) {
         CAPTURE(key);
         CHECK(lines.hint.find(key) != std::string::npos);

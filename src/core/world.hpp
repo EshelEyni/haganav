@@ -58,7 +58,8 @@ inline constexpr float kSolidOverlapTolerance = 0.05F;
 //   bouncing physics crate.
 // - City: a loaded city map with its parked cars (placeParkedCars()). The
 //   player can walk the whole map.
-// In both, the player walks on foot and the camera follows the player.
+// In both, the player walks on foot and can get into any car with E. The
+// camera follows the player, or the car the player drives.
 class World {
 public:
     // The test scene.
@@ -71,9 +72,11 @@ public:
     explicit World(const CityMap& map, const CityProps& props = {});
 
     // Advances the world by exactly one fixed simulation step:
-    // the player's velocity comes from the input, then physics moves
-    // everything, then the camera glides toward the player.
-    // In free camera the move input pans the camera, and the player gets none.
+    // E first gets the player in or out of a car. Then the input sets the
+    // velocity of the player on foot, or drives the player's car. Then
+    // physics moves everything, and the camera glides toward the player.
+    // In free camera the move input pans the camera. The player gets no move
+    // and no drive input then, and E does nothing.
     void update(const InputState& input);
 
     [[nodiscard]] std::uint64_t tick() const { return tick_; }
@@ -107,20 +110,24 @@ public:
     void setFreeCamera(bool on) { freeCamera_ = on; }
     [[nodiscard]] bool freeCamera() const { return freeCamera_; }
 
-    // The player on foot, now and one step ago, so the renderer can
-    // interpolate. Position is in meters. Facing is in radians: 0 points
-    // east, pi/2 points north (see turnToward() in player.hpp).
+    // The player, now and one step ago, so the renderer can interpolate.
+    // Position is in meters. Facing is in radians: 0 points east, pi/2
+    // points north (see turnToward() in player.hpp). While the player
+    // drives, these are the car's center and heading. So the camera, the
+    // street plate and the minimap follow the car with no change of their own.
     [[nodiscard]] Vec2 playerPosition() const { return playerPosition_; }
     [[nodiscard]] Vec2 previousPlayerPosition() const { return previousPlayerPosition_; }
     [[nodiscard]] float playerFacing() const { return playerFacing_; }
     [[nodiscard]] float previousPlayerFacing() const { return previousPlayerFacing_; }
     // The player's walk cycle, now and one step ago (see walk_cycle.hpp).
+    // It stays in the neutral pose while the player drives.
     [[nodiscard]] WalkState playerWalk() const { return playerWalk_; }
     [[nodiscard]] WalkState previousPlayerWalk() const { return previousPlayerWalk_; }
 
-    // Moves the player at once to `at`, standing still. The previous state
-    // is set too, so the renderer does not glide from the old place. A
-    // camera that follows the player jumps along.
+    // Moves the player at once to `at`, standing still on foot. A player in
+    // a car leaves it, and the car stays where it is. The previous state is
+    // set too, so the renderer does not glide from the old place. A camera
+    // that follows the player jumps along.
     // It does not check for solids. --player-at goes through
     // placeStartPlayer() in spawn.hpp, which finds a free spot first.
     void placePlayer(Vec2 at);
@@ -157,8 +164,10 @@ public:
     // A random number that picks the car's color.
     [[nodiscard]] std::uint32_t carLook(std::size_t i) const { return cars_.look(i); }
 
-    // The car the player sits in. Always empty for now: the player cannot
-    // get in yet. A later issue fills it, and the renderer already reads it.
+    // The car the player sits in, or std::nullopt on foot.
+    // E next to a car gets the player in (see kEnterRange in cars.hpp). That
+    // steals the car. E in a car slower than kMaxExitSpeed gets the player
+    // out, beside the driver's door if that spot is free.
     [[nodiscard]] std::optional<std::size_t> playerCar() const { return playerCar_; }
 
     // Moves car `i` at once to `at`, turned to `heading`, and gives it
@@ -203,6 +212,39 @@ private:
     // Adds the car invariants to `broken` (see checkInvariants()).
     void checkCars(std::vector<std::string>& broken) const;
 
+    // Add the player's invariants to `broken`, on foot or in car `car`.
+    void checkPlayerOnFoot(std::vector<std::string>& broken) const;
+    void checkPlayerInCar(std::size_t car, std::vector<std::string>& broken) const;
+
+    // Gets the player into the car nearest to them, if one is within
+    // kEnterRange. The player's body leaves the physics world while they
+    // drive. Does nothing if no car is near.
+    void getIn();
+
+    // Gets the player out of car `car`, if it is slow enough and a spot
+    // beside it is free (see findExitSpot()). Otherwise the player stays in.
+    void getOut(std::size_t car);
+
+    // Where the player can get out of car `i`: beside the driver's door,
+    // else beside the other front door, else the free spot closest to the
+    // driver's door. "Free" means clear of solids and cars by
+    // kSpawnClearance. std::nullopt if nothing is free.
+    [[nodiscard]] std::optional<Vec2> findExitSpot(std::size_t i) const;
+
+    // Puts the player on foot at `at`, standing still: the body comes back
+    // into the physics world, and the previous state is set too. It does
+    // not move the camera.
+    void standPlayer(Vec2 at);
+
+    // One step of the player on foot: the controls set the body's velocity,
+    // physics moves everything, then the walk cycle and the push memory
+    // catch up.
+    void stepOnFoot(Vec2 walk, bool run);
+
+    // One step in car `car`: the car gets the drive input, physics moves
+    // everything, then the player's position and facing follow the car.
+    void stepInCar(std::size_t car, DriveInput drive);
+
     std::vector<Building> buildings_;
     PhysicsWorld physics_;
     std::optional<b2BodyId> crate_;
@@ -223,7 +265,9 @@ private:
     std::optional<CollisionMap> solids_;
     CityColliders colliders_;
     Cars cars_;
-    std::optional<std::size_t> playerCar_; // nobody gets in yet
+    // The car the player drives. Its body is in cars_, so this is only its
+    // index there.
+    std::optional<std::size_t> playerCar_;
     Vec2 areaMin_{-kTestAreaHalfSize, -kTestAreaHalfSize};
     Vec2 areaMax_{kTestAreaHalfSize, kTestAreaHalfSize};
     std::uint64_t tick_ = 0;
