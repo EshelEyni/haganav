@@ -27,8 +27,8 @@ inline constexpr float kPersonWalkCycleMeters = 1.39F; // at walk speed
 inline constexpr float kPersonRunCycleMeters = 2.0F;   // at run speed: a longer stride
 
 // The same lengths for the player. Its figure is drawn kPlayerFigureScale
-// (about 3.9) times as big as a life-size person, so its legs are that much
-// longer, and so are its steps: about 5.4 m walking and 7.8 m running.
+// (about 1.95) times as big as a life-size person, so its legs are that much
+// longer, and so are its steps: about 2.7 m walking and 3.9 m running.
 // If the figure scale changes, these lengths follow it, and the feet still
 // do not slide. A faster speed needs no change here: the cycle moves with
 // the distance, so a faster player simply takes more steps each second.

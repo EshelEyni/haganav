@@ -45,7 +45,7 @@ float leftShoeEast(const MeshData& mesh) {
 
 } // namespace
 
-TEST_CASE("the figure stands where the player is, 3.9 times the size of a person") {
+TEST_CASE("the figure stands where the player is, 1.95 times the size of a person") {
     World world;
     InputState north;
     north.move = {0.0F, 1.0F};
@@ -61,7 +61,7 @@ TEST_CASE("the figure stands where the player is, 3.9 times the size of a person
     // shoulders match its physics circle. It is then drawn kPlayerDrawScale
     // times larger again.
     CHECK(kPlayerSizeScale * kPersonShoulderWidth == doctest::Approx(2.0F * kPlayerRadius));
-    CHECK(kPlayerFigureScale == doctest::Approx(3.9F));
+    CHECK(kPlayerFigureScale == doctest::Approx(1.95F));
     // The drawn figure is much wider than the circle, but the circle stays
     // small enough for 1.2 m garden gates (#145).
     CHECK(kPlayerRadius == doctest::Approx(0.45F));
