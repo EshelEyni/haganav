@@ -209,8 +209,12 @@ std::optional<std::size_t> Cars::nearest(Vec2 point, float range) const {
     return best;
 }
 
+Vec2 Cars::velocity(const PhysicsWorld& physics, std::size_t i) const {
+    return physics.velocity(cars_.at(i).body);
+}
+
 float Cars::speed(const PhysicsWorld& physics, std::size_t i) const {
-    const Vec2 v = physics.velocity(cars_.at(i).body);
+    const Vec2 v = velocity(physics, i);
     return std::hypot(v.x, v.y);
 }
 

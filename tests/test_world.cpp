@@ -632,8 +632,10 @@ TEST_CASE("driving forward for 3 s moves the car forward, and the player rides a
     const Vec2 end = world.carPosition(kNearCar);
     CHECK(start.y - end.y > 30.0F);
     CHECK(std::abs(end.x - start.x) < 0.5F);
-    // The camera follows the car too.
-    CHECK(distanceBetween(world.cameraFocus(), end) < 5.0F);
+    // The camera follows the car too. It looks ahead of the car (south),
+    // but never more than the lead cap.
+    CHECK(world.cameraFocus().y < end.y);
+    CHECK(distanceBetween(world.cameraFocus(), end) <= kCameraMaxLead);
 
     // At this speed E does nothing: the player must brake first.
     world.update(pressE());
@@ -799,4 +801,107 @@ TEST_CASE("two runs that get in, drive and get out with the same inputs end the 
         CHECK(a->carPosition(i).y == b->carPosition(i).y);
         CHECK(a->carHeading(i) == b->carHeading(i));
     }
+    CHECK(a->cameraFocus().x == b->cameraFocus().x);
+    CHECK(a->cameraFocus().y == b->cameraFocus().y);
+    CHECK(a->cameraDistance() == b->cameraDistance());
+}
+
+// --- The driving camera ------------------------------------------------------
+
+namespace {
+
+// Moves the near car to the north end of the middle street, facing south
+// at top speed. The street ahead is clear for more than 100 m.
+void speedDownTheMiddleStreet(World& world) {
+    world.placeCar(kNearCar, {-5.5F, 100.0F}, -kNorth, {0.0F, -kCarTopSpeed});
+}
+
+// Stops the player's car where it is, then presses E to get out.
+void stopAndGetOut(World& world) {
+    world.placeCar(kNearCar, world.carPosition(kNearCar), world.carHeading(kNearCar), {});
+    world.update(pressE());
+    REQUIRE_FALSE(world.playerCar().has_value());
+}
+
+} // namespace
+
+TEST_CASE("driving fast lifts the camera, and on foot it glides back to 45 m") {
+    World world;
+    getInNearCar(world);
+    REQUIRE(world.cameraDistance() == kCameraStartDistance);
+    speedDownTheMiddleStreet(world);
+    InputState gas;
+    gas.drive.throttle = 1.0F;
+    float last = world.cameraDistance();
+    for (int i = 0; i < 2 * kSimHz; ++i) {
+        world.update(gas);
+        REQUIRE(world.checkInvariants().empty());
+        CHECK(world.cameraDistance() >= last); // the camera only rises
+        last = world.cameraDistance();
+    }
+    // 2 s is 2.5 zoom lags, so the zoom shows about 92% of the speed: about
+    // 33 of the 36 m. It never reaches the full 36 m while it trails.
+    CHECK(world.cameraDistance() > kCameraStartDistance + 30.0F);
+    CHECK(world.cameraDistance() < kCameraStartDistance + (kSpeedZoomPerMps * kCarTopSpeed));
+    CHECK(world.cameraBaseDistance() == kCameraStartDistance);
+    // The camera looks ahead of the car (south), but no more than the cap.
+    const Vec2 car = world.carPosition(kNearCar);
+    CHECK(world.cameraFocus().y < car.y - 3.0F);
+    CHECK(distanceBetween(world.cameraFocus(), car) <= kCameraMaxLead);
+
+    // On foot the camera glides down: no jump, and never back up.
+    const float high = world.cameraDistance();
+    stopAndGetOut(world);
+    CHECK(world.cameraDistance() < high);
+    CHECK(world.cameraDistance() > high - 2.0F);
+    last = world.cameraDistance();
+    for (int i = 0; i < 10 * kSimHz; ++i) {
+        world.update({});
+        REQUIRE(world.checkInvariants().empty());
+        CHECK(world.cameraDistance() <= last);
+        last = world.cameraDistance();
+    }
+    // 10 s is plenty, and the snap makes it exact.
+    CHECK(world.cameraDistance() == kCameraStartDistance);
+    CHECK(world.cameraFocus().x == world.playerPosition().x);
+    CHECK(world.cameraFocus().y == world.playerPosition().y);
+}
+
+TEST_CASE(
+    "the wheel moves the base at once, even at speed, and on foot the camera comes back to it") {
+    World world;
+    getInNearCar(world);
+    speedDownTheMiddleStreet(world);
+    InputState gas;
+    gas.drive.throttle = 1.0F;
+    run(world, gas, kSimHz);
+    const float before = world.cameraDistance();
+    CHECK(before > kCameraStartDistance + 20.0F);
+
+    // One notch out: the base grows by about 6 m, and the camera rises with
+    // it in the same step. The speed zoom stays on top.
+    gas.zoom = -1.0F;
+    world.update(gas);
+    const float base = applyZoom(kCameraStartDistance, -1.0F);
+    CHECK(world.cameraBaseDistance() == base);
+    CHECK(world.cameraDistance() > before + (base - kCameraStartDistance));
+
+    // On foot the camera glides back to the new base, not to 45 m.
+    stopAndGetOut(world);
+    run(world, {}, 10 * kSimHz);
+    CHECK(world.cameraDistance() == base);
+    CHECK(world.checkInvariants().empty());
+}
+
+TEST_CASE("in free camera a fast car does not move or zoom the camera") {
+    World world;
+    getInNearCar(world);
+    world.setFreeCamera(true);
+    const Vec2 focus = world.cameraFocus();
+    speedDownTheMiddleStreet(world);
+    CHECK(runChecked(world, {}, kSimHz).empty());
+    CHECK(world.playerCar() == kNearCar);
+    CHECK(world.cameraDistance() == kCameraStartDistance);
+    CHECK(world.cameraFocus().x == focus.x);
+    CHECK(world.cameraFocus().y == focus.y);
 }

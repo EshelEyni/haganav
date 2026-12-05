@@ -75,6 +75,8 @@ public:
     // E first gets the player in or out of a car. Then the input sets the
     // velocity of the player on foot, or drives the player's car. Then
     // physics moves everything, and the camera glides toward the player.
+    // While the player drives, the camera looks a little ahead of the car
+    // and rises as it speeds up (see "The driving camera" in camera_rig.hpp).
     // In free camera the move input pans the camera. The player gets no move
     // and no drive input then, and E does nothing.
     void update(const InputState& input);
@@ -92,12 +94,18 @@ public:
     [[nodiscard]] Vec2 previousCameraFocus() const { return previousCameraFocus_; }
     [[nodiscard]] float cameraDistance() const { return cameraDistance_; }
     [[nodiscard]] float previousCameraDistance() const { return previousCameraDistance_; }
+    // The distance the mouse wheel picked. While the player drives, the
+    // camera rises above it with the car's speed (speedZoomDistance()).
+    // On foot and in free camera, the camera glides back down to it.
+    [[nodiscard]] float cameraBaseDistance() const { return cameraBaseDistance_; }
 
     // Moves the camera to look at the ground point `focus` from `distance`
     // meters away. The camera looks straight down, so the distance is also
     // its height. The focus stays inside the area and the distance stays
     // inside the zoom limits. The move is instant: the previous state is set
     // too, so the renderer does not glide from the old place.
+    // The distance also becomes the base distance, and the zoom forgets any
+    // speed it showed. A driving player's camera then rises from there again.
     // --look-at and --camera-height use it before the first step.
     // On the next step the camera glides back to the player, unless the free
     // camera is on.
@@ -275,6 +283,11 @@ private:
     Vec2 previousCameraFocus_;
     float cameraDistance_ = kCameraStartDistance;
     float previousCameraDistance_ = kCameraStartDistance;
+    float cameraBaseDistance_ = kCameraStartDistance;
+    // The car speed the zoom shows, in meters per second. It trails the
+    // real speed (followZoomSpeed()), so the zoom glides. It is 0 on foot,
+    // once the glide down has ended.
+    float zoomSpeed_ = 0.0F;
     Vec2 previousCratePosition_;
 };
 

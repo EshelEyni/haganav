@@ -33,6 +33,10 @@ with a few strong colors that matter for play.
   (`2·atan(37.5 / 70)`). A point `h` m high then shows `70 / (70 − h)` times as far from the screen center as its foot.
 - The game **starts at the closest zoom, 45 m** (#145), so the player is easy to see.
   There it sees about 77 × 48 m (about 16–17 pixels per meter). The mouse wheel zooms out. `--camera-height` picks another start.
+- **Drive zoom** (#160). While the player drives, the camera rises **1.2 m for each m/s** of car speed, on top of the wheel's zoom.
+  At top speed (30 m/s) that is 36 m more: from 45 m to about 81 m. The zoom trails the speed by about 0.8 s, so a hard brake does not snap the view.
+  The camera also looks **0.5 s ahead** of the car, at most **12 m**. On foot it glides back to the wheel's zoom (45 m unless the wheel moved it).
+  The zoom limits (45 to 1500 m) still hold.
 - Because the camera looks straight down with perspective, tall things lean away from the screen center.
   As the camera moves, roofs slide and walls swing into view. This is what makes the city feel 3D. Do not fake it.
 - **Drawn building heights.** The camera is only 70 m up, and real towers in Rosh HaAyin are 66 m tall.

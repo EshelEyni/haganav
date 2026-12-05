@@ -1,4 +1,5 @@
 #include "core/camera_rig.hpp"
+#include "core/car.hpp"
 #include "core/map/building_shape.hpp"
 #include "core/map/city_map.hpp"
 #include "core/world.hpp"
@@ -6,6 +7,7 @@
 #include <doctest/doctest.h>
 
 #include <cmath>
+#include <limits>
 #include <numbers>
 
 using namespace haganav::core;
@@ -253,5 +255,107 @@ TEST_CASE("followFocus does not move with no time or bad time") {
         const Vec2 result = followFocus(focus, target, dt);
         CHECK(result.x == focus.x);
         CHECK(result.y == focus.y);
+    }
+}
+
+// --- The driving camera ------------------------------------------------------
+
+TEST_CASE("speedZoomDistance is the base at rest and 36 m more at top speed") {
+    CHECK(speedZoomDistance(kCameraStartDistance, 0.0F) == kCameraStartDistance);
+    CHECK(speedZoomDistance(90.0F, 0.0F) == 90.0F);
+    // The user's numbers: 1.2 m per m/s, so 45 m becomes about 81 m.
+    CHECK(speedZoomDistance(kCameraStartDistance, kCarTopSpeed) ==
+          doctest::Approx(kCameraStartDistance + 36.0F));
+    CHECK(speedZoomDistance(100.0F, 10.0F) == doctest::Approx(112.0F));
+    // The zoom limits still hold.
+    CHECK(speedZoomDistance(kCameraMaxDistance - 5.0F, kCarTopSpeed) == kCameraMaxDistance);
+    CHECK(speedZoomDistance(1.0F, 0.0F) == kCameraMinDistance);
+    // A speed that is negative or NaN adds nothing.
+    CHECK(speedZoomDistance(60.0F, -10.0F) == 60.0F);
+    CHECK(speedZoomDistance(60.0F, std::nanf("")) == 60.0F);
+}
+
+TEST_CASE("leadFocus looks half a second ahead, but never more than 12 m") {
+    // 8 m/s east for 0.5 s is 4 m.
+    const Vec2 slow = leadFocus({10.0F, 20.0F}, {8.0F, 0.0F});
+    CHECK(slow.x == doctest::Approx(14.0F));
+    CHECK(slow.y == doctest::Approx(20.0F));
+    // A stopped car: the camera aims right at it.
+    const Vec2 stopped = leadFocus({10.0F, 20.0F}, {0.0F, 0.0F});
+    CHECK(stopped.x == 10.0F);
+    CHECK(stopped.y == 20.0F);
+    // Top speed south: 15 m ahead is too far, so the lead stops at 12 m.
+    const Vec2 fast = leadFocus({10.0F, 20.0F}, {0.0F, -kCarTopSpeed});
+    CHECK(fast.x == doctest::Approx(10.0F));
+    CHECK(fast.y == doctest::Approx(20.0F - kCameraMaxLead));
+    // The cap keeps the direction, also on a diagonal.
+    const Vec2 diagonal = leadFocus({0.0F, 0.0F}, {-25.0F, 25.0F});
+    CHECK(distanceBetween({0.0F, 0.0F}, diagonal) == doctest::Approx(kCameraMaxLead));
+    CHECK(diagonal.x == doctest::Approx(-diagonal.y));
+    CHECK(diagonal.x < 0.0F);
+}
+
+TEST_CASE("leadFocus gives no lead for a velocity that is not finite") {
+    const Vec2 position{3.0F, -4.0F};
+    const float inf = std::numeric_limits<float>::infinity();
+    for (const Vec2 velocity : {Vec2{std::nanf(""), 1.0F}, Vec2{inf, 0.0F}, Vec2{1.0F, -inf}}) {
+        const Vec2 focus = leadFocus(position, velocity);
+        CHECK(focus.x == position.x);
+        CHECK(focus.y == position.y);
+    }
+}
+
+TEST_CASE("the zoom trails the car's speed longer than the focus trails the player") {
+    static_assert(kCameraZoomLag > kCameraFollowLag);
+    // After one lag of time, 1 - 1/e (about 63%) of the gap is closed.
+    CHECK(followZoomSpeed(0.0F, kCarTopSpeed, kCameraZoomLag) ==
+          doctest::Approx(kCarTopSpeed * (1.0F - std::exp(-1.0F))));
+    // Two steps close the same gap as one step twice as long.
+    const float twoSteps =
+        followZoomSpeed(followZoomSpeed(0.0F, 20.0F, kTestStep), 20.0F, kTestStep);
+    CHECK(twoSteps == doctest::Approx(followZoomSpeed(0.0F, 20.0F, 2.0F * kTestStep)));
+}
+
+TEST_CASE("followZoomSpeed gets closer every step and never overshoots, up or down") {
+    struct Case {
+        float start;
+        float target;
+    };
+    // Speeding up from rest, then a hard brake back to rest.
+    for (const Case c : {Case{0.0F, kCarTopSpeed}, Case{kCarTopSpeed, 0.0F}}) {
+        CAPTURE(c.start);
+        const float start = c.start;
+        const float target = c.target;
+        float zoomSpeed = start;
+        for (int i = 0; i < 600; ++i) {
+            const float next = followZoomSpeed(zoomSpeed, target, kTestStep);
+            if (zoomSpeed != target) {
+                CHECK(std::abs(target - next) < std::abs(target - zoomSpeed));
+            }
+            // Never past the target: it stays between the start and the target.
+            CHECK(next >= std::min(start, target));
+            CHECK(next <= std::max(start, target));
+            zoomSpeed = next;
+        }
+        CHECK(zoomSpeed == target); // 10 s is plenty, and the snap makes it exact
+    }
+}
+
+TEST_CASE("followZoomSpeed stays finite for bad input and does not move with no time") {
+    const float nan = std::nanf("");
+    const float inf = std::numeric_limits<float>::infinity();
+    // A broken car speed counts as 0, so the zoom glides down.
+    const float fromNan = followZoomSpeed(20.0F, nan, kTestStep);
+    CHECK(std::isfinite(fromNan));
+    CHECK(fromNan < 20.0F);
+    CHECK(fromNan > 0.0F);
+    CHECK(std::isfinite(followZoomSpeed(20.0F, inf, kTestStep)));
+    // A broken zoom speed starts again from 0.
+    CHECK(std::isfinite(followZoomSpeed(nan, 20.0F, kTestStep)));
+    CHECK(followZoomSpeed(nan, nan, kTestStep) == 0.0F);
+    CHECK(followZoomSpeed(-inf, 0.0F, kTestStep) == 0.0F);
+    // No time or bad time: nothing moves.
+    for (const float dt : {0.0F, -1.0F, nan}) {
+        CHECK(followZoomSpeed(5.0F, 25.0F, dt) == 5.0F);
     }
 }

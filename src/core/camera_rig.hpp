@@ -86,4 +86,52 @@ inline constexpr float kCameraSnapDistance = 0.001F; // meters (1 mm)
 // stays deterministic. A `dt` that is zero, negative, or NaN moves nothing.
 [[nodiscard]] Vec2 followFocus(Vec2 focus, Vec2 target, float dt);
 
+// --- The driving camera (#160) ---
+// While the player drives, the camera rises as the car speeds up and looks
+// a little ahead of it. So a fast driver sees what is coming in time.
+
+// How many meters the camera rises for each meter per second of car speed.
+// At the car's top speed (30 m/s) that is 36 m: from the 45 m start, 81 m.
+inline constexpr float kSpeedZoomPerMps = 1.2F;
+
+// The camera looks at the spot the car reaches in this many seconds, if it
+// keeps its velocity.
+inline constexpr float kCameraLeadSeconds = 0.5F;
+
+// The look-ahead is never longer than this. At top speed, 0.5 s is 15 m, so
+// the cap holds it to 12 m. The closest zoom sees about 48 m of ground from
+// the top of the screen to the bottom, so the car stays well inside the view.
+inline constexpr float kCameraMaxLead = 12.0F; // meters
+
+// How far the zoom trails the car's speed, in seconds. It works like
+// kCameraFollowLag, but it is longer, so a hard brake or a crash does not
+// snap the view down.
+inline constexpr float kCameraZoomLag = 0.8F;
+
+// When the zoom's speed is this close to the car's speed, it jumps the rest
+// of the way. Like kCameraSnapDistance, it stops float rounding from leaving
+// the zoom a hair short forever.
+inline constexpr float kZoomSpeedSnap = 0.001F; // meters per second
+
+// The camera distance for a car moving at `speed` meters per second: the
+// `baseDistance` (the zoom the mouse wheel picked) plus kSpeedZoomPerMps
+// meters for each meter per second. The result stays inside the zoom
+// limits. A speed that is zero, negative or NaN adds nothing.
+[[nodiscard]] float speedZoomDistance(float baseDistance, float speed);
+
+// The ground point the camera aims at for a car at `position` that moves
+// at `velocity` (meters per second): kCameraLeadSeconds ahead, but at most
+// kCameraMaxLead meters from `position`. A velocity that is not finite
+// gives no look-ahead.
+[[nodiscard]] Vec2 leadFocus(Vec2 position, Vec2 velocity);
+
+// The zoom does not follow the car's speed at once. It follows a "zoom
+// speed" that trails the real speed, and speedZoomDistance() turns that
+// into a distance. This moves the zoom speed toward `carSpeed` for `dt`
+// seconds of game time, the way followFocus() moves the focus, but with
+// the lag kCameraZoomLag. It never steps past `carSpeed`.
+// A speed that is NaN or infinite counts as 0, so a broken number never
+// reaches the zoom. A `dt` that is zero, negative, or NaN moves nothing.
+[[nodiscard]] float followZoomSpeed(float zoomSpeed, float carSpeed, float dt);
+
 } // namespace haganav::core

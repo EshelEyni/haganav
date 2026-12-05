@@ -280,7 +280,10 @@ void World::update(const InputState& input) {
     if (input.toggleFreeCamera) {
         freeCamera_ = !freeCamera_;
     }
-    cameraDistance_ = applyZoom(cameraDistance_, input.zoom);
+    // The wheel sets the base distance. The speed zoom is added on top of
+    // it after the physics step. So a notch of the wheel still acts at
+    // once, even at speed.
+    cameraBaseDistance_ = applyZoom(cameraBaseDistance_, input.zoom);
 
     // In free camera the keys move the camera, so the player gets no move,
     // no drive input and no E.
@@ -297,6 +300,16 @@ void World::update(const InputState& input) {
         stepOnFoot(freeCamera_ ? Vec2{} : input.move, input.run);
     }
 
+    // The driven car's velocity after the step. On foot and in free camera
+    // it counts as zero. The camera then aims right at the player, and the
+    // zoom glides back to the base distance.
+    Vec2 carVelocity{};
+    if (playerCar_ && !freeCamera_) {
+        carVelocity = cars_.velocity(physics_, *playerCar_);
+    }
+    zoomSpeed_ = followZoomSpeed(zoomSpeed_, speedOf(carVelocity), kStep);
+    cameraDistance_ = speedZoomDistance(cameraBaseDistance_, zoomSpeed_);
+
     if (freeCamera_) {
         // clampMove() keeps a diagonal pan as fast as a straight one.
         const Vec2 pan = clampMove(input.move);
@@ -304,10 +317,11 @@ void World::update(const InputState& input) {
         cameraFocus_ = {cameraFocus_.x + (pan.x * speed * kStep),
                         cameraFocus_.y + (pan.y * speed * kStep)};
     } else {
-        cameraFocus_ = followFocus(cameraFocus_, playerPosition_, kStep);
+        cameraFocus_ = followFocus(cameraFocus_, leadFocus(playerPosition_, carVelocity), kStep);
     }
-    // The player stays inside the area, so the follow camera does too. The
-    // clamp still guards the free camera and any float rounding.
+    // The player stays inside the area, but the look-ahead can point past
+    // its edge. The clamp keeps the camera inside. It also guards the free
+    // camera and any float rounding.
     cameraFocus_ = clampToBox(cameraFocus_, areaMin_, areaMax_);
     ++tick_;
 }
@@ -416,7 +430,9 @@ std::optional<Vec2> World::findExitSpot(std::size_t i) const {
 
 void World::placeCamera(Vec2 focus, float distance) {
     cameraFocus_ = clampToBox(focus, areaMin_, areaMax_);
-    cameraDistance_ = std::clamp(distance, kCameraMinDistance, kCameraMaxDistance);
+    cameraBaseDistance_ = std::clamp(distance, kCameraMinDistance, kCameraMaxDistance);
+    zoomSpeed_ = 0.0F;
+    cameraDistance_ = cameraBaseDistance_;
     previousCameraFocus_ = cameraFocus_;
     previousCameraDistance_ = cameraDistance_;
 }

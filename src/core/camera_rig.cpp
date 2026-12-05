@@ -72,4 +72,42 @@ Vec2 followFocus(Vec2 focus, Vec2 target, float dt) {
     return {focus.x + (gap.x * fraction), focus.y + (gap.y * fraction)};
 }
 
+float speedZoomDistance(float baseDistance, float speed) {
+    // "speed > 0" is false for NaN, so a broken speed adds nothing.
+    const float extra = speed > 0.0F ? speed * kSpeedZoomPerMps : 0.0F;
+    return std::clamp(baseDistance + extra, kCameraMinDistance, kCameraMaxDistance);
+}
+
+Vec2 leadFocus(Vec2 position, Vec2 velocity) {
+    Vec2 lead{velocity.x * kCameraLeadSeconds, velocity.y * kCameraLeadSeconds};
+    const float length = std::hypot(lead.x, lead.y);
+    if (!std::isfinite(length)) {
+        return position; // a NaN or infinite velocity has no clear direction
+    }
+    if (length > kCameraMaxLead) {
+        // Shrink the lead to the cap, but keep its direction.
+        const float scale = kCameraMaxLead / length;
+        lead = {lead.x * scale, lead.y * scale};
+    }
+    return {position.x + lead.x, position.y + lead.y};
+}
+
+float followZoomSpeed(float zoomSpeed, float carSpeed, float dt) {
+    const auto finiteOrZero = [](float value) { return std::isfinite(value) ? value : 0.0F; };
+    const float from = finiteOrZero(zoomSpeed);
+    const float to = finiteOrZero(carSpeed);
+    if (std::abs(to - from) <= kZoomSpeedSnap) {
+        return to;
+    }
+    if (!(dt > 0.0F)) {
+        return from; // also true for a NaN dt
+    }
+    // The same exponential smoothing as followFocus(), with a longer lag.
+    const float fraction = 1.0F - std::exp(-dt / kCameraZoomLag);
+    const float next = from + ((to - from) * fraction);
+    // The fraction is below 1, so in exact math `next` lies between `from`
+    // and `to`. The clamp makes sure float rounding cannot push it past.
+    return std::clamp(next, std::min(from, to), std::max(from, to));
+}
+
 } // namespace haganav::core
