@@ -540,6 +540,137 @@ Parts buildLines(const CityMap& map, std::span<const Piece> pieces) {
     return parts;
 }
 
+// ---- zebra crossings --------------------------------------------------------
+
+// A Sidewalk link that a crossing end may join, with the box around it,
+// grown by kCrossingReach. An end outside the box is too far from the link.
+struct Candidate {
+    std::size_t link = 0;
+    GrowingBox reach;
+};
+
+// The point of a link nearest to a crossing end.
+struct LineHit {
+    std::size_t link = 0;
+    float station = 0.0F; // meters along the link
+    float distance = 0.0F;
+};
+
+// The point nearest to `p` on the candidate links, if one is within
+// kCrossingReach. On a tie, the candidate listed first wins.
+std::optional<LineHit> nearestLine(const Parts& parts, std::span<const Candidate> candidates,
+                                   Vec2 p) {
+    std::optional<LineHit> best;
+    for (const Candidate& candidate : candidates) {
+        if (!candidate.reach.contains(p)) {
+            continue; // a quick test that skips most links
+        }
+        const std::size_t i = candidate.link;
+        const Line line = makeLine(parts.links[i].points);
+        for (std::size_t k = 0; k + 1 < line.points.size(); ++k) {
+            const Vec2 a = line.points[k];
+            const Vec2 b = line.points[k + 1];
+            const float t = closestOnSegment(p, a, b);
+            const float distance = lengthOf(sub(p, lerp(a, b, t)));
+            if (distance <= kCrossingReach && (!best || distance < best->distance)) {
+                best = LineHit{i, lerp(line.stations[k], line.stations[k + 1], t), distance};
+            }
+        }
+    }
+    return best;
+}
+
+// Where crossings join one Sidewalk link: each station, with its node.
+using Cuts = std::vector<std::pair<float, std::size_t>>;
+
+// The node where a crossing joins a link at `hit`. At an end of the link,
+// that is the end's own node. Elsewhere it is a new node, which a cut within
+// kSamePoint shares.
+std::size_t joinNode(Parts& parts, std::vector<Cuts>& cuts, const LineHit& hit) {
+    const WalkLink& link = parts.links[hit.link];
+    const Line line = makeLine(link.points);
+    if (hit.station <= kSamePoint) {
+        return link.from;
+    }
+    if (hit.station >= line.length() - kSamePoint) {
+        return link.to;
+    }
+    for (const auto& [station, node] : cuts[hit.link]) {
+        if (std::abs(station - hit.station) <= kSamePoint) {
+            return node;
+        }
+    }
+    const std::size_t node = parts.addNode(pointAt(line, hit.station));
+    cuts[hit.link].emplace_back(hit.station, node);
+    return node;
+}
+
+// Adds a Crossing link for each zebra that has a Sidewalk line of its road
+// near both ends (see buildWalkNetwork), and splits those lines where the
+// crossings join them. The Crossing links come last.
+void addCrossings(const CityMap& map, std::span<const ZebraCrossing> zebras, Parts& parts) {
+    // The Sidewalk links of each road, so a crossing only looks at its own road.
+    std::vector<std::vector<Candidate>> sidewalksOf(map.roads.size());
+    for (std::size_t i = 0; i < parts.links.size(); ++i) {
+        const WalkLink& link = parts.links[i];
+        if (link.kind == WalkLinkKind::Sidewalk && link.road < sidewalksOf.size()) {
+            sidewalksOf[link.road].push_back({i, boxOf(link.points).grown(kCrossingReach)});
+        }
+    }
+    std::vector<Cuts> cuts(parts.links.size());
+    std::vector<WalkLink> crossings;
+    for (const ZebraCrossing& zebra : zebras) {
+        if (zebra.road >= map.roads.size()) {
+            continue;
+        }
+        // The middle of the paving, on each side of the road.
+        const float reach = zebra.halfLength + (streetStyle(map.roads[zebra.road]).sidewalk / 2.0F);
+        const Vec2 toSide = scaled(zebra.across, reach);
+        const std::span<const Candidate> candidates = sidewalksOf[zebra.road];
+        const std::optional<LineHit> first =
+            nearestLine(parts, candidates, add(zebra.center, toSide));
+        const std::optional<LineHit> second =
+            nearestLine(parts, candidates, sub(zebra.center, toSide));
+        if (!first || !second) {
+            continue; // an end is too far from a sidewalk line
+        }
+        const std::size_t from = joinNode(parts, cuts, *first);
+        const std::size_t to = joinNode(parts, cuts, *second);
+        if (from == to) {
+            continue;
+        }
+        std::vector<Vec2> points{parts.nodes[from], parts.nodes[to]};
+        const float length = polylineLength(points);
+        crossings.push_back(
+            {from, to, WalkLinkKind::Crossing, std::move(points), length, zebra.road});
+    }
+
+    // Each link with cuts becomes a chain of pieces, from cut to cut.
+    std::vector<WalkLink> links;
+    for (std::size_t i = 0; i < parts.links.size(); ++i) {
+        WalkLink& link = parts.links[i];
+        if (cuts[i].empty()) {
+            links.push_back(std::move(link));
+            continue;
+        }
+        const Line line = makeLine(link.points);
+        std::ranges::sort(cuts[i]);
+        cuts[i].emplace_back(line.length(), link.to); // the last piece ends at the link's end
+        float start = 0.0F;
+        std::size_t from = link.from;
+        for (const auto& [station, node] : cuts[i]) {
+            std::vector<Vec2> points =
+                slice(line, start, station, parts.nodes[from], parts.nodes[node]);
+            const float length = polylineLength(points);
+            links.push_back({from, node, link.kind, std::move(points), length, link.road});
+            start = station;
+            from = node;
+        }
+    }
+    std::ranges::move(crossings, std::back_inserter(links));
+    parts.links = std::move(links);
+}
+
 // ---- solids -----------------------------------------------------------------
 
 // The most samples one segment gets: a segment of 1000 km. A real city has
@@ -630,6 +761,9 @@ void cutAtSolids(const Parts& raw, const CollisionMap& solids, Parts& out) {
                 out.links.back().from = keep(link.from);
                 out.links.back().to = keep(link.to);
                 return;
+            }
+            if (link.kind == WalkLinkKind::Crossing) {
+                return; // half a crossing would end in the road, so it is dropped
             }
             if (s1 - s0 < kMinWalkPiece) {
                 return; // a stub
@@ -729,7 +863,8 @@ std::optional<NetworkPoint> WalkNetwork::nearest(Vec2 position, float maxDistanc
 
 WalkNetwork buildWalkNetwork(const CityMap& map, const CollisionMap& solids) {
     const std::vector<Piece> pieces = findPieces(map);
-    const Parts lines = buildLines(map, pieces);
+    Parts lines = buildLines(map, pieces);
+    addCrossings(map, layoutCrossings(map, findJunctions(map.graph, map.roads)), lines);
     Parts clear;
     cutAtSolids(lines, solids, clear);
     return {std::move(clear.nodes), std::move(clear.links)};

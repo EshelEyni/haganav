@@ -4,11 +4,12 @@
 //
 // Every street with sidewalks gets a line down the middle of the paving, on
 // each side of the road. At each road graph node, the lines of neighboring
-// streets are joined around the street corner. Where a solid (a building, a
-// wall, a tree trunk or a lamp pole) stands on a line, the line is cut.
+// streets are joined around the street corner. At each painted zebra
+// crossing, a link joins the two sides of the street. Where a solid (a
+// building, a wall, a tree trunk or a lamp pole) stands on a line, the line
+// is cut.
 //
-// People walk the lines both ways. A later issue adds the zebra crossings
-// that join the two sides of a street.
+// People walk the lines both ways.
 //
 // This is pure logic with no raylib.
 
@@ -39,12 +40,15 @@ inline constexpr float kMinWalkPiece = 3.0F;
 inline constexpr float kCornerReach = 15.0F;
 // The cells of the grid that nearest() searches, in meters.
 inline constexpr float kWalkGridCell = 16.0F;
+// Each end of a zebra crossing joins the nearest sidewalk line of its road,
+// if that line is this close, in meters. Otherwise the crossing is skipped.
+inline constexpr float kCrossingReach = 1.5F;
 
 // What a link of the walk network is.
 enum class WalkLinkKind : std::uint8_t {
     Sidewalk, // along a sidewalk, in the middle of the paving
     Corner,   // a short join between two sidewalk lines at a road graph node
-    Crossing, // across a road, at a zebra crossing (a later issue adds these)
+    Crossing, // straight across a road, at a painted zebra crossing
 };
 
 // One link: a line people walk along, between two nodes of the network.
@@ -122,19 +126,30 @@ private:
 // - If they cross within kCornerReach of the node, both are cut there, and
 //   the crossing becomes one shared node.
 // - If their ends meet (a straight road split in two), the ends share a node.
-// - Otherwise, a Corner link joins their ends, if it keeps off the road at
-//   the node: no closer to the node than half the narrower road's width. On
-//   the outer side of a bend, it goes round through the sidewalk's mitered
-//   corner. Its road is arm A's road.
+// - Otherwise, a Corner link joins their ends, if it keeps off both roads:
+//   no closer to either arm's center line than half the narrower road's
+//   width. On the outer side of a bend, it goes round through the sidewalk's
+//   mitered corner. Its road is arm A's road.
 // - Otherwise, if the lines meet ahead of both ends (a sharp fork), both are
 //   cut where they really cross, however far out. If they never cross, as
 //   when a piece ends at a nearby node first, both ends stay open.
 // - Otherwise both ends stay open.
 // A dead end (one arm) stays open.
 //
+// Crossings: each zebra crossing that the road paint shows (layoutCrossings)
+// gets a Crossing link. Its two ends are in the middle of the paving on each
+// side: center +/- across * (halfLength + sidewalk / 2). Each end finds the
+// nearest point on a Sidewalk line of the crossing's road, and the line is
+// split there with a new node. (If that point is an end of the line, the
+// line's own node is used.) A straight Crossing link joins the two nodes.
+// When an end is more than kCrossingReach from such a line, the crossing is
+// skipped.
+//
 // Solids: every link is tested every kWalkSampleStep meters. Where a circle
 // of kWalkClearance touches a solid in `solids`, the link is cut. Pieces of a
-// cut link shorter than kMinWalkPiece are dropped.
+// cut link shorter than kMinWalkPiece are dropped. A Crossing link is never
+// cut: if it touches a solid, it is dropped whole, because half a crossing
+// would end in the road.
 //
 // The same map always gives the same network.
 [[nodiscard]] WalkNetwork buildWalkNetwork(const CityMap& map, const CollisionMap& solids);
