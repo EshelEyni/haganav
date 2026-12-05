@@ -41,6 +41,7 @@ add_executable(haganav_tests
     test_sun_shadow.cpp
     test_surface_textures.cpp
     test_title_lines.cpp
+    test_traffic_agent.cpp
     test_traffic_driver.cpp
     test_traffic_path.cpp
     test_traffic_routes.cpp
