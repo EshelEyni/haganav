@@ -98,6 +98,16 @@ Cars and people use muted colors too:
 cars `#6e2a2a` `#b9b8b2` `#2f4d4a` `#33485e` `#7b6334` `#4a4252` `#85898c` `#28282c` `#8f875f` `#a7a49b`,
 clothes `#7a3030` `#c8c4ba` `#3e5568` `#8a7440` `#4f5a3a` `#4a3e58` `#2a2a2e` `#6b6259`.
 
+People on the street (see [People on the street](#people-on-the-street)):
+
+| Part | Colors |
+| --- | --- |
+| Shirts | the 8 clothes colors above |
+| Trousers | `#3e5568` `#2a2a2e` `#4a3e58` `#6b6259` `#4f5a3a` |
+| Skin | `#a87e60` (the player's) `#8a6248` `#c49a7a` `#6e4c38` |
+| Hair | `#3f3128` `#2a2a2e` `#6b6259` (gray) `#5a4a32` |
+| Shoes | `#2a2a2e` |
+
 Car details: headlights `#fff6c8`, tail lights `#d23030`, taxi roof sign `#ffd400`.
 Police cars: body `#f2f4f7` with a `#1f4fd1` stripe.
 
@@ -132,6 +142,34 @@ The player is a simple person made in code from low-poly shapes. No sprite, art 
 - Tree canopies hide what is under them (#77). But the player must stay easy to find.
   So a faint copy of the player, at half opacity, is drawn first, over everything. Then the player is drawn normally.
   The normal player covers the copy wherever the player is in plain view. So the copy only shows under a canopy.
+
+## People on the street
+
+People arrive in M5. A pedestrian is the same low-poly person as the player on foot, made in code.
+No sprite, art, character or pose comes from another game.
+
+- Size: a pedestrian is a **life-size** person. Its physics circle has a 0.3 m radius.
+  So the circle is as wide as the person mesh's shoulders (0.6 m).
+- It is drawn **1.3 times larger**, the same draw factor as the player. So its shoulders are 0.78 m across,
+  about 13 pixels at the 45 m start zoom. The user chose this size (#188).
+- The player is a 1.5 times bigger person to begin with, so it is drawn 1.95 times life size, about 20 pixels.
+  With its orange shirt, the player stays easy to pick out of a crowd.
+- Walk: the same walk as the player. The cycle grows with the figure scale (1.3): about 1.8 m walking and 2.6 m running.
+- Colors: each person picks a shirt, trousers, a skin tone and hair from the people rows in [Palette](#palette).
+  Shoes are always `#2a2a2e`. The trousers never match the shirt.
+  Each part reads its own bits of the person's look number, so the picks do not line up.
+  No pedestrian ever wears the player accent `#c8641c`.
+  Side faces are up to 25% darker than faces that look straight up, as on the player.
+- Knocked down: a car faster than 3 m/s knocks a person down.
+  The person tips backward around the line across its feet, and ends flat on its back.
+  The head points away from the way the person faced. Its limbs rest in the neutral pose while it falls and lies.
+  The light follows the turned faces, so the chest of a lying person is lit like the top of a standing one.
+  The person lies still for 3 s, then gets up.
+- Family-friendly: a knocked-down person is never hurt. It lies flat and then gets up.
+  There is no blood and there are no injury marks.
+- Shadows: pedestrians cast no sun shadow, like the player.
+- Under a tree canopy a pedestrian is hidden, as a parked car is (#77). It gets no faint copy.
+  Only the player and the player's car get one.
 
 ## Cars
 

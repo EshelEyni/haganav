@@ -211,3 +211,31 @@ TEST_CASE("placeMesh turns, grows and moves the person") {
           doctest::Approx(signedVolume(person) * 1.3F * 1.3F * 1.3F).epsilon(1e-3));
     CHECK(big.positions.size() == person.positions.size());
 }
+
+TEST_CASE("a tipped person turns back on its feet and stays a closed solid") {
+    constexpr float kHalfPi = std::numbers::pi_v<float> / 2.0F;
+    const MeshData standing = buildPersonMesh(0.0F, 0.0F, kPlayerColors);
+    // No tip is exactly the standing person.
+    CHECK(sameMesh(buildTippedPersonMesh(0.0F, 0.0F, kPlayerColors, 0.0F), standing));
+    CHECK(sameMesh(buildTippedPersonMesh(0.3F, 1.0F, kPlayerColors, 0.0F),
+                   buildPersonMesh(0.3F, 1.0F, kPlayerColors)));
+
+    for (const float tip : {0.3F, 0.8F, kHalfPi}) {
+        const MeshData tipped = buildTippedPersonMesh(0.0F, 0.0F, kPlayerColors, tip);
+        CHECK(tipped.triangleCount() == standing.triangleCount());
+        // A turn keeps every face turned outward, so the volume stays.
+        CHECK(signedVolume(tipped) == doctest::Approx(signedVolume(standing)).epsilon(1e-3));
+        // It rests on the ground.
+        CHECK(extentOf(tipped).lowest == doctest::Approx(0.0F));
+    }
+
+    // Lying on its back: low and long, with the head behind the feet (-x).
+    const MeshData lying = buildTippedPersonMesh(0.0F, 0.0F, kPlayerColors, kHalfPi);
+    const Extent e = extentOf(lying);
+    CHECK(e.highest < 0.35F);
+    float lowestX = 0.0F;
+    for (const Vec3 p : lying.positions) {
+        lowestX = std::fmin(lowestX, p.x);
+    }
+    CHECK(lowestX == doctest::Approx(-kPersonHeight).epsilon(0.01));
+}

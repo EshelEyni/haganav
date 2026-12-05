@@ -1,0 +1,503 @@
+#include "core/traffic/routes.hpp"
+
+#include "core/art/mulberry32.hpp"
+#include "core/map/city_map.hpp"
+#include "core/map/mesh_helpers.hpp"
+#include "core/math.hpp"
+#include "core/traffic/lanes.hpp"
+#include "core/traffic/path.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <iterator>
+#include <limits>
+#include <numbers>
+#include <optional>
+#include <span>
+#include <utility>
+#include <vector>
+
+namespace haganav::core {
+
+namespace {
+
+// Points closer than this are one point. A segment needs a direction.
+// lanes.cpp uses the same rule.
+constexpr float kMinSegment = 0.01F;
+
+// kSharpTurnDegrees in radians, the unit std::atan2 works in.
+constexpr float kSharpTurn = kSharpTurnDegrees * std::numbers::pi_v<float> / 180.0F;
+
+// A turn's curve is first drawn as a fine line of short pieces, about this
+// long. The fine line is what gets measured and sampled.
+constexpr float kFinePiece = 0.1F; // meters
+constexpr int kMaxFinePieces = 4096;
+
+constexpr float kInfinity = std::numeric_limits<float>::infinity();
+
+// + when b points to the left of a.
+float cross(Vec2 a, Vec2 b) {
+    return (a.x * b.y) - (a.y * b.x);
+}
+
+// How far a car turns to go from direction a to direction b, in radians:
+// 0 is straight on, pi is a U-turn. Left and right count the same.
+float turnAngle(Vec2 a, Vec2 b) {
+    return std::abs(std::atan2(cross(a, b), dot(a, b)));
+}
+
+// The distance along a line from its first point to each of its points.
+std::vector<float> stationsOf(std::span<const Vec2> line) {
+    std::vector<float> stations;
+    stations.reserve(line.size());
+    float total = 0.0F;
+    for (std::size_t i = 0; i < line.size(); ++i) {
+        if (i > 0) {
+            total += lengthOf(sub(line[i], line[i - 1]));
+        }
+        stations.push_back(total);
+    }
+    return stations;
+}
+
+// A place on a line: a point, and the way the line runs there.
+struct LinePlace {
+    Vec2 point;
+    Vec2 direction; // one meter long
+};
+
+// The place `station` meters along the line. At a corner point, a station
+// could belong to the segment before the corner or the one after it.
+// `arriving` picks the one before, which is the way a car comes in.
+LinePlace placeAt(std::span<const Vec2> line, std::span<const float> stations, float station,
+                  bool arriving) {
+    std::size_t segment = 0;
+    for (std::size_t i = 0; i + 1 < line.size(); ++i) {
+        if (stations[i + 1] - stations[i] < kMinSegment) {
+            continue; // too short to have a direction
+        }
+        segment = i; // the last real segment so far: a station past the end uses it
+        const bool inside = arriving ? station <= stations[i + 1] : station < stations[i + 1];
+        if (inside) {
+            break;
+        }
+    }
+    const Vec2 a = line[segment];
+    const Vec2 b = line[segment + 1];
+    const float segmentLength = stations[segment + 1] - stations[segment];
+    if (!(segmentLength > 0.0F)) {
+        return {.point = a, .direction = {}}; // a line with no length has no direction
+    }
+    const float t = (station - stations[segment]) / segmentLength;
+    // lerp() at t = 1 can miss b by a rounding error. A route joins paths at
+    // these points, so a corner point is taken exactly.
+    Vec2 point = b;
+    if (t <= 0.0F) {
+        point = a;
+    } else if (t < 1.0F) {
+        point = lerp(a, b, t);
+    }
+    return {.point = point, .direction = unit(sub(b, a))};
+}
+
+// The point `station` meters along the line, kept to the line's two ends.
+// It finds the segment by binary search, so a long line stays fast.
+Vec2 pointAt(std::span<const Vec2> line, std::span<const float> stations, float station) {
+    // std::ranges::upper_bound finds the first station past `station`. The
+    // segment that holds `station` ends there.
+    const auto next = std::ranges::upper_bound(stations, station);
+    if (next == stations.begin()) {
+        return line.front();
+    }
+    if (next == stations.end()) {
+        return line.back();
+    }
+    const auto i = static_cast<std::size_t>(std::distance(stations.begin(), next));
+    const float t = (station - stations[i - 1]) / (stations[i] - stations[i - 1]);
+    return lerp(line[i - 1], line[i], t);
+}
+
+// Where an edge's lane path starts and ends, and which way the lane runs
+// at each end.
+struct LaneEnds {
+    LinePlace start;
+    LinePlace end;
+};
+
+std::optional<LaneEnds> laneEnds(const Routes& routes, std::size_t edge) {
+    const std::optional<LaneTrim> trim = routes.trim(edge);
+    if (!trim) {
+        return std::nullopt;
+    }
+    const std::vector<Vec2>& points = routes.lanes()[edge].points;
+    const std::vector<float> stations = stationsOf(points);
+    return LaneEnds{.start = placeAt(points, stations, trim->start, false),
+                    .end = placeAt(points, stations, trim->end, true)};
+}
+
+// The part of a lane between its trim's start and end. Its two end points
+// are the same as laneEnds() gives, to the last bit. So the lane path and
+// the turn paths on either side of it meet with no gap.
+std::vector<Vec2> trimmedLine(std::span<const Vec2> points, std::span<const float> stations,
+                              LaneTrim trim) {
+    std::vector<Vec2> line{placeAt(points, stations, trim.start, false).point};
+    if (trim.end <= trim.start) {
+        return line; // a lane too short for its setbacks: just its middle point
+    }
+    // The lane's own corner points in between. One right next to a cut, or
+    // right on top of the point before it, would make a tiny segment.
+    for (std::size_t i = 1; i + 1 < points.size(); ++i) {
+        const bool between =
+            stations[i] > trim.start + kMinSegment && stations[i] < trim.end - kMinSegment;
+        if (between && lengthOf(sub(points[i], line.back())) >= kMinSegment) {
+            line.push_back(points[i]);
+        }
+    }
+    line.push_back(placeAt(points, stations, trim.end, true).point);
+    return line;
+}
+
+// The same line with points added, so no gap is longer than kPathStep.
+// Every point of the line stays, so its shape does not change at all.
+std::vector<Vec2> densified(std::span<const Vec2> line) {
+    std::vector<Vec2> dense;
+    if (line.empty()) {
+        return dense;
+    }
+    dense.push_back(line.front());
+    for (std::size_t i = 1; i < line.size(); ++i) {
+        const Vec2 a = line[i - 1];
+        const Vec2 b = line[i];
+        const int pieces =
+            std::max(1, static_cast<int>(std::ceil(lengthOf(sub(b, a)) / kPathStep)));
+        for (int k = 1; k < pieces; ++k) {
+            dense.push_back(lerp(a, b, static_cast<float>(k) / static_cast<float>(pieces)));
+        }
+        dense.push_back(b);
+    }
+    return dense;
+}
+
+// The radius of the circle through three points, in meters.
+float radiusThrough(Vec2 a, Vec2 b, Vec2 c) {
+    const float ab = lengthOf(sub(b, a));
+    const float bc = lengthOf(sub(c, b));
+    const float ca = lengthOf(sub(a, c));
+    if (ab < kMinSegment || bc < kMinSegment) {
+        return kInfinity; // at a path's end: nothing on one side to bend toward
+    }
+    if (ca < kMinSegment) {
+        return 0.0F; // the path folds straight back: the tightest curve there is
+    }
+    // The circle through a triangle's corners has radius
+    // (product of the sides) / (4 * area). The cross product is twice the area.
+    const float twiceArea = std::abs(cross(sub(b, a), sub(c, a)));
+    if (twiceArea <= 0.0F) {
+        return kInfinity; // a straight line: a circle so big it never bends
+    }
+    return ab * bc * ca / (2.0F * twiceArea);
+}
+
+// Gives each point of the line its speed cap. See kLateralAccel in the header.
+std::vector<PathPoint> withCaps(std::span<const Vec2> line, float limit) {
+    const std::vector<float> stations = stationsOf(line);
+    const float length = stations.empty() ? 0.0F : stations.back();
+    std::vector<PathPoint> path;
+    path.reserve(line.size());
+    for (std::size_t i = 0; i < line.size(); ++i) {
+        const Vec2 before = pointAt(line, stations, std::max(stations[i] - kCurveReach, 0.0F));
+        const Vec2 after = pointAt(line, stations, std::min(stations[i] + kCurveReach, length));
+        // sqrt(kLateralAccel * infinity) is infinity, so a straight line
+        // keeps the plain limit.
+        const float corner = std::sqrt(kLateralAccel * radiusThrough(before, line[i], after));
+        path.push_back(
+            {.point = line[i], .maxSpeed = std::min(limit, std::max(kMinCornerSpeed, corner))});
+    }
+    return path;
+}
+
+// A cubic Bezier curve at t, from 0 (the first control point) to 1 (the
+// last). Each weight says how hard one control point pulls the curve at t.
+// The four weights always add up to 1.
+Vec2 bezierAt(const std::array<Vec2, 4>& controls, float t) {
+    const float u = 1.0F - t;
+    const Vec2 first = add(scaled(controls[0], u * u * u), scaled(controls[1], 3.0F * u * u * t));
+    const Vec2 second = add(scaled(controls[2], 3.0F * u * t * t), scaled(controls[3], t * t * t));
+    return add(first, second);
+}
+
+// The turn's curve, as points evenly spaced along it, at most kPathStep
+// apart. The first and last points are exactly `start` and `end`.
+std::vector<Vec2> turnLine(LinePlace start, LinePlace end) {
+    // Each inner control point lies along its lane's direction. So the curve
+    // leaves the in-lane and meets the out-lane with no kink.
+    const float handle = kTurnHandle * lengthOf(sub(end.point, start.point));
+    const std::array<Vec2, 4> controls{start.point,
+                                       add(start.point, scaled(start.direction, handle)),
+                                       sub(end.point, scaled(end.direction, handle)), end.point};
+
+    // Equal steps of t do not give equal steps along the curve. So first
+    // draw the curve as a fine line, then walk along that line in equal
+    // steps. The curve is never longer than its control polygon, so this
+    // many pieces makes each piece at most kFinePiece long.
+    const float polygon = lengthOf(sub(controls[1], controls[0])) +
+                          lengthOf(sub(controls[2], controls[1])) +
+                          lengthOf(sub(controls[3], controls[2]));
+    const int finePieces =
+        std::clamp(static_cast<int>(std::ceil(polygon / kFinePiece)), 1, kMaxFinePieces);
+    std::vector<Vec2> fine;
+    fine.reserve(static_cast<std::size_t>(finePieces) + 1);
+    for (int k = 0; k <= finePieces; ++k) {
+        fine.push_back(bezierAt(controls, static_cast<float>(k) / static_cast<float>(finePieces)));
+    }
+    const std::vector<float> stations = stationsOf(fine);
+    const float length = stations.back();
+
+    const int pieces = std::max(1, static_cast<int>(std::ceil(length / kPathStep)));
+    std::vector<Vec2> line{start.point};
+    line.reserve(static_cast<std::size_t>(pieces) + 1);
+    for (int k = 1; k < pieces; ++k) {
+        const float station = length * static_cast<float>(k) / static_cast<float>(pieces);
+        line.push_back(pointAt(fine, stations, station));
+    }
+    line.push_back(end.point);
+    return line;
+}
+
+// True when every point is a finite number.
+bool allFinite(std::span<const Vec2> points) {
+    return std::ranges::all_of(points, [](Vec2 p) { return isFinite(p); });
+}
+
+} // namespace
+
+Routes::Routes(const CityMap& map, std::vector<Lane> lanes)
+    : lanes_(std::move(lanes)), edges_(map.graph.edges), facts_(edges_.size()),
+      outEdges_(map.graph.nodes.size()), setbacks_(map.graph.nodes.size(), 0.0F) {
+    const std::size_t nodeCount = map.graph.nodes.size();
+    std::vector<std::vector<std::size_t>> inEdges(nodeCount);
+    std::vector<float> laneLengths(edges_.size(), 0.0F);
+    std::vector<Vec2> firstDirections(edges_.size());
+    std::vector<Vec2> lastDirections(edges_.size());
+
+    // 1. Keep each edge whose lane is fit to drive on.
+    for (std::size_t e = 0; e < edges_.size(); ++e) {
+        const RoadEdge& edge = edges_[e];
+        if (edge.from >= nodeCount || edge.to >= nodeCount || e >= lanes_.size()) {
+            continue;
+        }
+        const Lane& lane = lanes_[e];
+        // A speed cap must be a finite number, or the driver holds the car
+        // still. So a lane with no proper limit cannot be driven.
+        const bool limitOk = std::isfinite(lane.speedLimit) && lane.speedLimit > 0.0F;
+        if (lane.edge != e || lane.points.size() < 2 || !limitOk || !allFinite(lane.points)) {
+            continue;
+        }
+        const std::vector<float> stations = stationsOf(lane.points);
+        const float length = stations.back();
+        if (!std::isfinite(length) || length < kMinSegment) {
+            continue;
+        }
+        facts_[e].hasLane = true;
+        laneLengths[e] = length;
+        firstDirections[e] = placeAt(lane.points, stations, 0.0F, false).direction;
+        lastDirections[e] = placeAt(lane.points, stations, length, true).direction;
+        outEdges_[edge.from].push_back(e);
+        inEdges[edge.to].push_back(e);
+    }
+
+    // 2. Find each edge's reverse: the same road, back the other way. On a
+    // closed road with two nodes, two edges of the road go from `to` back to
+    // `from`. One goes on around the loop, and the other turns back along
+    // the same stretch. The one that turns back starts out pointing the
+    // most against the way this edge arrives.
+    for (std::size_t e = 0; e < edges_.size(); ++e) {
+        if (!facts_[e].hasLane) {
+            continue;
+        }
+        float mostAgainst = 0.0F; // a pair whose lanes do not run opposite ways never counts
+        for (const std::size_t f : outEdges_[edges_[e].to]) {
+            if (f == e || edges_[f].road != edges_[e].road || edges_[f].to != edges_[e].from) {
+                continue;
+            }
+            const float along = dot(lastDirections[e], firstDirections[f]);
+            if (along < mostAgainst) {
+                mostAgainst = along;
+                facts_[e].reverse = f;
+            }
+        }
+    }
+
+    // 3. Each node's setback. An edge and its reverse are one arm, so each
+    // pair is counted once: as the edge that leaves the node.
+    for (std::size_t node = 0; node < nodeCount; ++node) {
+        const std::vector<std::size_t>& out = outEdges_[node];
+        const auto pairs = std::ranges::count_if(
+            out, [this](std::size_t e) { return facts_[e].reverse.has_value(); });
+        const std::size_t arms =
+            out.size() + inEdges[node].size() - static_cast<std::size_t>(pairs);
+        if (arms >= 3) {
+            float widest = 0.0F;
+            const auto widen = [&](std::span<const std::size_t> edgeList) {
+                for (const std::size_t e : edgeList) {
+                    const std::size_t road = edges_[e].road;
+                    if (road < map.roads.size() && std::isfinite(map.roads[road].width)) {
+                        widest = std::max(widest, map.roads[road].width);
+                    }
+                }
+            };
+            widen(out);
+            widen(inEdges[node]);
+            setbacks_[node] = std::clamp((widest / 2.0F) + kJunctionSetbackExtra,
+                                         kMinJunctionSetback, kMaxJunctionSetback);
+        } else if (arms == 2) {
+            setbacks_[node] = kTwoArmSetback;
+        }
+    }
+
+    // 4. Each lane's trim, from the setbacks at its two ends.
+    for (std::size_t e = 0; e < edges_.size(); ++e) {
+        if (!facts_[e].hasLane) {
+            continue;
+        }
+        const float length = laneLengths[e];
+        const float startCut = setbacks_[edges_[e].from];
+        const float endCut = setbacks_[edges_[e].to];
+        if (length < startCut + endCut + kMinTrimmedLane) {
+            facts_[e].trim = {.start = length / 2.0F, .end = length / 2.0F};
+        } else {
+            facts_[e].trim = {.start = startCut, .end = length - endCut};
+        }
+    }
+
+    // 5. Which edges are usable. Start with every edge open to AI cars.
+    // Then take away each edge with no usable way on (other than its own
+    // reverse). Taking one away can leave an edge that leads into it with
+    // no way on, so that edge is checked again. It ends when nothing
+    // changes. The order of the checks does not change the answer: an edge
+    // is only taken away once every way on from it is gone.
+    const auto hasWayOn = [this](std::size_t e) {
+        const std::optional<std::size_t> reverse = facts_[e].reverse;
+        return std::ranges::any_of(outEdges_[edges_[e].to], [&](std::size_t next) {
+            const bool isReverse = reverse.has_value() && next == *reverse;
+            return !isReverse && facts_[next].usable;
+        });
+    };
+    std::vector<std::size_t> toCheck;
+    for (std::size_t e = 0; e < edges_.size(); ++e) {
+        facts_[e].usable = facts_[e].hasLane && lanes_[e].aiAllowed;
+        if (facts_[e].usable) {
+            toCheck.push_back(e);
+        }
+    }
+    while (!toCheck.empty()) {
+        const std::size_t e = toCheck.back();
+        toCheck.pop_back();
+        if (!facts_[e].usable || hasWayOn(e)) {
+            continue;
+        }
+        facts_[e].usable = false;
+        for (const std::size_t before : inEdges[edges_[e].from]) {
+            if (facts_[before].usable) {
+                toCheck.push_back(before);
+            }
+        }
+    }
+}
+
+std::span<const std::size_t> Routes::outEdges(std::size_t node) const {
+    if (node >= outEdges_.size()) {
+        return {};
+    }
+    return outEdges_[node];
+}
+
+float Routes::setback(std::size_t node) const {
+    return node < setbacks_.size() ? setbacks_[node] : 0.0F;
+}
+
+bool Routes::usable(std::size_t edge) const {
+    return edge < facts_.size() && facts_[edge].usable;
+}
+
+std::optional<std::size_t> Routes::reverseOf(std::size_t edge) const {
+    if (edge >= facts_.size()) {
+        return std::nullopt;
+    }
+    return facts_[edge].reverse;
+}
+
+std::optional<LaneTrim> Routes::trim(std::size_t edge) const {
+    if (edge >= facts_.size() || !facts_[edge].hasLane) {
+        return std::nullopt;
+    }
+    return facts_[edge].trim;
+}
+
+std::vector<PathPoint> lanePath(const Routes& routes, std::size_t edge) {
+    const std::optional<LaneTrim> trim = routes.trim(edge);
+    if (!trim) {
+        return {};
+    }
+    const Lane& lane = routes.lanes()[edge];
+    const std::vector<float> stations = stationsOf(lane.points);
+    return withCaps(densified(trimmedLine(lane.points, stations, *trim)), lane.speedLimit);
+}
+
+std::vector<PathPoint> turnPath(const Routes& routes, std::size_t inEdge, std::size_t outEdge) {
+    const std::optional<LaneEnds> in = laneEnds(routes, inEdge);
+    const std::optional<LaneEnds> out = laneEnds(routes, outEdge);
+    if (!in || !out || routes.edges()[inEdge].to != routes.edges()[outEdge].from) {
+        return {};
+    }
+    float limit = std::min(routes.lanes()[inEdge].speedLimit, routes.lanes()[outEdge].speedLimit);
+    if (turnAngle(in->end.direction, out->start.direction) > kSharpTurn) {
+        limit = std::min(limit, kSharpTurnSpeed);
+    }
+    return withCaps(turnLine(in->end, out->start), limit);
+}
+
+std::optional<std::size_t> pickNextEdge(const Routes& routes, std::size_t edge, Mulberry32& rng) {
+    const std::optional<LaneEnds> in = laneEnds(routes, edge);
+    if (!in) {
+        return std::nullopt;
+    }
+    const std::optional<std::size_t> reverse = routes.reverseOf(edge);
+
+    // Each candidate with its weight. A node has only a few arms.
+    std::vector<std::pair<std::size_t, std::size_t>> candidates;
+    std::size_t total = 0;
+    for (const std::size_t next : routes.outEdges(routes.edges()[edge].to)) {
+        const bool isReverse = reverse.has_value() && next == *reverse;
+        if (isReverse || !routes.usable(next)) {
+            continue;
+        }
+        // A usable edge always has a lane, so laneEnds() gives a value here.
+        const std::optional<LaneEnds> out = laneEnds(routes, next);
+        if (!out) {
+            continue;
+        }
+        const bool nearlyStraight = turnAngle(in->end.direction, out->start.direction) < kSharpTurn;
+        const std::size_t weight = nearlyStraight ? kStraightWeight : kTurnWeight;
+        candidates.emplace_back(next, weight);
+        total += weight;
+    }
+    if (total == 0) {
+        return std::nullopt;
+    }
+
+    // Roll a number from 0 to total - 1, then walk the candidates. Each one
+    // takes as many numbers as its weight.
+    std::size_t roll = rng.below(total);
+    for (const auto& [next, weight] : candidates) {
+        if (roll < weight) {
+            return next;
+        }
+        roll -= weight;
+    }
+    return std::nullopt; // not reached: the rolls add up to `total`
+}
+
+} // namespace haganav::core
