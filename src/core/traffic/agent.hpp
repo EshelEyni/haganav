@@ -61,6 +61,15 @@ inline constexpr float kStrandedOffset = 2.0F; // meters
 inline constexpr float kStrandedHeadingDegrees = 60.0F;
 inline constexpr float kStrandedEndGap = 2.0F; // meters
 
+// Why an agent gave up. A test or a debug view can count them.
+enum class StrandCause : std::uint8_t {
+    None,       // not stranded
+    BadInput,   // no lane to follow, or a car that is not a finite number
+    OffPath,    // more than kStrandedOffset from its spot on the path
+    TurnedAway, // the nose more than kStrandedHeadingDegrees from the path
+    DeadEnd,    // stopped at the end of a path with no way on
+};
+
 // A lane in the window, after the one the car is on.
 struct WindowLane {
     std::size_t edge = 0;
@@ -86,6 +95,7 @@ struct TrafficAgent {
     // ends there for good, and the car stops at its end.
     bool pathEnds = false;
     bool stranded = false;
+    StrandCause strandCause = StrandCause::None; // why `stranded` is true
 };
 
 // Starts an agent for a car that stands on `edge`, `station` meters along

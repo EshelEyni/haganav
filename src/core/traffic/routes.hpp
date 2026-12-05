@@ -9,7 +9,7 @@
 //   car has room to turn.
 // - turnPath(): a smooth curve from the end of one lane to the start of the
 //   next one.
-// - pickNextEdge(): which road the car takes at the next node.
+// - pickWayOn(): which road the car takes at the next node.
 //
 // Both paths are PathPoint lists (path.hpp), ready for the traffic driver
 // (driver.hpp). Their points are at most kPathStep apart, and each point has
@@ -50,8 +50,21 @@ inline constexpr float kMaxJunctionSetback = 12.0F;  // meters
 // dead end (1 arm) has no setback at all.
 inline constexpr float kTwoArmSetback = 3.0F; // meters
 
+// A road can bend sharply between two nodes, too. A lane path rounds off
+// each corner sharper than kSharpTurnDegrees with a turn curve. The curve
+// starts this far before the corner and ends this far after it, or less on
+// a short segment.
+inline constexpr float kLaneCornerCut = 3.0F; // meters
+
 // A lane shorter than its two setbacks plus this keeps only its middle point.
+// It is a "one-point lane". Such a lane joins two nodes that are very close,
+// such as the two halves of a junction. A car does not stop and turn at its
+// point. It drives through the lane on one curve, from the lane before it to
+// the lane after it (see WayOn).
 inline constexpr float kMinTrimmedLane = 1.0F; // meters
+
+// The most one-point lanes in a row that one turn drives through.
+inline constexpr std::size_t kMaxThroughLanes = 3;
 
 // --- Paths ----------------------------------------------------------------------
 
@@ -76,15 +89,29 @@ inline constexpr float kCurveReach = 2.0F; // meters
 
 // A turn path that turns more than kSharpTurnDegrees is also capped at
 // kSharpTurnSpeed. A turn under kSharpTurnDegrees counts as "nearly straight" when
-// pickNextEdge() picks a road.
+// pickWayOn() picks a road.
 inline constexpr float kSharpTurnDegrees = 30.0F;
 inline constexpr float kSharpTurnSpeed = 7.0F; // meters per second
+
+// A turn whose curve bends tighter than this anywhere is too tight for an
+// AI car, so no car takes it. The car's own tightest circle has a radius of
+// about 3.7 m. The driver cuts a corner a little, so a car can still follow
+// a short bend that is a bit tighter. But on the Rosh HaAyin roads, a turn
+// tighter than this made most cars that took it run off their path.
+inline constexpr float kMinTurnRadius = 2.5F; // meters
 
 // --- Picking the next road ------------------------------------------------------
 // The chance of each road out of a node is its weight over the sum of all
 // the weights. So straight on is twice as likely as each turn.
 inline constexpr std::size_t kStraightWeight = 2;
 inline constexpr std::size_t kTurnWeight = 1;
+
+// A way on from an edge: the next lane the car turns into, and the one-point
+// lanes it drives through on the way there.
+struct WayOn {
+    std::size_t to = 0; // the edge of the next lane. Its lane path has 2 or more points.
+    std::vector<std::size_t> through; // one-point lanes, in driving order. Often none.
+};
 
 // Where a lane's path starts and ends, in meters along the lane from its
 // first point. When the lane is too short for its setbacks, both are the
@@ -118,10 +145,20 @@ public:
     [[nodiscard]] float setback(std::size_t node) const;
 
     // True when an AI car may drive this edge: its lane is open to AI cars,
-    // and from it a car can keep driving forever with no U-turn. False for
-    // a bad index. So the edge into a dead end is not usable, but the edge
-    // out of it is: a car there can drive away.
+    // and from it a car can keep driving forever, with no U-turn and no
+    // turn too tight to drive. False for a bad index. So the edge into a
+    // dead end is not usable, but the edge out of it is: a car there can
+    // drive away.
     [[nodiscard]] bool usable(std::size_t edge) const;
+
+    // The ways on from the end of this edge. A way goes into an edge out of
+    // the edge's `to` node, or through one-point lanes (at most
+    // kMaxThroughLanes, each open to AI cars) to a lane with a real path.
+    // No step of it is a U-turn: it never takes the reverse of the edge
+    // before. And its curve (see turnPath()) never bends tighter than
+    // kMinTurnRadius. Some ways may go to an edge that is not usable. Empty
+    // for an edge that was left out, or a bad index.
+    [[nodiscard]] std::span<const WayOn> waysOn(std::size_t edge) const;
 
     // The same road the other way: the edge from this edge's `to` node back
     // to its `from` node, along the same stretch of road. A one-way road has
@@ -139,6 +176,7 @@ private:
         bool usable = false;
         std::optional<std::size_t> reverse;
         LaneTrim trim;
+        std::vector<WayOn> waysOn;
     };
 
     std::vector<Lane> lanes_;
@@ -159,27 +197,30 @@ private:
 
 // The turn at a node, from the end of the in-edge's lane path to the start
 // of the out-edge's. Its first point is the in-lane path's last point, and
-// its last point is the out-lane path's first point.
+// its last point is the out-lane path's first point. `through` lists the
+// one-point lanes between the two, in driving order (see WayOn). The curve
+// goes straight from the in-lane to the out-lane. It does not stop at their
+// points.
 //
 // Its points are evenly spaced along the curve, at most kPathStep apart. The
-// caps use the lower speed limit of the two lanes, and kSharpTurnSpeed for a
+// caps use the lowest speed limit of the lanes, and kSharpTurnSpeed for a
 // turn of more than kSharpTurnDegrees.
 //
-// It gives an empty path when the out-edge does not start where the in-edge
-// ends, when either edge was left out, or for a bad index. It does not check
-// usable(): a test may ask for any turn.
+// It gives an empty path when an edge does not start where the edge before
+// it ends, when any edge was left out, or for a bad index. It does not check
+// usable() or waysOn(): a test may ask for any turn.
 [[nodiscard]] std::vector<PathPoint> turnPath(const Routes& routes, std::size_t inEdge,
-                                              std::size_t outEdge);
+                                              std::size_t outEdge,
+                                              std::span<const std::size_t> through = {});
 
-// Picks the edge a car takes after `edge`, at the edge's `to` node. The
-// candidates are the usable edges out of that node, except the reverse of
-// `edge` (no U-turns). A nearly straight one has weight kStraightWeight,
-// any other one kTurnWeight. `rng` makes the choice, so the same seed gives
-// the same picks.
+// Picks the way a car takes after `edge`. The candidates are the ways on
+// from `edge` (see Routes::waysOn()) into a usable edge. A nearly straight
+// one has weight kStraightWeight, any other one kTurnWeight. `rng` makes the
+// choice, so the same seed gives the same picks.
 //
 // It gives std::nullopt when there is no candidate, or for an edge that was
 // left out or a bad index. Then the car has nowhere to go and should stop.
-[[nodiscard]] std::optional<std::size_t> pickNextEdge(const Routes& routes, std::size_t edge,
-                                                      Mulberry32& rng);
+[[nodiscard]] std::optional<WayOn> pickWayOn(const Routes& routes, std::size_t edge,
+                                             Mulberry32& rng);
 
 } // namespace haganav::core

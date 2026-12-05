@@ -151,8 +151,132 @@ void checkPath(std::span<const PathPoint> path, float limit) {
     }
 }
 
+// The edge of the next lane that pickWayOn() picks, if it picks one.
+std::optional<std::size_t> pickNext(const Routes& routes, std::size_t edge, Mulberry32& rng) {
+    const std::optional<WayOn> way = pickWayOn(routes, edge, rng);
+    return way ? std::optional<std::size_t>{way->to} : std::nullopt;
+}
+
 float slowest(std::span<const PathPoint> path) {
     return std::ranges::min(path, {}, &PathPoint::maxSpeed).maxSpeed;
+}
+
+// Where AI cars can get to. A "lane" here is a usable edge. A car can go
+// from one lane to another when a way on joins them.
+struct ReachReport {
+    std::size_t largestSet = 0;         // lanes in the largest strongly connected set
+    std::size_t throughLanes = 0;       // one-point lanes on the ways inside that set
+    std::size_t cannotReachLargest = 0; // usable lanes with no route into that set
+};
+
+// Kosaraju's method finds the strongly connected sets: the groups of lanes
+// where a car can get from any lane to any other. It runs two depth-first
+// searches. Both keep their own stack, so a long route cannot overflow the
+// call stack.
+ReachReport reachOf(const Routes& routes) {
+    const std::size_t count = routes.edges().size();
+    std::vector<std::vector<std::size_t>> ahead(count);  // the lanes each lane leads to
+    std::vector<std::vector<std::size_t>> behind(count); // the lanes that lead to each lane
+    for (std::size_t e = 0; e < count; ++e) {
+        for (const WayOn& way : routes.waysOn(e)) {
+            if (routes.usable(e) && routes.usable(way.to)) {
+                ahead[e].push_back(way.to);
+                behind[way.to].push_back(e);
+            }
+        }
+    }
+
+    // 1. List the lanes in the order a forward search finishes with them.
+    std::vector<bool> seen(count, false);
+    std::vector<std::size_t> finished;
+    for (std::size_t root = 0; root < count; ++root) {
+        if (!routes.usable(root) || seen[root]) {
+            continue;
+        }
+        seen[root] = true;
+        std::vector<std::pair<std::size_t, std::size_t>> stack{{root, 0}}; // a lane, its next way
+        while (!stack.empty()) {
+            const auto [lane, next] = stack.back();
+            if (next < ahead[lane].size()) {
+                ++stack.back().second;
+                const std::size_t to = ahead[lane][next];
+                if (!seen[to]) {
+                    seen[to] = true;
+                    stack.emplace_back(to, 0);
+                }
+            } else {
+                finished.push_back(lane);
+                stack.pop_back();
+            }
+        }
+    }
+
+    // 2. Search backward from each lane, the last one finished first. Each
+    // search that starts on a new lane finds one whole set.
+    std::vector<std::size_t> setOf(count, count); // `count` means "no set yet"
+    std::vector<std::size_t> setSizes;
+    for (auto lane = finished.rbegin(); lane != finished.rend(); ++lane) {
+        if (setOf[*lane] != count) {
+            continue;
+        }
+        const std::size_t set = setSizes.size();
+        setSizes.push_back(0);
+        setOf[*lane] = set;
+        std::vector<std::size_t> stack{*lane};
+        while (!stack.empty()) {
+            const std::size_t at = stack.back();
+            stack.pop_back();
+            ++setSizes[set];
+            for (const std::size_t from : behind[at]) {
+                if (setOf[from] == count) {
+                    setOf[from] = set;
+                    stack.push_back(from);
+                }
+            }
+        }
+    }
+    ReachReport report;
+    if (setSizes.empty()) {
+        return report;
+    }
+    const auto largest = static_cast<std::size_t>(
+        std::distance(setSizes.begin(), std::ranges::max_element(setSizes)));
+    report.largestSet = setSizes[largest];
+
+    // 3. The one-point lanes driven through inside the set, and the lanes
+    // that can get into it: a backward search from all of it.
+    std::vector<bool> through(count, false);
+    std::vector<bool> reaches(count, false);
+    std::vector<std::size_t> stack;
+    for (std::size_t e = 0; e < count; ++e) {
+        if (setOf[e] != largest) {
+            continue;
+        }
+        reaches[e] = true;
+        stack.push_back(e);
+        for (const WayOn& way : routes.waysOn(e)) {
+            if (routes.usable(way.to) && setOf[way.to] == largest) {
+                for (const std::size_t lane : way.through) {
+                    through[lane] = true;
+                }
+            }
+        }
+    }
+    report.throughLanes = static_cast<std::size_t>(std::ranges::count(through, true));
+    while (!stack.empty()) {
+        const std::size_t at = stack.back();
+        stack.pop_back();
+        for (const std::size_t from : behind[at]) {
+            if (!reaches[from]) {
+                reaches[from] = true;
+                stack.push_back(from);
+            }
+        }
+    }
+    for (std::size_t e = 0; e < count; ++e) {
+        report.cannotReachLargest += routes.usable(e) && !reaches[e] ? 1 : 0;
+    }
+    return report;
 }
 
 } // namespace
@@ -230,15 +354,33 @@ TEST_CASE("a lane path stops a setback short of each node, on the right of the r
     }
 }
 
-TEST_CASE("a lane path slows down at a sharp corner of its road") {
+TEST_CASE("a lane path rounds off a sharp corner of its road, and slows down there") {
     const CityMap map = plusInARing();
     const Routes routes = routesFor(map);
     // North end, round the corner at (100, 100), to the east end.
-    const std::vector<PathPoint> path = lanePath(routes, edgeBetween(map, kNorth, kEast));
+    const std::size_t edge = edgeBetween(map, kNorth, kEast);
+    const std::vector<PathPoint> path = lanePath(routes, edge);
     checkPath(path, kSpeedLimitStreet);
     CHECK(slowest(path) == doctest::Approx(kMinCornerSpeed));
     CHECK(path.front().maxSpeed == doctest::Approx(kSpeedLimitStreet));
     CHECK(path.back().maxSpeed == doctest::Approx(kSpeedLimitStreet));
+
+    // The lane's own corner point. The path passes inside it, on a curve
+    // that starts kLaneCornerCut before it and ends kLaneCornerCut after it.
+    const std::vector<Vec2>& lane = routes.lanes()[edge].points;
+    REQUIRE(lane.size() == 3);
+    const Vec2 corner = lane[1];
+    const std::optional<PathProjection> nearest = closestOnPath(path, corner);
+    REQUIRE(nearest.has_value());
+    const float gap = lengthOf(sub(nearest->point, corner));
+    MESSAGE("the path passes " << gap << " m inside the corner");
+    CHECK(gap > 0.5F);
+    CHECK(gap < kLaneCornerCut);
+    // The path's ends stay where the trim puts them, on the straight parts.
+    // The lane runs east and then south, so its right side is south and
+    // then west.
+    CHECK(near(path.front().point, {kStreetSetback, 100.0F - kHalfLane}, 0.01F));
+    CHECK(near(path.back().point, {100.0F - kHalfLane, kStreetSetback}, 0.01F));
 }
 
 TEST_CASE("a lane shorter than its setbacks plus 1 m keeps only its middle point") {
@@ -265,6 +407,84 @@ TEST_CASE("a lane shorter than its setbacks plus 1 m keeps only its middle point
     const std::size_t out = edgeBetween(map, right, {8.0F, 50.0F});
     CHECK(near(turnPath(routes, in, edge).back().point, path.front().point, 0.001F));
     CHECK(near(turnPath(routes, edge, out).front().point, path.front().point, 0.001F));
+}
+
+TEST_CASE("a car drives through a one-point lane on one curve, from the lane before to the one "
+          "after") {
+    // The same two T junctions 8 m apart. Up the west street, right into
+    // the short street, and left up the east street: a jog.
+    CityMap map;
+    const Vec2 left{0.0F, 0.0F};
+    const Vec2 right{8.0F, 0.0F};
+    addRoad(map, {left, right});
+    addRoad(map, {left, {0.0F, 50.0F}});
+    addRoad(map, {left, {0.0F, -50.0F}});
+    addRoad(map, {right, {8.0F, 50.0F}});
+    addRoad(map, {right, {8.0F, -50.0F}});
+    const Routes routes = routesFor(map);
+    const std::size_t in = edgeBetween(map, {0.0F, -50.0F}, left);
+    const std::size_t jog = edgeBetween(map, left, right);
+    const std::size_t out = edgeBetween(map, right, {8.0F, 50.0F});
+    REQUIRE(lanePath(routes, jog).size() == 1);
+
+    // No way ends at the one-point lane. A way through it goes on up the
+    // east street. Down the east street would be a U-turn in 4.75 m, far
+    // too tight, so that is no way on.
+    std::vector<std::size_t> throughJog;
+    for (const WayOn& way : routes.waysOn(in)) {
+        CHECK(way.to != jog);
+        CHECK(lanePath(routes, way.to).size() >= 2);
+        if (way.through == std::vector<std::size_t>{jog}) {
+            throughJog.push_back(way.to);
+        }
+    }
+    CHECK(throughJog == std::vector<std::size_t>{out});
+
+    // The curve joins the two lane paths, and never stops at the one-point
+    // lane's point.
+    const std::vector<PathPoint> turn = turnPath(routes, in, out, std::vector<std::size_t>{jog});
+    checkPath(turn, kSpeedLimitStreet);
+    CHECK(near(turn.front().point, lanePath(routes, in).back().point, 0.001F));
+    CHECK(near(turn.back().point, lanePath(routes, out).front().point, 0.001F));
+
+    // Edges that do not join up make no turn.
+    CHECK(turnPath(routes, in, out).empty());
+    CHECK(turnPath(routes, in, out, std::vector<std::size_t>{in}).empty());
+    CHECK(turnPath(routes, in, out, std::vector<std::size_t>{jog, jog}).empty());
+}
+
+TEST_CASE("a turn too tight for a car is no way on, and a road that only leads to it is not "
+          "usable") {
+    // A one-way loop: A to V, V to B, and back round to A. At V the loop
+    // bends 90 degrees, or turns back in a hairpin.
+    const auto loop = [](Vec2 b) {
+        CityMap map;
+        const Vec2 a{-100.0F, 10.0F};
+        const Vec2 v{0.0F, 0.0F};
+        addRoad(map, {a, v}, kStreetWidth, "residential", true);
+        addRoad(map, {v, b}, kStreetWidth, "residential", true);
+        addRoad(map, {b, {-150.0F, b.y}, {-150.0F, 10.0F}, a}, kStreetWidth, "residential", true);
+        return map;
+    };
+    const CityMap bend = loop({0.0F, -100.0F});
+    const Routes bendRoutes = routesFor(bend);
+    REQUIRE(bendRoutes.waysOn(0).size() == 1);
+    CHECK(bendRoutes.waysOn(0)[0].to == 1);
+    for (std::size_t edge = 0; edge < 3; ++edge) {
+        CHECK(bendRoutes.usable(edge));
+    }
+
+    // The hairpin turns back by about 170 degrees. Its curve is far too
+    // tight, so it is no way on. Then no road of the loop has a way on
+    // forever, so none is usable.
+    const CityMap hairpin = loop({-100.0F, -10.0F});
+    const Routes hairpinRoutes = routesFor(hairpin);
+    CHECK(hairpinRoutes.waysOn(0).empty());
+    for (std::size_t edge = 0; edge < 3; ++edge) {
+        CHECK_FALSE(hairpinRoutes.usable(edge));
+    }
+    // turnPath() still draws it for a test that asks.
+    CHECK_FALSE(turnPath(hairpinRoutes, 0, 1).empty());
 }
 
 TEST_CASE("each of the 12 turns at a plus junction joins its two lane paths") {
@@ -333,7 +553,7 @@ TEST_CASE("picks at a 4-way junction never U-turn, and go straight twice as ofte
     Mulberry32 rng(2024);
     std::map<std::size_t, int> counts;
     for (int i = 0; i < 1000; ++i) {
-        const std::optional<std::size_t> next = pickNextEdge(routes, fromSouth, rng);
+        const std::optional<std::size_t> next = pickNext(routes, fromSouth, rng);
         REQUIRE(next.has_value());
         ++counts[*next];
     }
@@ -356,7 +576,7 @@ TEST_CASE("the same seed gives the same picks") {
         std::vector<std::size_t> picks;
         std::size_t edge = edgeBetween(map, kSouth, kCenter);
         for (int i = 0; i < 200; ++i) {
-            const std::optional<std::size_t> next = pickNextEdge(routes, edge, rng);
+            const std::optional<std::size_t> next = pickNext(routes, edge, rng);
             REQUIRE(next.has_value());
             edge = *next;
             picks.push_back(edge);
@@ -413,7 +633,7 @@ TEST_CASE("dead ends, and streets that only lead to them, are not usable") {
         }
         for (int i = 0; i < 50; ++i) {
             CAPTURE(edge);
-            const std::optional<std::size_t> next = pickNextEdge(routes, edge, rng);
+            const std::optional<std::size_t> next = pickNext(routes, edge, rng);
             REQUIRE(next.has_value());
             CHECK(routes.usable(*next));
             CHECK(map.graph.edges[*next].from == map.graph.edges[edge].to);
@@ -421,7 +641,7 @@ TEST_CASE("dead ends, and streets that only lead to them, are not usable") {
         }
     }
     // A car at the dead end has nowhere to go but back.
-    CHECK_FALSE(pickNextEdge(routes, edgeBetween(map, b, deadEnd), rng).has_value());
+    CHECK_FALSE(pickNext(routes, edgeBetween(map, b, deadEnd), rng).has_value());
 }
 
 TEST_CASE("a one-way loop with two nodes is usable, and its next half is not a U-turn") {
@@ -446,8 +666,8 @@ TEST_CASE("a one-way loop with two nodes is usable, and its next half is not a U
     CHECK(routes.usable(0));
     CHECK(routes.usable(1));
     Mulberry32 rng(1);
-    CHECK(pickNextEdge(routes, 0, rng) == std::optional<std::size_t>{1});
-    CHECK(pickNextEdge(routes, 1, rng) == std::optional<std::size_t>{0});
+    CHECK(pickNext(routes, 0, rng) == std::optional<std::size_t>{1});
+    CHECK(pickNext(routes, 1, rng) == std::optional<std::size_t>{0});
 
     // The same ring as a two-way road. From each node, two edges lead back:
     // one goes on round the ring, and one turns back. Only the second is
@@ -471,7 +691,7 @@ TEST_CASE("a one-way loop with two nodes is usable, and its next half is not a U
     CHECK(dot(arriving, leaving(onward)) > 0.0F);
     CHECK(twoWay.usable(0));
     for (int i = 0; i < 20; ++i) {
-        CHECK(pickNextEdge(twoWay, 0, rng) == std::optional<std::size_t>{onward});
+        CHECK(pickNext(twoWay, 0, rng) == std::optional<std::size_t>{onward});
     }
 }
 
@@ -497,8 +717,8 @@ TEST_CASE("a bad edge or a bad index gives no path, no pick and no usable edge")
     CHECK(lanePath(routes, kNoSuchEdge).empty());
     CHECK(turnPath(routes, kNoSuchEdge, 0).empty());
     CHECK(turnPath(routes, 0, kNoSuchEdge).empty());
-    CHECK_FALSE(pickNextEdge(routes, kNoSuchEdge, rng).has_value());
-    CHECK_FALSE(pickNextEdge(routes, bad, rng).has_value());
+    CHECK_FALSE(pickNext(routes, kNoSuchEdge, rng).has_value());
+    CHECK_FALSE(pickNext(routes, bad, rng).has_value());
     CHECK(routes.outEdges(kNoSuchEdge).empty());
     CHECK(routes.setback(kNoSuchEdge) == 0.0F);
 
@@ -550,6 +770,7 @@ TEST_CASE("time building the routes for the whole city" * doctest::skip()) {
     // Every turn a car can take: it joins its two lane paths, and every
     // path is fine to drive.
     std::size_t turns = 0;
+    std::size_t throughTurns = 0; // turns through one-point lanes
     std::size_t onePointLanes = 0;
     std::size_t sharpTurns = 0; // turns of more than kNearUTurnDegrees
     const auto pathsStart = std::chrono::steady_clock::now();
@@ -560,17 +781,19 @@ TEST_CASE("time building the routes for the whole city" * doctest::skip()) {
         const std::vector<PathPoint> inLane = lanePath(routes, in);
         checkPath(inLane, routes.lanes()[in].speedLimit);
         onePointLanes += inLane.size() == 1 ? 1 : 0;
-        for (const std::size_t out : routes.outEdges(routes.edges()[in].to)) {
-            if (!routes.usable(out) || routes.reverseOf(in) == out) {
+        for (const WayOn& way : routes.waysOn(in)) {
+            if (!routes.usable(way.to)) {
                 continue;
             }
             CAPTURE(in);
-            CAPTURE(out);
-            const std::vector<PathPoint> turn = turnPath(routes, in, out);
+            CAPTURE(way.to);
+            const std::vector<PathPoint> turn = turnPath(routes, in, way.to, way.through);
             checkPath(turn, routes.lanes()[in].speedLimit);
             CHECK(near(turn.front().point, inLane.back().point, 0.001F));
-            CHECK(near(turn.back().point, lanePath(routes, out).front().point, 0.001F));
+            CHECK(near(turn.back().point, lanePath(routes, way.to).front().point, 0.001F));
+            CHECK(lanePath(routes, way.to).size() >= 2);
             ++turns;
+            throughTurns += way.through.empty() ? 0 : 1;
             if (turn.size() >= 3) {
                 const Vec2 first = sub(turn[1].point, turn[0].point);
                 const Vec2 last = sub(turn.back().point, turn[turn.size() - 2].point);
@@ -583,8 +806,9 @@ TEST_CASE("time building the routes for the whole city" * doctest::skip()) {
     const double pathsMs =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - pathsStart)
             .count();
-    MESSAGE(turns << " turns between usable edges (" << sharpTurns << " sharper than "
-                  << kNearUTurnDegrees << " degrees), " << onePointLanes
+    MESSAGE(turns << " turns between usable edges (" << throughTurns << " through one-point lanes, "
+                  << sharpTurns << " sharper than " << kNearUTurnDegrees << " degrees), "
+                  << onePointLanes
                   << " usable lanes too short to keep more than their middle point; all lane and "
                      "turn paths built in "
                   << pathsMs << " ms");
@@ -600,10 +824,24 @@ TEST_CASE("time building the routes for the whole city" * doctest::skip()) {
     REQUIRE(edge < edgeCount);
     Mulberry32 rng(kParkedCarSeed);
     for (int i = 0; i < 10000; ++i) {
-        const std::optional<std::size_t> next = pickNextEdge(routes, edge, rng);
-        REQUIRE(next.has_value());
-        REQUIRE(routes.usable(*next));
-        REQUIRE(routes.edges()[*next].from == routes.edges()[edge].to);
-        edge = *next;
+        const std::optional<WayOn> way = pickWayOn(routes, edge, rng);
+        REQUIRE(way.has_value());
+        REQUIRE(routes.usable(way->to));
+        for (const std::size_t next : way->through) {
+            REQUIRE(routes.edges()[next].from == routes.edges()[edge].to);
+            edge = next;
+        }
+        REQUIRE(routes.edges()[way->to].from == routes.edges()[edge].to);
+        edge = way->to;
     }
+
+    // Where a car can get to. Most usable lanes are in one strongly
+    // connected set: a car on any of them can reach all the others. The one
+    // car that leaves it must never get stuck in a small loop: every usable
+    // lane leads back into the big set.
+    const ReachReport reach = reachOf(routes);
+    MESSAGE(reach.largestSet << " lanes in the largest strongly connected set, with "
+                             << reach.throughLanes << " one-point lanes driven through inside it; "
+                             << reach.cannotReachLargest << " usable lanes cannot reach it");
+    CHECK(reach.cannotReachLargest == 0);
 }

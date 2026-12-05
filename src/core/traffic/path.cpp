@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <vector>
 
 namespace haganav::core {
 
@@ -77,6 +78,19 @@ float pathLength(std::span<const PathPoint> path) {
         length += segmentLength(path, i);
     }
     return length;
+}
+
+std::vector<float> pathStations(std::span<const PathPoint> path) {
+    std::vector<float> stations;
+    stations.reserve(path.size());
+    float total = 0.0F;
+    for (std::size_t i = 0; i < path.size(); ++i) {
+        if (i > 0) {
+            total += segmentLength(path, i - 1);
+        }
+        stations.push_back(total);
+    }
+    return stations;
 }
 
 Vec2 pointAlongPath(std::span<const PathPoint> path, float distance) {
