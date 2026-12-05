@@ -241,9 +241,9 @@ bool World::touchesSolid(Vec2 center, float radius) const {
     return touchesTestScene(buildings_, center, radius);
 }
 
-bool World::boxTouchesSolid(const TurnedBox& box) const {
+bool World::carTouchesSolid(const TurnedBox& box) const {
     if (solids_) {
-        return solids_->overlapsBox(box);
+        return solids_->overlapsBox(box, SolidFilter::CarBlockers);
     }
     return boxTouchesTestScene(buildings_, box);
 }
@@ -502,7 +502,8 @@ void World::checkCars(std::vector<std::string>& broken) const {
     };
     // The car's box made smaller on every side. Box2D lets a car rest a
     // little into a wall, as it does the player. Any deeper means the car
-    // got inside a solid.
+    // got inside a solid. Trunks and poles do not count: a car drives
+    // through them (see carTouchesSolid()).
     constexpr Vec2 kInnerHalfSize{kCarHalfSize.x - kSolidOverlapTolerance,
                                   kCarHalfSize.y - kSolidOverlapTolerance};
     // The message names the car. It is built only for a broken rule: a
@@ -521,7 +522,7 @@ void World::checkCars(std::vector<std::string>& broken) const {
         if (!cars_.moved(i)) {
             continue;
         }
-        if (boxTouchesSolid({cars_.position(i), kInnerHalfSize, cars_.heading(i)})) {
+        if (carTouchesSolid({cars_.position(i), kInnerHalfSize, cars_.heading(i)})) {
             report(i, "is inside a solid");
         }
         // As for the player, the speed comes from the distance moved.

@@ -349,6 +349,25 @@ TEST_CASE("a box that touches a trunk or the city edge is not free") {
     CHECK(solids.overlapsBox(car({0.0F, -80.0F}, 0.0F))); // far outside
 }
 
+TEST_CASE("for cars, a box test leaves out trunks and poles, but not buildings or the edge") {
+    CollisionMap solids = squareCity(); // the building spans x 0..10 and y 0..10
+    solids.addCircle({-20.0F, 0.0F}, 0.5F);
+    const TurnedBox overTrunk = car({-20.0F, 1.0F}, kPi / 2.0F);
+
+    // A person's test, the default, counts the trunk. A car's test does not.
+    CHECK(solids.overlapsBox(overTrunk));
+    CHECK(solids.overlapsBox(overTrunk, SolidFilter::All));
+    CHECK_FALSE(solids.overlapsBox(overTrunk, SolidFilter::CarBlockers));
+
+    // The building, the city edge (y = 50) and a broken box still count.
+    constexpr SolidFilter kCar = SolidFilter::CarBlockers;
+    CHECK(solids.overlapsBox(car({5.0F, 5.0F}, 0.0F), kCar));
+    CHECK(solids.overlapsBox(car({12.0F, 5.0F}, 0.0F), kCar));       // its back is at x = 9.8
+    CHECK_FALSE(solids.overlapsBox(car({12.5F, 5.0F}, 0.0F), kCar)); // its back is at x = 10.3
+    CHECK(solids.overlapsBox(car({0.0F, 48.0F}, kPi / 2.0F), kCar));
+    CHECK(solids.overlapsBox(car({-20.0F, 1.0F}, kNaN), kCar));
+}
+
 TEST_CASE("a box with a value that is not finite counts as touching") {
     // An empty city: any finite car in the middle is free.
     const CollisionMap solids({-50.0F, -50.0F}, {50.0F, 50.0F});

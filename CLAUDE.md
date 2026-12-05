@@ -190,6 +190,8 @@ A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` ru
   After every step, headless mode also checks each car:
   - It stays inside the play area, and its position and heading are finite.
   - It is never inside a solid. Its box, made `kSolidOverlapTolerance` smaller on every side, must not touch one.
+    Only buildings, garden walls and the city edge count. Trunks and poles do not, because a car drives through them
+    (`SolidFilter::CarBlockers`).
     Box2D sweeps a moving car along its path (`kCarSafetyFactor`). The sweep needs Box2D's contact recycling off,
     and the `PhysicsWorld` constructor turns it off.
   - It never moves faster than `kCarTopSpeed` + `kCarSpeedTolerance` (30 + 3.5 m/s), measured by the distance it moved in the last step.
@@ -322,7 +324,8 @@ If the reviewer requests changes, the implementer fixes them and asks for a new 
   The camera follows the player. `--player-at` and the headless player checks come with it.
 - **M4. Cars** — cars and driving. Parked cars stand along the streets.
   The player walks up to one and gets in, which steals it. They drive anywhere in the city and get out.
-  Cars hit buildings, walls, props, other cars and the player. No cash and no police risk yet.
+  Cars hit buildings, garden walls, other cars and the player. Trunks and poles do not stop a car: it drives through
+  trees, palms and street lamps. No cash and no police risk yet.
 - **M5. Traffic and pedestrians** — AI cars on the road graph, people on sidewalks.
 - **M6. Weapons, health and cash** — cash in shekels shows in the HUD. It moved here from M4.
 - **M7. Wanted level and police chase**.
