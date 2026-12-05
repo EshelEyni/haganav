@@ -45,7 +45,7 @@ float leftShoeEast(const MeshData& mesh) {
 
 } // namespace
 
-TEST_CASE("the figure stands where the player is, 1.95 times the size of a person") {
+TEST_CASE("the figure stands where the player is, 3.9 times the size of a person") {
     World world;
     InputState north;
     north.move = {0.0F, 1.0F};
@@ -61,7 +61,10 @@ TEST_CASE("the figure stands where the player is, 1.95 times the size of a perso
     // shoulders match its physics circle. It is then drawn kPlayerDrawScale
     // times larger again.
     CHECK(kPlayerSizeScale * kPersonShoulderWidth == doctest::Approx(2.0F * kPlayerRadius));
-    CHECK(kPlayerFigureScale == doctest::Approx(1.95F));
+    CHECK(kPlayerFigureScale == doctest::Approx(3.9F));
+    // The drawn figure is much wider than the circle, but the circle stays
+    // small enough for 1.2 m garden gates (#145).
+    CHECK(kPlayerRadius == doctest::Approx(0.45F));
     float top = 0.0F;
     for (const Vec3 p : figure.positions) {
         top = std::fmax(top, p.y);
@@ -86,20 +89,35 @@ TEST_CASE("the figure moves smoothly between two steps") {
         doctest::Approx(world.playerPosition().x - world.previousPlayerPosition().x).epsilon(0.2));
 }
 
-TEST_CASE("a walking foot stays about where it landed") {
-    // At phase 0.25 the left foot is furthest forward: it lands. At phase
-    // 0.75 it is furthest back: it lifts off. In between, the player walks
-    // half a cycle. A foot on the ground should not move over that time. If
-    // the cycle were too short for the figure's size, the foot would slide
-    // back. If it were too long, the foot would slide forward.
-    const float stride = strideAt(kWalkSpeed);
-    const float halfCycle = cycleMeters(kWalkSpeed) / 2.0F;
+namespace {
+
+// How far the player's left foot slides on the ground in one step at
+// `speed`, as a fraction of the step.
+//
+// At phase 0.25 the left foot is furthest forward: it lands. At phase 0.75
+// it is furthest back: it lifts off. In between, the player moves half a
+// cycle. A foot on the ground should not move over that time. If the cycle
+// were too short for the figure's size, the foot would slide back. If it
+// were too long, the foot would slide forward.
+float footSlide(float speed) {
+    const float stride = strideAt(speed);
+    const float halfCycle = cycleMeters(speed) / 2.0F;
     const MeshData lands =
         placeMesh(buildPersonMesh(0.25F, stride, kPlayerColors), {}, 0.0F, kPlayerFigureScale);
     const MeshData lifts = placeMesh(buildPersonMesh(0.75F, stride, kPlayerColors),
                                      {halfCycle, 0.0F}, 0.0F, kPlayerFigureScale);
-    const float slide = leftShoeEast(lifts) - leftShoeEast(lands);
-    // The swing is a smooth wave, not a real stance, so a little slide is
-    // left. Less than a tenth of a step is hard to see while walking.
-    CHECK(std::abs(slide) < 0.1F * halfCycle);
+    return (leftShoeEast(lifts) - leftShoeEast(lands)) / halfCycle;
+}
+
+} // namespace
+
+// The swing is a smooth wave, not a real stance, so a little slide could be
+// left. The cycle lengths come from the leg size, so almost none is. Less
+// than a twentieth of a step is hard to see.
+TEST_CASE("a walking foot stays about where it landed") {
+    CHECK(std::abs(footSlide(kWalkSpeed)) < 0.05F);
+}
+
+TEST_CASE("a running foot stays about where it landed") {
+    CHECK(std::abs(footSlide(kRunSpeed)) < 0.05F);
 }

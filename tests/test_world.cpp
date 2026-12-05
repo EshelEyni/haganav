@@ -94,8 +94,8 @@ TEST_CASE("the walk cycle moves with the player and stops at a wall") {
     for (int i = 0; i < kSteps; ++i) {
         world.update(north);
     }
-    // A third of a second at walk speed is 2.33 m, less than one 3 m cycle:
-    // about 0.78 of it. The first steps are a little slower, so the phase
+    // A third of a second at walk speed is 2.33 m, less than one 5.4 m
+    // cycle: about 0.43 of it. The first steps are a little slower, so the phase
     // is a bit under that.
     const float fullSpeedPhase =
         kWalkSpeed * static_cast<float>(kSteps * kSimStepSeconds) / kWalkCycleMeters;
@@ -118,11 +118,17 @@ TEST_CASE("the walk cycle moves with the player and stops at a wall") {
 
 TEST_CASE("the wheel zooms the camera while it follows the player") {
     World world;
+    // The camera starts at the closest zoom, so the wheel can only zoom out.
+    CHECK(world.cameraDistance() == kCameraMinDistance);
+    InputState zoomOut;
+    zoomOut.zoom = -1.0F;
+    world.update(zoomOut);
+    CHECK(world.cameraDistance() > kCameraStartDistance);
+    CHECK(world.previousCameraDistance() == kCameraStartDistance);
     InputState zoomIn;
     zoomIn.zoom = 1.0F;
     world.update(zoomIn);
-    CHECK(world.cameraDistance() < kCameraDefaultDistance);
-    CHECK(world.previousCameraDistance() == kCameraDefaultDistance);
+    CHECK(world.cameraDistance() == doctest::Approx(kCameraStartDistance));
 }
 
 TEST_CASE("the crate moves") {
@@ -161,9 +167,9 @@ TEST_CASE("a city world starts at the city center with no crate") {
     CHECK(world.playerPosition().y == doctest::Approx(0.0F));
     CHECK(world.cameraFocus().x == doctest::Approx(0.0F));
     CHECK(world.cameraFocus().y == doctest::Approx(0.0F));
-    // The city opens at the default straight-down view.
-    CHECK(world.cameraDistance() == doctest::Approx(kCameraDefaultDistance));
-    CHECK(world.previousCameraDistance() == doctest::Approx(kCameraDefaultDistance));
+    // The city opens at the closest straight-down view.
+    CHECK(world.cameraDistance() == doctest::Approx(kCameraStartDistance));
+    CHECK(world.previousCameraDistance() == doctest::Approx(kCameraStartDistance));
     CHECK_FALSE(world.cratePosition().has_value());
     CHECK(world.buildings().empty());
     CHECK(world.checkInvariants().empty());
@@ -206,13 +212,15 @@ TEST_CASE("the camera focus never leaves the city, even at its edge") {
     CHECK(world.playerPosition().y < -399.0F); // it really reached the edge
 
     // The free camera cannot pan out of the city either. Pan to the
-    // south-east corner and keep pushing: 1500 steps (25 s) is plenty.
+    // south-east corner and keep pushing. At the 45 m start zoom, a diagonal
+    // pan moves about 25 m/s east, so the 800 m to the east edge take about
+    // 32 s. 2400 steps (40 s) is plenty.
     InputState pan;
     pan.toggleFreeCamera = true;
     pan.move = {1.0F, -1.0F};
     world.update(pan);
     pan.toggleFreeCamera = false;
-    for (int i = 0; i < 1500; ++i) {
+    for (int i = 0; i < 2400; ++i) {
         world.update(pan);
         REQUIRE(insideCity());
     }
@@ -293,16 +301,16 @@ TEST_CASE("in free camera the keys pan the camera, and the player stands still")
     CHECK(world.playerPosition().y == start.y);
     CHECK(world.playerFacing() == facing);
     // The camera panned east for 1 s at 0.8 m/s per meter of distance:
-    // 70 m away, that is 56 m/s.
-    CHECK(world.cameraFocus().x == doctest::Approx(start.x + 56.0F).epsilon(1e-4));
+    // 45 m away (the start zoom), that is 36 m/s.
+    CHECK(world.cameraFocus().x == doctest::Approx(start.x + 36.0F).epsilon(1e-4));
     CHECK(world.cameraFocus().y == start.y);
     CHECK(world.checkInvariants().empty());
 
     // F3 again: the camera glides back to the player.
     world.update(f3);
     CHECK_FALSE(world.freeCamera());
-    CHECK(world.cameraFocus().x < start.x + 56.0F);
-    CHECK(world.cameraFocus().x > start.x + 40.0F); // a glide, not a jump
+    CHECK(world.cameraFocus().x < start.x + 36.0F);
+    CHECK(world.cameraFocus().x > start.x + 25.0F); // a glide, not a jump
     run(world, {}, 300);
     CHECK(world.cameraFocus().x == world.playerPosition().x);
     CHECK(world.cameraFocus().y == world.playerPosition().y);
@@ -329,7 +337,7 @@ TEST_CASE("placeStartCamera reports only the values it had to clamp") {
         CHECK_FALSE(clamps.focus);
         CHECK_FALSE(clamps.height);
         CHECK(world.cameraFocus().x == focus.x);
-        CHECK(world.cameraDistance() == kCameraDefaultDistance);
+        CHECK(world.cameraDistance() == kCameraStartDistance);
         CHECK_FALSE(world.freeCamera()); // the camera follows the player
     }
     SUBCASE("values in range are used as given") {

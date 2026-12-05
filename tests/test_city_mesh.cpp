@@ -461,7 +461,7 @@ TEST_CASE("the land use order rule holds for many random overlapping areas (#32)
 TEST_CASE("ground UVs are in world space: one texture covers 48 m, north at the top") {
     const float meters = static_cast<float>(kGroundTextureSize) / kTexelsPerMeter;
     CHECK(meters == doctest::Approx(48.0F));
-    // The default view is 120 x 75 m. It shows only 2.5 x about 1.6
+    // The 70 m reference view is 120 x 75 m. It shows only 2.5 x about 1.6
     // repeats of a ground texture, too few for the eye to see a grid (#61).
     CHECK(120.0F / meters <= 2.5F);
     const Vec2 origin = groundUv({0.0F, 0.0F});

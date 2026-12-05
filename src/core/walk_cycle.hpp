@@ -7,21 +7,33 @@
 //
 // This is pure logic with no raylib.
 
+#include "core/player_scale.hpp" // kPlayerFigureScale: the step length grows with it
+
 namespace haganav::core {
 
-// How far one full walk cycle carries a person. One cycle is two steps: the
-// left foot forward, then the right foot forward.
+// How far one full walk cycle carries a life-size person from
+// buildPersonMesh(). One cycle is two steps: the left foot forward, then the
+// right foot forward.
 //
-// These lengths fit the player's figure, which is drawn kPlayerFigureScale
-// (about 1.95) times the size of buildPersonMesh(). At the widest walking
-// step its feet are about 1.4 m apart. So one walking step must carry it
-// about that far, or the foot on the ground would slide. A life-size person
-// drawn 1.3 times larger used 2.0 m and 3.6 m. The player is 1.5 times
-// bigger again (kPlayerSizeScale), so its steps are 1.5 times longer.
-// A faster speed needs no change here: the cycle moves with the distance,
-// so a faster player simply takes more steps each second.
-inline constexpr float kWalkCycleMeters = 3.0F; // at walk speed
-inline constexpr float kRunCycleMeters = 5.4F;  // at run speed: a longer stride
+// The lengths come from the legs in person_mesh.cpp. The middle of a shoe
+// hangs 0.85 m below the hip. At walk speed a leg swings 0.42 radians each
+// way, and at run speed kRunStride (1.5) times that, 0.63 radians. So a
+// foot moves 2 * 0.85 * sin(0.42), about 0.69 m, from its front point to
+// its back point while walking. While running it moves 2 * 0.85 * sin(0.63),
+// about 1.0 m. A foot stays on the ground for one step, from front to back.
+// In that step the body must move the same distance, or the foot slides.
+// Two steps make one cycle: about 1.39 m walking and 2.0 m running.
+inline constexpr float kPersonWalkCycleMeters = 1.39F; // at walk speed
+inline constexpr float kPersonRunCycleMeters = 2.0F;   // at run speed: a longer stride
+
+// The same lengths for the player. Its figure is drawn kPlayerFigureScale
+// (about 3.9) times as big as a life-size person, so its legs are that much
+// longer, and so are its steps: about 5.4 m walking and 7.8 m running.
+// If the figure scale changes, these lengths follow it, and the feet still
+// do not slide. A faster speed needs no change here: the cycle moves with
+// the distance, so a faster player simply takes more steps each second.
+inline constexpr float kWalkCycleMeters = kPersonWalkCycleMeters * kPlayerFigureScale;
+inline constexpr float kRunCycleMeters = kPersonRunCycleMeters * kPlayerFigureScale;
 
 // How far the limbs swing at run speed. At walk speed they swing 1.
 inline constexpr float kRunStride = 1.5F;

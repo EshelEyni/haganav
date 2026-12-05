@@ -222,8 +222,8 @@ std::vector<Piece> arm(float side, float angle, const PersonColors& colors) {
 std::vector<Piece> trunk(const PersonColors& colors) {
     // The body is wider than it is deep. Its top slopes in, as shoulders do.
     // It is a little deeper than a real chest, so from above it shows as an
-    // orange ring around the head, not a thin stripe. That reads better at
-    // the default zoom, where the whole player is only about 12 pixels across.
+    // orange ring around the head, not a thin stripe. That reads better
+    // when the camera zooms out and the player gets small on screen.
     const Ring body = oval({0.0F, 0.0F}, 0.16F, 0.205F);
     const Ring shoulders = shrunk(body, {0.0F, 0.0F}, 0.8F, 0.88F);
     // The head sits a little forward of the body's middle.

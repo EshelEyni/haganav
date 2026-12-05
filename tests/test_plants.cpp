@@ -493,7 +493,7 @@ TEST_CASE("plant tiles split plants by place and hold all their triangles") {
 }
 
 TEST_CASE("a high camera draws the far plant tiles, a low one the near tiles") {
-    CHECK_FALSE(useFarPlantTiles(70.0F)); // the default view
+    CHECK_FALSE(useFarPlantTiles(70.0F)); // the 70 m reference view
     CHECK_FALSE(useFarPlantTiles(kFarPlantHeight));
     CHECK(useFarPlantTiles(kFarPlantHeight + 1.0F));
     CHECK(useFarPlantTiles(1500.0F)); // the farthest zoom

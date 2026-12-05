@@ -31,12 +31,12 @@ TEST_CASE("running takes longer steps than walking") {
 }
 
 TEST_CASE("the phase grows with the distance walked, not with time") {
-    // 50 steps of a 40th of a cycle each: one and a quarter cycles. Below
+    // 100 steps of an 80th of a cycle each: one and a quarter cycles. Below
     // walk speed, a cycle is kWalkCycleMeters long.
     WalkState walk;
-    const float perStep = kWalkCycleMeters / 40.0F;
+    const float perStep = kWalkCycleMeters / 80.0F;
     REQUIRE(perStep / kDt < kWalkSpeed);
-    for (int i = 0; i < 50; ++i) {
+    for (int i = 0; i < 100; ++i) {
         walk = advanceWalk(walk, perStep, kDt);
     }
     CHECK(walk.phase == doctest::Approx(0.25F).epsilon(1e-3));

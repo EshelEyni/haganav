@@ -289,9 +289,12 @@ TEST_CASE("at full run the camera keeps the player near the middle of the screen
     // 14 m/s * 0.15 s = 2.1 m.
     const float trail = distance(world.cameraFocus(), world.playerPosition());
     CHECK(trail == doctest::Approx(kRunSpeed * kCameraFollowLag).epsilon(0.1));
-    // Even the closest zoom shows about 48 m of ground from the top of the
-    // screen to the bottom. So the runner stays in the middle third of it.
-    const Vec2 view = groundViewSize(kCameraMinDistance, kCameraFovyDegrees, 1280.0F / 800.0F);
+    // The game starts at the closest zoom, which shows the least ground:
+    // about 48 m from the top of the screen to the bottom. Even there, the
+    // runner stays in the middle third of it.
+    REQUIRE(world.cameraDistance() == kCameraStartDistance);
+    REQUIRE(kCameraStartDistance == kCameraMinDistance);
+    const Vec2 view = groundViewSize(kCameraStartDistance, kCameraFovyDegrees, 1280.0F / 800.0F);
     CHECK(trail < view.y / 6.0F);
 }
 

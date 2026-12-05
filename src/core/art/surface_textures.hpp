@@ -45,9 +45,9 @@ inline constexpr int kSurfaceTextureSize = 128;
 // core/map/city_mesh.hpp) are squares of this many pixels, so one covers
 // 48 m. That is the ground, paths, pavers, land use and flat roof slabs.
 // Open yards and lawns are wide. At 12 m, their patches formed a grid you
-// could see: about 10 x 6 repeats at the default view. At 48 m, only about
-// 2.5 x 1.5 repeats fit in the view. Each holds hundreds of small patches,
-// so the eye finds no pattern (#61).
+// could see: about 10 x 6 repeats at the 70 m reference view. At 48 m,
+// only about 2.5 x 1.5 repeats fit in the view. Each holds hundreds of small
+// patches, so the eye finds no pattern (#61).
 inline constexpr int kGroundTextureSize = 512;
 
 // The main color of two textures. The GPU can only darken a texture (it
@@ -74,9 +74,9 @@ inline constexpr float kFacadeFloorHeight = 3.1F; // meters per floor
 inline constexpr int kFacadeSideMargin = 9;
 inline constexpr int kFacadeFootMargin = 8;
 
-// Texture pixels per meter of ground. The default view shows 120 m across a
-// 1280-pixel window, so one texture pixel is about one screen pixel there.
-// That keeps the grit the same size as in the target image.
+// Texture pixels per meter of ground. The 70 m reference view shows 120 m
+// across a 1280-pixel window, so one texture pixel is about one screen pixel
+// there. That keeps the grit the same size as in the target image.
 inline constexpr float kTexelsPerMeter = 1280.0F / 120.0F;
 
 // The width (and height) in pixels of the texture for `surface`:
