@@ -1,3 +1,4 @@
+#include "core/file_io.hpp"
 #include "core/map/city_map.hpp"
 #include "core/map/city_mesh.hpp"
 #include "core/map/street_details.hpp"
@@ -8,9 +9,16 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
 #include <iterator>
 #include <numbers>
+#include <optional>
+#include <sstream>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -69,6 +77,24 @@ void splitSideRoad(CityMap& map, float at) {
     std::erase_if(map.graph.edges, [](const RoadEdge& edge) { return edge.road == 1; });
     addTwoWay(map, 1, split, 1);
     addTwoWay(map, split, far, second);
+}
+
+// Two T junctions only 3 m apart on the tertiary road of tJunction, as on a
+// divided road. Their side roads run north side by side, so the crossings on
+// the side roads would overlap.
+CityMap closeJunctions() {
+    CityMap map = tJunction();
+    map.roads[0].points = {{-100.0F, 0.0F}, {0.0F, 0.0F}, {3.0F, 0.0F}, {100.0F, 0.0F}};
+    map.roads.push_back(makeRoad("residential", {{3.0F, 0.0F}, {3.0F, 100.0F}}, 6.5F));
+    map.graph.nodes.push_back({3.0F, 0.0F});   // node 4: the second junction
+    map.graph.nodes.push_back({3.0F, 100.0F}); // node 5: the end of its side road
+    map.graph.edges.clear();
+    addTwoWay(map, 0, 1, 0);
+    addTwoWay(map, 1, 4, 0);
+    addTwoWay(map, 4, 2, 0);
+    addTwoWay(map, 1, 3, 1);
+    addTwoWay(map, 4, 5, 2);
+    return map;
 }
 
 // The centroid of triangle i, on the ground (render z is minus north).
@@ -136,6 +162,73 @@ bool boxesOverlap(const PaintPiece& a, const PaintPiece& b) {
 
 std::vector<PaintPiece> paintOf(const CityMap& map) {
     return layoutRoadPaint(map, findJunctions(map.graph, map.roads));
+}
+
+// ---- saved paint ----
+// The paint of two maps is saved in tests/data. A test checks that the paint
+// stays the same. After a planned change to the paint, save new files with:
+//   haganav_tests --no-skip --test-case="save the paint files"
+
+std::filesystem::path dataFile(std::string_view name) {
+    return std::filesystem::path(HAGANAV_TEST_DATA_DIR) / name;
+}
+
+// The sample town: a T junction of a primary road and a one-way side street.
+CityMap sampleTown() {
+    MapLoadResult loaded = loadCityMap(dataFile("sample_map.json"));
+    REQUIRE(loaded.map);
+    return std::move(*loaded.map);
+}
+
+// The paint as text, one piece per line: its kind, its alpha and its point
+// count, then x and y of each point, to 0.1 mm.
+std::string paintText(const std::vector<PaintPiece>& paint) {
+    std::ostringstream out;
+    out << std::fixed << std::setprecision(4);
+    for (const PaintPiece& piece : paint) {
+        out << static_cast<int>(piece.kind) << ' ' << static_cast<int>(piece.alpha) << ' '
+            << piece.outline.size();
+        for (const Vec2 p : piece.outline) {
+            out << ' ' << p.x << ' ' << p.y;
+        }
+        out << '\n';
+    }
+    return out.str();
+}
+
+// Reads paint written by paintText().
+std::vector<PaintPiece> parsePaint(const std::string& text) {
+    std::istringstream in(text);
+    std::vector<PaintPiece> paint;
+    int kind = 0;
+    int alpha = 0;
+    std::size_t count = 0;
+    while (in >> kind >> alpha >> count) {
+        PaintPiece& piece = paint.emplace_back();
+        piece.kind = static_cast<PaintKind>(kind);
+        piece.alpha = static_cast<std::uint8_t>(alpha);
+        piece.outline.resize(count);
+        for (Vec2& p : piece.outline) {
+            in >> p.x >> p.y;
+        }
+    }
+    return paint;
+}
+
+// True when two pieces have the same kind, alpha and point count, and each
+// point is within 1 mm. (The text keeps 0.1 mm.)
+bool samePiece(const PaintPiece& a, const PaintPiece& b) {
+    constexpr float kMillimeter = 0.001F;
+    if (a.kind != b.kind || a.alpha != b.alpha || a.outline.size() != b.outline.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < a.outline.size(); ++i) {
+        if (std::abs(a.outline[i].x - b.outline[i].x) > kMillimeter ||
+            std::abs(a.outline[i].y - b.outline[i].y) > kMillimeter) {
+            return false;
+        }
+    }
+    return true;
 }
 
 const Rgba kRed{0x8e, 0x3a, 0x33, 255};
@@ -582,20 +675,7 @@ TEST_CASE("two junctions share the arm between them, and their markings never me
 }
 
 TEST_CASE("a marking that would land on another junction's marking is left out") {
-    // Two T junctions only 3 m apart on the tertiary road, as on a divided
-    // road. Their side roads run north side by side, so the crossings on the
-    // side roads would overlap.
-    CityMap map = tJunction();
-    map.roads[0].points = {{-100.0F, 0.0F}, {0.0F, 0.0F}, {3.0F, 0.0F}, {100.0F, 0.0F}};
-    map.roads.push_back(makeRoad("residential", {{3.0F, 0.0F}, {3.0F, 100.0F}}, 6.5F));
-    map.graph.nodes.push_back({3.0F, 0.0F});   // node 4: the second junction
-    map.graph.nodes.push_back({3.0F, 100.0F}); // node 5: the end of its side road
-    map.graph.edges.clear();
-    addTwoWay(map, 0, 1, 0);
-    addTwoWay(map, 1, 4, 0);
-    addTwoWay(map, 4, 2, 0);
-    addTwoWay(map, 1, 3, 1);
-    addTwoWay(map, 4, 5, 2);
+    const CityMap map = closeJunctions();
     REQUIRE(findJunctions(map.graph, map.roads).size() == 2);
     const std::vector<PaintPiece> paint = paintOf(map);
 
@@ -753,4 +833,39 @@ TEST_CASE("edgeCenterLines gives the road points of each asked edge") {
     CHECK(lines[3][1].y == doctest::Approx(100.0F));
     // An index past the last edge gives an empty line.
     CHECK(lines[4].empty());
+}
+
+TEST_CASE("the paint stays the same as the saved paint") {
+    // Each piece in order: the same kind, alpha and points as the saved file.
+    const auto check = [](const CityMap& map, std::string_view file) {
+        const std::optional<std::string> text = readTextFile(dataFile(file));
+        REQUIRE(text);
+        const std::vector<PaintPiece> saved = parsePaint(*text);
+        CHECK_FALSE(saved.empty());
+        const std::vector<PaintPiece> paint = paintOf(map);
+        REQUIRE(paint.size() == saved.size());
+        for (std::size_t i = 0; i < paint.size(); ++i) {
+            CAPTURE(i);
+            CHECK(samePiece(paint[i], saved[i]));
+        }
+    };
+    SUBCASE("the sample town") {
+        check(sampleTown(), "sample_map_paint.txt");
+    }
+    SUBCASE("two junctions built in code") {
+        check(closeJunctions(), "close_junctions_paint.txt");
+    }
+}
+
+// Saves the paint files that the test above reads. It is skipped by default.
+TEST_CASE("save the paint files" * doctest::skip()) {
+    const auto save = [](const CityMap& map, std::string_view file) {
+        // Binary mode writes '\n' as it is, so the file has the same bytes
+        // on every system.
+        std::ofstream out(dataFile(file), std::ios::binary);
+        REQUIRE(out);
+        out << paintText(paintOf(map));
+    };
+    save(sampleTown(), "sample_map_paint.txt");
+    save(closeJunctions(), "close_junctions_paint.txt");
 }
