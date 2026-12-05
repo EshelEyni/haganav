@@ -64,11 +64,54 @@ float lerpFacing(float from, float to, float t) {
     return wrapAngle(from + (wrapAngle(to - from) * t));
 }
 
-bool fasterThanRun(Vec2 from, Vec2 to) {
+float fastestPusher(Vec2 player, float playerSpeed, std::span<const MovingBody> bodies) {
+    const auto step = static_cast<float>(kSimStepSeconds);
+    float fastest = 0.0F;
+    for (const MovingBody& body : bodies) {
+        // An infinite speed would reach everything, so skip broken bodies.
+        if (!isFinite(body.position) || !std::isfinite(body.radius) || !std::isfinite(body.speed)) {
+            continue;
+        }
+        const float gap = std::hypot(body.position.x - player.x, body.position.y - player.y) -
+                          kPlayerRadius - body.radius;
+        const float reach = ((body.speed + playerSpeed) * step) + kPushSlack;
+        // A NaN player position fails "gap <= reach" too.
+        if (gap <= reach) {
+            fastest = std::max(fastest, body.speed);
+        }
+    }
+    return fastest;
+}
+
+PushMemory rememberPush(PushMemory memory, float pushSpeed, float ownSpeed) {
+    // The "not >" form is true for NaN too, so a broken push counts as none.
+    if (!(pushSpeed > 0.0F)) {
+        if (memory.stepsLeft > 0) {
+            --memory.stepsLeft;
+        }
+        if (memory.stepsLeft == 0) {
+            memory.speed = 0.0F;
+        }
+        return memory;
+    }
+    // std::max() with 0 first gives 0 for a NaN own speed. The order matters:
+    // std::max(a, b) returns a when the compare "a < b" is false.
+    const float aboveRun = std::max(0.0F, ownSpeed - kRunSpeed);
+    // Keep the larger value, not the sum. A steady push gives about the same
+    // value every step, so the memory does not grow without end.
+    return {std::max(memory.speed, aboveRun + pushSpeed), kPushMemorySteps};
+}
+
+bool fasterThanRun(float speed, float pushSpeed) {
+    const float allowed = kRunSpeed + std::max(0.0F, pushSpeed) + kPlayerSpeedTolerance;
+    // The "not <=" form is true for NaN too.
+    return !(speed <= allowed);
+}
+
+bool fasterThanRun(Vec2 from, Vec2 to, float pushSpeed) {
     const float speed =
         std::hypot(to.x - from.x, to.y - from.y) / static_cast<float>(kSimStepSeconds);
-    // The "not <=" form is true for NaN too.
-    return !(speed <= kRunSpeed + kPlayerSpeedTolerance);
+    return fasterThanRun(speed, pushSpeed);
 }
 
 } // namespace haganav::core
