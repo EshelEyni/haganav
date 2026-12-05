@@ -39,6 +39,7 @@ add_library(haganav_core STATIC
     core/player.cpp
     core/player_figure.cpp
     core/spawn.cpp
+    core/spawn_ring.cpp
     core/text/bidi.cpp
     core/text/label_font.cpp
     core/traffic/driver.cpp
