@@ -14,8 +14,12 @@ constexpr int kSubSteps = 4;
 
 // Returned for a body that is not in this world. NaN fails every
 // isFinite() check, so world invariants catch the mistake.
-constexpr Vec2 kInvalidVec2{std::numeric_limits<float>::quiet_NaN(),
-                            std::numeric_limits<float>::quiet_NaN()};
+constexpr float kInvalidFloat = std::numeric_limits<float>::quiet_NaN();
+constexpr Vec2 kInvalidVec2{kInvalidFloat, kInvalidFloat};
+
+// Friction between a car and what it touches. Box2D mixes the two bodies'
+// values, so a car scraping a wall (0.6, Box2D's default) slows a little.
+constexpr float kCarFriction = 0.3F;
 
 b2Vec2 toB2(Vec2 v) {
     return b2Vec2{v.x, v.y};
@@ -23,6 +27,35 @@ b2Vec2 toB2(Vec2 v) {
 
 Vec2 fromB2(b2Vec2 v) {
     return Vec2{v.x, v.y};
+}
+
+// True for a normal number above 0. Every compare with NaN is false, so the
+// "> 0" part also turns NaN away. isfinite() turns away infinity.
+bool isPositive(float value) {
+    return std::isfinite(value) && value > 0.0F;
+}
+
+// Box2D does not store a rotation as an angle. It stores the cosine and the
+// sine of the angle (a "unit vector" that points the way the body faces).
+// With them, Box2D turns a point with a few multiplications and no slow
+// trigonometry. Box2D's own b2MakeRot() and
+// b2Rot_GetAngle() are fast guesses, off by up to about 0.001 radians.
+// std::cos(), std::sin() and std::atan2() are exact to float precision, so
+// heading() gives back the same number that was set.
+b2Rot rotationFrom(float heading) {
+    return b2Rot{.c = std::cos(heading), .s = std::sin(heading)};
+}
+
+float headingFrom(b2Rot rotation) {
+    return std::atan2(rotation.s, rotation.c);
+}
+
+// Moves a body and stops it. Both teleport() forms share this code.
+void moveAndStop(b2BodyId body, Vec2 position, b2Rot rotation) {
+    b2Body_SetTransform(body, toB2(position), rotation);
+    b2Body_SetLinearVelocity(body, b2Vec2{0.0F, 0.0F});
+    // Box2D ignores this for a body that never spins, which is fine.
+    b2Body_SetAngularVelocity(body, 0.0F);
 }
 
 // The settings for a shape on a static body.
@@ -156,6 +189,34 @@ b2BodyId PhysicsWorld::addDynamicCircle(Vec2 center, float radius, float density
     return body;
 }
 
+b2BodyId PhysicsWorld::addCarBody(Vec2 center, float heading, Vec2 halfSize, float density,
+                                  bool awake) {
+    if (!isFinite(center) || !std::isfinite(heading) || !isPositive(halfSize.x) ||
+        !isPositive(halfSize.y) || !isPositive(density)) {
+        return b2_nullBodyId;
+    }
+    b2BodyDef bodyDef = b2DefaultBodyDef();
+    bodyDef.type = b2_dynamicBody;
+    bodyDef.position = toB2(center);
+    bodyDef.rotation = rotationFrom(heading);
+    // A body may only sleep if sleep is on for it. It is on by default, so
+    // isAwake = false really starts the car asleep.
+    bodyDef.isAwake = awake;
+    const b2BodyId body = b2CreateBody(id_, &bodyDef);
+
+    // b2MakeBox() lines the box up with the body's own x axis. That axis
+    // points along the heading, so halfSize.x is half the car's length.
+    const b2Polygon box = b2MakeBox(halfSize.x, halfSize.y);
+    b2ShapeDef shapeDef = b2DefaultShapeDef();
+    shapeDef.density = density;
+    shapeDef.material.restitution = 0.0F; // a crash does not bounce the car back
+    shapeDef.material.friction = kCarFriction;
+    b2CreatePolygonShape(body, &shapeDef, &box);
+    ++bodyCount_;
+    ++shapeCount_;
+    return body;
+}
+
 // clang-tidy's readability-make-member-function-const check wants this
 // method to be const, because it changes no member variable. The check only
 // looks at the C++ object. It cannot see that the body sits inside the Box2D
@@ -183,11 +244,46 @@ bool PhysicsWorld::setSafetyFactor(b2BodyId body, float safetyFactor) {
 
 // Not const, for the same reason as setVelocity() above.
 // NOLINTNEXTLINE(readability-make-member-function-const)
+void PhysicsWorld::setAngularVelocity(b2BodyId body, float radiansPerSecond) {
+    // Box2D stops with an assert on NaN or infinity in a debug build.
+    if (owns(body) && std::isfinite(radiansPerSecond)) {
+        // A sleeping body wakes up when it gets a turn rate that is not 0.
+        b2Body_SetAngularVelocity(body, radiansPerSecond);
+    }
+}
+
+// Not const, for the same reason as setVelocity() above.
+// NOLINTNEXTLINE(readability-make-member-function-const)
+void PhysicsWorld::setEnabled(b2BodyId body, bool on) {
+    if (!owns(body)) {
+        return;
+    }
+    // Box2D's disable takes the body's shapes out of its search tree, so no
+    // other body can find them. Enable puts them back. Both do nothing if
+    // the body is already in that state. Both cost some time, so do not
+    // call them in every step.
+    if (on) {
+        b2Body_Enable(body);
+    } else {
+        b2Body_Disable(body);
+    }
+}
+
+// Not const, for the same reason as setVelocity() above.
+// NOLINTNEXTLINE(readability-make-member-function-const)
 void PhysicsWorld::teleport(b2BodyId body, Vec2 position) {
-    if (owns(body)) {
+    // Box2D stops with an assert on a NaN position in a debug build.
+    if (owns(body) && isFinite(position)) {
         // Keep the body's rotation. Only its place changes.
-        b2Body_SetTransform(body, toB2(position), b2Body_GetRotation(body));
-        b2Body_SetLinearVelocity(body, b2Vec2{0.0F, 0.0F});
+        moveAndStop(body, position, b2Body_GetRotation(body));
+    }
+}
+
+// Not const, for the same reason as setVelocity() above.
+// NOLINTNEXTLINE(readability-make-member-function-const)
+void PhysicsWorld::teleport(b2BodyId body, Vec2 position, float heading) {
+    if (owns(body) && isFinite(position) && std::isfinite(heading)) {
+        moveAndStop(body, position, rotationFrom(heading));
     }
 }
 
@@ -215,6 +311,28 @@ Vec2 PhysicsWorld::velocity(b2BodyId body) const {
         return kInvalidVec2;
     }
     return fromB2(b2Body_GetLinearVelocity(body));
+}
+
+float PhysicsWorld::heading(b2BodyId body) const {
+    if (!owns(body)) {
+        return kInvalidFloat;
+    }
+    return headingFrom(b2Body_GetRotation(body));
+}
+
+float PhysicsWorld::angularVelocity(b2BodyId body) const {
+    if (!owns(body)) {
+        return kInvalidFloat;
+    }
+    return b2Body_GetAngularVelocity(body);
+}
+
+bool PhysicsWorld::enabled(b2BodyId body) const {
+    return owns(body) && b2Body_IsEnabled(body);
+}
+
+bool PhysicsWorld::awake(b2BodyId body) const {
+    return owns(body) && b2Body_IsAwake(body);
 }
 
 } // namespace haganav::core
