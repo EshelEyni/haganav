@@ -25,7 +25,8 @@ inline constexpr std::uint64_t kPropCategory = 0b10;
 // ~ flips every bit: every bit is set except the kPropCategory bit.
 inline constexpr std::uint64_t kCarMask = ~kPropCategory;
 
-// How a new car body starts (see PhysicsWorld::addCarBody()).
+// How a new body that moves starts (see PhysicsWorld::addCarBody() and
+// PhysicsWorld::addDynamicCircle()).
 enum class BodyStart : std::uint8_t {
     Awake,  // Box2D moves it from the first step
     Asleep, // it stays put until another body touches it
@@ -100,7 +101,10 @@ public:
     // and has no friction, so it slides along walls. It never spins: a
     // person who brushes a wall should not start to rotate. density is in
     // kg per square meter, so the mass is density * pi * radius^2.
-    b2BodyId addDynamicCircle(Vec2 center, float radius, float density = 1.0F);
+    // `start` works as for addCarBody(). A pedestrian waits with
+    // BodyStart::Off until the game needs it (see Pedestrians).
+    b2BodyId addDynamicCircle(Vec2 center, float radius, float density = 1.0F,
+                              BodyStart start = BodyStart::Awake);
 
     // Adds a car: a box that moves and may turn. `heading` is the way its nose
     // points, in radians: 0 is east and pi/2 is north. halfSize.x is half the

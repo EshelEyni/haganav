@@ -3,6 +3,10 @@
 #include "core/camera_rig.hpp"
 #include "core/car.hpp"
 #include "core/fixed_timestep.hpp"
+#include "core/people/pedestrian_size.hpp"
+#include "core/people/pedestrians.hpp"
+#include "core/people/walk_network.hpp"
+#include "core/people/walker.hpp"
 #include "core/player.hpp"
 #include "core/spawn.hpp"
 
@@ -11,6 +15,7 @@
 #include <cmath>
 #include <limits>
 #include <numbers>
+#include <stdexcept>
 #include <string_view>
 
 namespace haganav::core {
@@ -214,6 +219,12 @@ World::World(const CityMap& map, const CityProps& props)
         });
     }
     addPlayer(start.value_or(center));
+
+    // The pedestrians come last, so the bodies before them keep the ids
+    // they had before pedestrians existed. Like the traffic pool, they wait
+    // turned off at the south-west corner. The walk network is built once,
+    // here. Its lines are cut at every solid, trunks and poles too.
+    pedestrians_.emplace(physics_, buildWalkNetwork(map, *solids_), areaMin_);
 }
 
 void World::standPlayer(Vec2 at) {
@@ -264,6 +275,26 @@ void World::deactivateCar(std::size_t i) {
     cars_.deactivate(physics_, i);
 }
 
+void World::placePedestrian(std::size_t i, Vec2 at) {
+    // people() is const. This is the one place that changes a pedestrian
+    // from outside, so it checks the pool itself.
+    if (!pedestrians_) {
+        throw std::out_of_range("the test scene has no pedestrians");
+    }
+    pedestrians_->place(physics_, i, at);
+}
+
+const Pedestrians& World::people() const {
+    if (!pedestrians_) {
+        throw std::out_of_range("the test scene has no pedestrians");
+    }
+    return *pedestrians_;
+}
+
+bool World::insideArea(Vec2 p) const {
+    return p.x >= areaMin_.x && p.x <= areaMax_.x && p.y >= areaMin_.y && p.y <= areaMax_.y;
+}
+
 // The sweep must start below walking speed, or a walker could still sink
 // into walls. static_assert checks this when the code compiles, so a change
 // to a speed or to the factor that breaks it cannot even build.
@@ -306,10 +337,10 @@ void World::update(const InputState& input) {
             getIn();
         }
     }
-    if (playerCar_) {
-        stepInCar(*playerCar_, freeCamera_ ? DriveInput{} : input.drive);
+    if (freeCamera_) {
+        stepMovers({}, false, {});
     } else {
-        stepOnFoot(freeCamera_ ? Vec2{} : input.move, input.run);
+        stepMovers(input.move, input.run, input.drive);
     }
 
     // The driven car's velocity after the step. On foot and in free camera
@@ -338,7 +369,56 @@ void World::update(const InputState& input) {
     ++tick_;
 }
 
-void World::stepOnFoot(Vec2 walk, bool run) {
+void World::stepMovers(Vec2 walk, bool run, DriveInput drive) {
+    // --- Before the physics step: every mover gets its velocity. ---
+
+    // The list of every car with a driver in this step. For now that is
+    // only the player's car. The traffic AI will add its cars to it.
+    std::vector<Cars::Driver> drivers;
+    if (playerCar_) {
+        drivers.push_back({.car = *playerCar_, .input = drive});
+    } else {
+        controlPlayer(walk, run);
+    }
+    // Nobody drives the other cars, so each awake one gets its parking brake.
+    cars_.beforeStep(physics_, kStep, drivers);
+    if (pedestrians_) {
+        // People appear and leave around the camera focus, the center of
+        // the view (see SpawnView). The spot for a new person must be clear
+        // of solids, cars and the player on foot. The player in a car is
+        // the car, and touchesCar() covers it.
+        const auto blocked = [this](Vec2 center, float radius) {
+            const bool touchesPlayer =
+                !playerCar_ && std::hypot(center.x - playerPosition_.x,
+                                          center.y - playerPosition_.y) <= radius + kPlayerRadius;
+            return touchesPlayer || touchesSolid(center, radius) || touchesCar(center, radius);
+        };
+        pedestrians_->beforeStep(physics_, SpawnView{cameraFocus_, cameraDistance_}, blocked,
+                                 kStep);
+    }
+    // A body may push the player at any moment in the step. So look for
+    // pushers both before and after the step, each with its own speeds.
+    // In a car the player has no body, so nothing pushes it.
+    const float pushBefore =
+        playerCar_ ? 0.0F
+                   : fastestPusher(previousPlayerPosition_, playerControlSpeed_, movingBodies());
+
+    // --- The physics step: Box2D moves everything at once. ---
+    physics_.step(kStep);
+
+    // --- After the physics step: each mover reads where it went. ---
+    cars_.afterStep(physics_);
+    if (pedestrians_) {
+        pedestrians_->afterStep(physics_, kStep);
+    }
+    if (playerCar_) {
+        ridePlayer(*playerCar_);
+    } else {
+        walkPlayer(pushBefore);
+    }
+}
+
+void World::controlPlayer(Vec2 walk, bool run) {
     // Speed up or slow down toward the velocity the input asks for. Start
     // from the body's real velocity, not the one we asked for last step.
     // When a wall stops the player, Box2D removes the speed into the wall,
@@ -355,16 +435,9 @@ void World::stepOnFoot(Vec2 walk, bool run) {
     physics_.setVelocity(player_, control);
     playerControlSpeed_ = speedOf(control);
     playerFacing_ = turnToward(playerFacing_, walk, kStep);
+}
 
-    // Nobody drives, so each awake car gets its parking brake.
-    cars_.beforeStep(physics_, kStep);
-
-    // A body may push the player at any moment in the step. So look for
-    // pushers both before and after the step, each with its own speeds.
-    const float pushBefore =
-        fastestPusher(previousPlayerPosition_, playerControlSpeed_, movingBodies());
-    physics_.step(kStep);
-    cars_.afterStep(physics_);
+void World::walkPlayer(float pushBefore) {
     playerPosition_ = physics_.position(player_);
     const float pushAfter =
         fastestPusher(playerPosition_, speedOf(physics_.velocity(player_)), movingBodies());
@@ -376,13 +449,7 @@ void World::stepOnFoot(Vec2 walk, bool run) {
     playerWalk_ = advanceWalk(playerWalk_, std::hypot(moved.x, moved.y), kStep);
 }
 
-void World::stepInCar(std::size_t car, DriveInput drive) {
-    // The list of every car with a driver in this step. For now that is
-    // only the player's car. The traffic AI will add its cars to it.
-    const std::array<Cars::Driver, 1> drivers{{{.car = car, .input = drive}}};
-    cars_.beforeStep(physics_, kStep, drivers);
-    physics_.step(kStep);
-    cars_.afterStep(physics_);
+void World::ridePlayer(std::size_t car) {
     // The player rides along. The previous values come from the car too, so
     // the renderer glides with the car. On the step the player got in, the
     // car's previous place is where it stood, so the view jumps from the
@@ -510,14 +577,15 @@ std::vector<MovingBody> World::movingBodies() const {
                                     speedOf(physics_.velocity(*crate_))});
     }
     cars_.addPushers(physics_, bodies);
+    // A person who bumps into the player pushes too. People are slow and
+    // lighter than the player, so their push is small.
+    if (pedestrians_) {
+        pedestrians_->addPushers(physics_, bodies);
+    }
     return bodies;
 }
 
 void World::checkCars(std::vector<std::string>& broken) const {
-    // NaN fails every comparison, so a broken point is never "inside".
-    const auto insideArea = [this](Vec2 p) {
-        return p.x >= areaMin_.x && p.x <= areaMax_.x && p.y >= areaMin_.y && p.y <= areaMax_.y;
-    };
     // The car's box made smaller on every side. Box2D lets a car rest a
     // little into a wall, as it does the player. Any deeper means the car
     // got inside a solid. Trunks and poles do not count: a car drives
@@ -575,6 +643,65 @@ void World::checkCars(std::vector<std::string>& broken) const {
     }
 }
 
+void World::checkPedestrians(std::vector<std::string>& broken) const {
+    if (!pedestrians_) {
+        return; // the test scene has no pedestrians
+    }
+    const Pedestrians& people = *pedestrians_;
+    if (people.activeCount() > kMaxPedestrians) {
+        broken.emplace_back("more than kMaxPedestrians pedestrians are active");
+    }
+    // The message names the person. As in checkCars(), it is built only for
+    // a broken rule, because a string costs a memory allocation.
+    const auto report = [&broken](std::size_t i, std::string_view rule) {
+        broken.push_back("pedestrian " + std::to_string(i) + " " + std::string(rule));
+    };
+    // Every person in the world and where they are, for the car check at
+    // the end.
+    std::vector<std::size_t> inWorld;
+    std::vector<Vec2> places;
+    for (std::size_t i = 0; i < people.count(); ++i) {
+        if (const std::optional<std::string_view> problem = people.bodyProblem(physics_, i)) {
+            report(i, *problem);
+        }
+        if (!people.active(i)) {
+            continue; // out of the world: none of the rules below apply
+        }
+        const Vec2 at = people.position(i);
+        if (!insideArea(at)) {
+            report(i, "is outside the area or not finite");
+            continue;
+        }
+        inWorld.push_back(i);
+        places.push_back(at);
+        // As for the player, a smaller circle lets a person rest a little
+        // into a wall, as Box2D allows. Any deeper is inside a solid.
+        if (touchesSolid(at, kPedestrianRadius - kSolidOverlapTolerance)) {
+            report(i, "is inside a solid");
+        }
+        // Written as "not within" on purpose: a NaN speed is reported.
+        if (!(people.controlSpeed(i) <= kPedestrianRunSpeed + kPedestrianSpeedTolerance)) {
+            report(i, "controls ask for more than a run");
+        }
+        if (people.leftSidewalk(i)) {
+            report(i, "left the sidewalk");
+        }
+        if (people.pastDespawn(i)) {
+            report(i, "is past the despawn ring");
+        }
+    }
+    // The same rule as for the player: no car may sink into a person. A
+    // city has thousands of cars, so all the people are checked in one pass
+    // over them (see Cars::overlapDepths()).
+    const std::vector<float> depths = cars_.overlapDepths(places, kPedestrianRadius);
+    for (std::size_t k = 0; k < inWorld.size(); ++k) {
+        // Written as "not within" on purpose: a NaN depth is reported.
+        if (!(depths[k] <= kCarOverlapTolerance)) {
+            broken.push_back("a car sinks into pedestrian " + std::to_string(inWorld[k]));
+        }
+    }
+}
+
 void World::checkPlayerOnFoot(std::vector<std::string>& broken) const {
     if (!physics_.enabled(player_)) {
         broken.emplace_back("player is on foot, but its body is turned off");
@@ -615,11 +742,6 @@ void World::checkPlayerInCar(std::size_t car, std::vector<std::string>& broken) 
 
 std::vector<std::string> World::checkInvariants() const {
     std::vector<std::string> broken;
-    // A small local function. [this] lets it read the area of this world.
-    // NaN fails every comparison, so a broken point is never "inside".
-    const auto insideArea = [this](Vec2 p) {
-        return p.x >= areaMin_.x && p.x <= areaMax_.x && p.y >= areaMin_.y && p.y <= areaMax_.y;
-    };
     if (!insideArea(cameraFocus_)) {
         broken.emplace_back("camera focus is outside the area or not finite");
     }
@@ -650,14 +772,18 @@ std::vector<std::string> World::checkInvariants() const {
         }
     }
     checkCars(broken);
+    checkPedestrians(broken);
     // Test scene: every building plus four walls plus the crate.
-    // City: one static body holds every solid shape.
+    // City: one static body holds every solid shape, and one body for each
+    // pedestrian slot.
     // Both: one more body for the player, and one for each car. That counts
-    // every traffic car too: a body that is off still exists.
+    // every traffic car and every pedestrian too: a body that is off still
+    // exists.
     constexpr int kPlayerBodies = 1;
     const int sceneBodies = solids_ ? 1 : static_cast<int>(buildings_.size()) + 4 + 1;
     const int carBodies = static_cast<int>(cars_.count());
-    const int expectedBodies = sceneBodies + kPlayerBodies + carBodies;
+    const int pedestrianBodies = static_cast<int>(pedestrianCount());
+    const int expectedBodies = sceneBodies + kPlayerBodies + carBodies + pedestrianBodies;
     if (physics_.bodyCount() != expectedBodies) {
         broken.emplace_back("physics body count does not match the scene");
     }
@@ -668,7 +794,8 @@ std::vector<std::string> World::checkInvariants() const {
     const int cityShapes =
         solids_ ? colliders_.triangleShapes + colliders_.circleShapes + kCityEdgeBoxes : 0;
     const bool cityShapesOk = !solids_ || physics_.shapesOn(colliders_.body) == cityShapes;
-    const int expectedShapes = solids_ ? cityShapes + kPlayerBodies + carBodies : expectedBodies;
+    const int expectedShapes =
+        solids_ ? cityShapes + kPlayerBodies + carBodies + pedestrianBodies : expectedBodies;
     if (!cityShapesOk || physics_.shapeCount() != expectedShapes) {
         broken.emplace_back("physics shape count does not match the scene");
     }

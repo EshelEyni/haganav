@@ -1,0 +1,271 @@
+#include "core/people/pedestrians.hpp"
+
+#include "core/art/mulberry32.hpp"
+#include "core/people/pedestrian_size.hpp"
+#include "core/people/walk_network.hpp"
+#include "core/people/walker.hpp"
+#include "core/physics_world.hpp"
+#include "core/spawn_ring.hpp"
+#include "core/walk_cycle.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <optional>
+#include <span>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace haganav::core {
+
+namespace {
+
+float distanceBetween(Vec2 a, Vec2 b) {
+    return std::hypot(b.x - a.x, b.y - a.y);
+}
+
+} // namespace
+
+Pedestrians::SpawnLines Pedestrians::findSpawnLines(const WalkNetwork& network) {
+    // A crossing lies in the road. Nobody should appear there.
+    std::vector<std::size_t> links;
+    std::vector<std::vector<Vec2>> lines;
+    const std::span<const WalkLink> all = network.links();
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        if (all[i].kind != WalkLinkKind::Crossing) {
+            links.push_back(i);
+            lines.push_back(all[i].points);
+        }
+    }
+    // The sampler copies what it needs, so `lines` may go away after this.
+    return {std::move(links), SpawnSampler(lines)};
+}
+
+Pedestrians::Pedestrians(PhysicsWorld& physics, WalkNetwork network, Vec2 restSpot)
+    : network_(std::move(network)), spawnLines_(findSpawnLines(network_)) {
+    slots_.resize(kMaxPedestrians);
+    for (Slot& slot : slots_) {
+        // Each body starts turned off, so all the slots can wait on the
+        // same spot without touching each other or anything else.
+        slot.body = physics.addDynamicCircle(restSpot, kPedestrianRadius, kPedestrianDensity,
+                                             BodyStart::Off);
+        // The player's sweep, so a walker stops at a wall instead of
+        // sinking into it (see kPlayerSafetyFactor). Box2D keeps it while
+        // the body is off.
+        physics.setSafetyFactor(slot.body, kPlayerSafetyFactor);
+        slot.position = physics.position(slot.body);
+        slot.previousPosition = slot.position;
+    }
+}
+
+std::size_t Pedestrians::activeCount() const {
+    return static_cast<std::size_t>(
+        std::ranges::count_if(slots_, [](const Slot& slot) { return slot.active; }));
+}
+
+float Pedestrians::controlSpeed(std::size_t i) const {
+    const Vec2 control = slots_.at(i).control;
+    return std::hypot(control.x, control.y);
+}
+
+void Pedestrians::beforeStep(PhysicsWorld& physics, SpawnView view, const Blocked& blocked,
+                             float dt) {
+    for (Slot& slot : slots_) {
+        slot.previousPosition = slot.position;
+        slot.previousFacing = slot.facing;
+        slot.previousWalk = slot.walk;
+    }
+
+    spawnCenter_ = view.center;
+    ring_ = pedestrianRing(view.cameraDistance);
+    despawn(physics, ring_, viewRadius(view.cameraDistance));
+    if (filled_) {
+        spawn(physics, ring_.inner, ring_.outer, blocked, kMaxSpawnsPerStep);
+    } else {
+        // The first step: fill the whole pool, from close by. Nothing has
+        // been drawn yet, so nobody sees them appear. A try can miss, for
+        // example on a spot too close to a car, so allow a few extra tries.
+        spawn(physics, kFirstFillInner, ring_.outer, blocked, kFirstFillTries);
+        filled_ = true;
+    }
+
+    // In this step nothing threatens anyone, every crossing is clear, and
+    // nobody is knocked down. #198 fills these in.
+    const WalkerSurroundings around{};
+    for (Slot& slot : slots_) {
+        if (!slot.active) {
+            continue;
+        }
+        slot.control = stepWalker(slot.walker, network_, slot.position, around, slot.rng, dt);
+        slot.facing = slot.walker.facing;
+        physics.setVelocity(slot.body, slot.control);
+    }
+}
+
+void Pedestrians::afterStep(const PhysicsWorld& physics, float dt) {
+    for (Slot& slot : slots_) {
+        if (!slot.active) {
+            continue;
+        }
+        slot.position = physics.position(slot.body);
+        // The walk cycle moves by how far the body really went, as the
+        // player's does. The brain keeps a cycle of its own, from the speed
+        // it asked for. That one would walk on the spot against a wall.
+        const float moved = distanceBetween(slot.previousPosition, slot.position);
+        slot.walk = advanceWalk(slot.walk, moved, dt, kPedestrianGait);
+        // Where the controls alone would have taken the person. Anything
+        // that moved them more than kPushedSpeed away from it pushed them.
+        const Vec2 aimed{slot.previousPosition.x + (slot.control.x * dt),
+                         slot.previousPosition.y + (slot.control.y * dt)};
+        // Written as "not within" on purpose: a NaN position counts as a
+        // push. The area check reports the NaN itself.
+        if (!(distanceBetween(aimed, slot.position) <= kPushedSpeed * dt)) {
+            slot.pushedStepsLeft = kPushedMemorySteps;
+        } else if (slot.pushedStepsLeft > 0) {
+            --slot.pushedStepsLeft;
+        }
+    }
+}
+
+void Pedestrians::despawn(PhysicsWorld& physics, const SpawnRing& ring, float viewRadius) {
+    for (Slot& slot : slots_) {
+        if (!slot.active) {
+            continue;
+        }
+        // The cheap distance tests come first. gaveUp() searches the network.
+        const bool tooFar = shouldDespawn(slot.position, spawnCenter_, ring);
+        const bool lostOutOfView =
+            distanceBetween(slot.position, spawnCenter_) > viewRadius + kGaveUpViewMargin &&
+            gaveUp(slot);
+        if (tooFar || lostOutOfView) {
+            // Turning the body off stops it too. Box2D keeps no speed for a
+            // body that is off.
+            physics.setEnabled(slot.body, false);
+            slot.active = false;
+            slot.control = {};
+            slot.pushedStepsLeft = 0;
+        }
+    }
+}
+
+void Pedestrians::spawn(PhysicsWorld& physics, float inner, float outer, const Blocked& blocked,
+                        std::size_t tries) {
+    // A spot is free when a circle there is clear of everything, people too.
+    const auto isBlocked = [this, &blocked](Vec2 p) {
+        return blocked(p, kPedestrianSpawnClearance) || touches(p, kPedestrianSpawnClearance);
+    };
+    // A try counts even when it finds no spot. So a step with no free
+    // sidewalk nearby never spends more than `tries` searches.
+    for (std::size_t attempt = 0; attempt < tries; ++attempt) {
+        const auto free = std::ranges::find_if(slots_, [](const Slot& s) { return !s.active; });
+        if (free == slots_.end()) {
+            return; // the pool is full
+        }
+        Slot& slot = *free;
+        const std::optional<SpawnSpot> spot =
+            spawnLines_.sampler.pick(spawnCenter_, inner, outer, rng_, isBlocked);
+        if (!spot) {
+            continue;
+        }
+        // Who the new person is. Each one gets their own seed, so their
+        // walk does not depend on anyone else's.
+        const std::uint32_t seed = rng_.nextU32();
+        const std::uint32_t look = rng_.nextU32();
+        const bool forward = rng_.below(2) == 0;
+        const Walker walker =
+            makeWalker(seed, network_, spawnLines_.links[spot->line], spot->station, forward);
+        // The body starts on the person's place, kKeepRight off the line,
+        // so the first step does not jerk them sideways. That spot must be
+        // free too.
+        const std::optional<Vec2> place = placeOf(walker, network_);
+        if (!place || isBlocked(*place)) {
+            continue;
+        }
+        // Move the body first, then turn it on, as World::standPlayer() does.
+        physics.teleport(slot.body, *place);
+        physics.setEnabled(slot.body, true);
+        slot.active = true;
+        slot.walker = walker;
+        // walkSpeedOf() mixes kSpeedSeedMix into the seed, so the speed and
+        // the brain's first choice still come from different numbers.
+        slot.rng = Mulberry32(seed);
+        slot.look = look;
+        slot.position = physics.position(slot.body);
+        slot.previousPosition = slot.position;
+        slot.facing = walker.facing;
+        slot.previousFacing = slot.facing;
+        slot.walk = WalkState{};
+        slot.previousWalk = slot.walk;
+        slot.control = {};
+        slot.pushedStepsLeft = 0;
+    }
+}
+
+bool Pedestrians::gaveUp(const Slot& slot) const {
+    return slot.walker.state == WalkerState::Return &&
+           !network_.nearest(slot.position, kReturnReach).has_value();
+}
+
+void Pedestrians::place(PhysicsWorld& physics, std::size_t i, Vec2 at) {
+    Slot& slot = slots_.at(i);
+    if (!slot.active) {
+        return;
+    }
+    physics.teleport(slot.body, at);
+    slot.position = physics.position(slot.body);
+    slot.previousPosition = slot.position;
+    slot.control = {};
+}
+
+void Pedestrians::addPushers(const PhysicsWorld& physics, std::vector<MovingBody>& bodies) const {
+    for (const Slot& slot : slots_) {
+        if (!slot.active) {
+            continue;
+        }
+        const Vec2 v = physics.velocity(slot.body);
+        bodies.push_back(MovingBody{slot.position, kPedestrianRadius, std::hypot(v.x, v.y)});
+    }
+}
+
+bool Pedestrians::touches(Vec2 center, float radius) const {
+    return std::ranges::any_of(slots_, [center, radius](const Slot& slot) {
+        // Written as "not apart" on purpose: a NaN distance counts as
+        // touching, so a broken spot is never free.
+        return slot.active &&
+               !(distanceBetween(center, slot.position) > radius + kPedestrianRadius);
+    });
+}
+
+std::optional<std::string_view> Pedestrians::bodyProblem(const PhysicsWorld& physics,
+                                                         std::size_t i) const {
+    const Slot& slot = slots_.at(i);
+    const bool on = physics.enabled(slot.body);
+    if (slot.active && !on) {
+        return "is active, but its body is turned off";
+    }
+    if (!slot.active && on) {
+        return "is inactive, but its body is turned on";
+    }
+    return std::nullopt;
+}
+
+bool Pedestrians::leftSidewalk(std::size_t i) const {
+    const Slot& slot = slots_.at(i);
+    const WalkerState state = slot.walker.state;
+    const bool onLink = state == WalkerState::Walk || state == WalkerState::WaitToCross ||
+                        state == WalkerState::Cross;
+    if (!slot.active || !onLink || slot.pushedStepsLeft > 0) {
+        return false;
+    }
+    return !network_.nearest(slot.position, kSidewalkReach).has_value();
+}
+
+bool Pedestrians::pastDespawn(std::size_t i) const {
+    const Slot& slot = slots_.at(i);
+    // Written as "not within" on purpose: a NaN distance is reported.
+    return slot.active &&
+           !(distanceBetween(slot.position, spawnCenter_) <= ring_.despawn + kDespawnSlack);
+}
+
+} // namespace haganav::core

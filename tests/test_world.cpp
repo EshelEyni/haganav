@@ -3,8 +3,11 @@
 #include "core/collision_map.hpp"
 #include "core/fixed_timestep.hpp"
 #include "core/map/parked_cars.hpp"
+#include "core/people/pedestrians.hpp"
+#include "core/people/walker.hpp"
 #include "core/player.hpp"
 #include "core/spawn.hpp"
+#include "core/spawn_ring.hpp"
 #include "core/walk_cycle.hpp"
 #include "core/world.hpp"
 
@@ -17,6 +20,8 @@
 #include <filesystem>
 #include <memory>
 #include <numbers>
+#include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -1041,4 +1046,69 @@ TEST_CASE("an active traffic car gets the usual car checks, and an inactive one 
     world.activateCar(kFirstTraffic, inBuilding, 0.0F, 5);
     const std::string car = "car " + std::to_string(kFirstTraffic);
     CHECK(reports(world.checkInvariants(), car + " is inside a solid"));
+}
+
+TEST_CASE("the test scene has no pedestrians") {
+    World world;
+    CHECK(world.pedestrianCount() == 0);
+    CHECK(world.activePedestrianCount() == 0);
+    CHECK_FALSE(world.hasSidewalks());
+    CHECK_THROWS_AS((void)world.pedestrianPosition(0), std::out_of_range);
+    CHECK(runChecked(world, InputState{}, kSimHz).empty());
+    CHECK(world.activePedestrianCount() == 0);
+}
+
+TEST_CASE("a city holds kMaxPedestrians pedestrians, all off until the first step") {
+    World world(sampleMap());
+    REQUIRE(world.hasSidewalks());
+    CHECK(world.pedestrianCount() == kMaxPedestrians);
+    CHECK(world.activePedestrianCount() == 0);
+    // The body and shape counts include the pool's bodies, which are off.
+    CHECK(world.checkInvariants().empty());
+    CHECK(runChecked(world, InputState{}, kSimHz).empty());
+    CHECK(world.activePedestrianCount() > 0);
+    CHECK(world.activePedestrianCount() <= kMaxPedestrians);
+}
+
+TEST_CASE("the pedestrian rules catch a broken pedestrian") {
+    World world(sampleMap());
+    world.update(InputState{});
+    std::optional<std::size_t> found;
+    for (std::size_t i = 0; i < world.pedestrianCount() && !found; ++i) {
+        if (world.pedestrianActive(i) && world.pedestrianState(i) == WalkerState::Walk) {
+            found = i;
+        }
+    }
+    REQUIRE(found);
+    const std::size_t i = *found;
+    const std::string person = "pedestrian " + std::to_string(i);
+    REQUIRE(world.checkInvariants().empty());
+
+    SUBCASE("inside a building") {
+        world.placePedestrian(i, {15.0F, 10.0F}); // the middle of the square house
+        CHECK(reports(world.checkInvariants(), person + " is inside a solid"));
+    }
+    SUBCASE("off the sidewalk with no push") {
+        // An open spot, far from every sidewalk line.
+        const Vec2 open{60.0F, 40.0F};
+        REQUIRE_FALSE(world.touchesSolid(open, 1.0F));
+        world.placePedestrian(i, open);
+        CHECK(reports(world.checkInvariants(), person + " left the sidewalk"));
+    }
+    SUBCASE("too far from the camera") {
+        // Inside the city, but past the despawn distance plus kDespawnSlack.
+        const Vec2 corner{115.0F, 85.0F};
+        REQUIRE(distanceBetween(corner, world.cameraFocus()) >
+                pedestrianRing(world.cameraDistance()).despawn + kDespawnSlack);
+        world.placePedestrian(i, corner);
+        CHECK(reports(world.checkInvariants(), person + " is past the despawn ring"));
+    }
+    SUBCASE("outside the area") {
+        world.placePedestrian(i, {world.areaMax().x + 10.0F, 0.0F});
+        CHECK(reports(world.checkInvariants(), person + " is outside the area or not finite"));
+    }
+    SUBCASE("under a car") {
+        world.placePedestrian(i, world.carPosition(0));
+        CHECK(reports(world.checkInvariants(), "a car sinks into " + person));
+    }
 }

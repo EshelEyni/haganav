@@ -188,11 +188,14 @@ bool PhysicsWorld::addCircleShape(b2BodyId body, Vec2 center, float radius,
     return true;
 }
 
-b2BodyId PhysicsWorld::addDynamicCircle(Vec2 center, float radius, float density) {
+b2BodyId PhysicsWorld::addDynamicCircle(Vec2 center, float radius, float density, BodyStart start) {
     b2BodyDef bodyDef = b2DefaultBodyDef();
     bodyDef.type = b2_dynamicBody;
     bodyDef.position = toB2(center);
     bodyDef.motionLocks.angularZ = true; // never spins (Box2D v3.2 names it "motion locks")
+    // The same start settings as addCarBody() below.
+    bodyDef.isAwake = start == BodyStart::Awake;
+    bodyDef.isEnabled = start != BodyStart::Off;
     const b2BodyId body = b2CreateBody(id_, &bodyDef);
 
     const b2Circle circle{b2Vec2{0.0F, 0.0F}, radius};

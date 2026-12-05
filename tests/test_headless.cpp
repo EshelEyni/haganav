@@ -2,6 +2,7 @@
 #include "core/cars.hpp"
 #include "core/headless.hpp"
 #include "core/map/city_map.hpp"
+#include "core/people/pedestrians.hpp"
 #include "core/player.hpp"
 
 #include <doctest/doctest.h>
@@ -99,6 +100,8 @@ TEST_CASE("the JSON summary has the key fields") {
     CHECK(json.find("\"frames_run\":10") != std::string::npos);
     CHECK(json.find("\"wall_contact_frames\":") != std::string::npos);
     CHECK(json.find("\"drive_frames\":0,") != std::string::npos);
+    // The test scene has no pedestrians.
+    CHECK(json.find("\"pedestrians\":0,\"peak_pedestrians\":0,") != std::string::npos);
     CHECK(json.find("\"camera\":[") != std::string::npos);
     CHECK(json.find("\"player\":[") != std::string::npos);
     CHECK(json.find("\"crate\":[") != std::string::npos);
@@ -263,6 +266,9 @@ TEST_CASE("a full script cycle touches a wall, steals a car, drives it hard, and
         CHECK(report.wallContactFrames > 0);
         CHECK(report.driveFrames > 0);
         CHECK_FALSE(world.playerCar().has_value());
+        CHECK(report.peakPedestrians > 0);
+        CHECK(report.peakPedestrians <= kMaxPedestrians);
+        CHECK(report.pedestrians <= report.peakPedestrians);
     }
 }
 
@@ -307,6 +313,35 @@ TEST_CASE("a full script cycle that touches a wall but never drives fails") {
     CHECK(report.driveFrames == 0);
     REQUIRE(report.violations.size() == 1);
     CHECK(report.violations.front() == "the player never drove in a full script cycle");
+}
+
+TEST_CASE("a full script cycle in a city with no pedestrian nearby fails") {
+    // A big empty city with one street, far from the start. Its sidewalks
+    // are out of the script's reach, so no pedestrian ever appears.
+    CityMap map = emptyCity(500.0F);
+    Road road;
+    road.kind = "residential";
+    road.drivable = true;
+    road.width = 6.0F;
+    road.points = {{400.0F, 400.0F}, {450.0F, 400.0F}};
+    map.roads.push_back(road);
+    // Sidewalks follow the road graph, so the street needs its graph edge.
+    map.graph.nodes = {{400.0F, 400.0F}, {450.0F, 400.0F}};
+    map.graph.edges = {{.from = 0, .to = 1, .length = 50.0F, .road = 0}};
+
+    World world(map);
+    REQUIRE(world.hasSidewalks());
+    const HeadlessReport report = runHeadless(world, kScriptCycleFrames);
+    CHECK_FALSE(report.ok);
+    CHECK(report.peakPedestrians == 0);
+    REQUIRE(report.violations.size() == 3);
+    CHECK(report.violations[2] == "no pedestrians in a full script cycle");
+
+    // With the rule off (main() does this for --player-at), the same run is ok.
+    World freeStart(map);
+    const HeadlessReport allowed = runHeadless(freeStart, kScriptCycleFrames, {}, false);
+    CHECK(allowed.ok);
+    CHECK(allowed.violations.empty());
 }
 
 TEST_CASE("a car that breaks a rule fails the headless run") {
