@@ -21,6 +21,9 @@ namespace {
 
 constexpr float kPi = std::numbers::pi_v<float>;
 
+// The parked cars of the test scene (see makeTestCars()).
+constexpr std::size_t kParkedCars = 4;
+
 // A view that holds every car of the test scene. It is less than
 // kFarCarViewHeight tall, so the cars are built in full.
 constexpr GroundBox kWholeScene{{-120.0F, -120.0F}, {120.0F, 120.0F}};
@@ -157,13 +160,16 @@ TEST_CASE("only the player's car gets the accent stripe") {
 
 TEST_CASE("every car in view is drawn, with its shadow") {
     const World world;
-    REQUIRE(world.carCount() == 4);
+    // The four parked cars, and the traffic pool after them. The view holds
+    // the pool's rest spot, but its cars are inactive, so none is drawn.
+    REQUIRE(world.carCount() == kParkedCars + kMaxTrafficCars);
+    REQUIRE(overlaps(carFigureBounds(world.carPosition(kParkedCars)), kWholeScene));
     CarFigureBuilder builder;
     const CarFigures& cars = builder.build(world, 1.0F, kWholeScene);
-    CHECK(cars.built == 4);
+    CHECK(cars.built == kParkedCars);
     std::size_t bodyTriangles = 0;
     std::size_t shadowTriangles = 0;
-    for (std::size_t i = 0; i < world.carCount(); ++i) {
+    for (std::size_t i = 0; i < kParkedCars; ++i) {
         const CarFigure one =
             buildCarFigure(world.carPosition(i), world.carHeading(i), world.carLook(i), false);
         bodyTriangles += one.body.triangleCount();
@@ -261,7 +267,7 @@ TEST_CASE("far out, parked cars are simple blocks, but the player's car keeps it
 
     std::size_t blocks = 0;
     std::size_t full = 0;
-    for (std::size_t i = 0; i < world.carCount(); ++i) {
+    for (std::size_t i = 0; i < kParkedCars; ++i) {
         const Vec2 at = world.carPosition(i);
         const float heading = world.carHeading(i);
         blocks += buildCarFigure(at, heading, world.carLook(i), false, CarDetail::Far)
@@ -287,4 +293,18 @@ TEST_CASE("far out, parked cars are simple blocks, but the player's car keeps it
     const CarFigures& driving = builder.build(world, 1.0F, farView);
     CHECK(hasColor(driving.playerCar, kPlayerCarStripe));
     CHECK_FALSE(hasColor(driving.parked, kPlayerCarStripe));
+}
+
+TEST_CASE("a traffic car is drawn only while it is active") {
+    World world;
+    const std::size_t traffic = kParkedCars; // the first slot of the pool
+    REQUIRE(world.carIsTraffic(traffic));
+    const Vec2 spot{5.5F, -20.0F}; // a free spot in the middle street
+    const GroundBox view = viewAround(spot, 3.0F);
+    CHECK(carsInView(world, 1.0F, view).empty());
+    world.activateCar(traffic, spot, kPi / 2.0F, 5);
+    CHECK(carsInView(world, 1.0F, view) == std::vector<std::size_t>{traffic});
+    // It keeps its place when it is turned off, but it is no longer drawn.
+    world.deactivateCar(traffic);
+    CHECK(carsInView(world, 1.0F, view).empty());
 }

@@ -20,6 +20,7 @@
 #include <numbers>
 #include <numeric>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -77,7 +78,8 @@ TEST_CASE("carFasterThanTopSpeed allows top speed and catches more") {
 TEST_CASE("the test scene has its parked cars, clear of every solid") {
     const World world;
     const std::vector<ParkedCar> expected = makeTestCars();
-    REQUIRE(world.carCount() == expected.size());
+    // The traffic pool comes after the parked cars.
+    REQUIRE(world.carCount() == expected.size() + kMaxTrafficCars);
     for (std::size_t i = 0; i < expected.size(); ++i) {
         CAPTURE(i);
         CHECK(world.carPosition(i).x == doctest::Approx(expected[i].center.x));
@@ -103,7 +105,7 @@ TEST_CASE("parked cars stay put while nothing touches them") {
     World world;
     const std::vector<ParkedCar> parked = makeTestCars();
     CHECK(runClean(world, {}, 2 * kSimHz).empty());
-    for (std::size_t i = 0; i < world.carCount(); ++i) {
+    for (std::size_t i = 0; i < parked.size(); ++i) {
         CAPTURE(i);
         CHECK(world.carPosition(i).x == doctest::Approx(parked[i].center.x));
         CHECK(world.carPosition(i).y == doctest::Approx(parked[i].center.y));
@@ -450,7 +452,7 @@ PinnedHit driveIntoPinnedPerson(Backstop backstop, float side) {
     Cars cars;
     cars.add(physics, parked);
     cars.place(physics, 0, start, kPi, {-kCarTopSpeed, 0.0F});
-    const Cars::Driver gas{.car = 0, .input = DriveInput{.throttle = 1.0F}};
+    const std::array gas{Cars::Driver{.car = 0, .input = DriveInput{.throttle = 1.0F}}};
     PinnedHit hit;
     for (int i = 0; i < 2 * kSimHz; ++i) {
         physics.setVelocity(person, {}); // the person tries to stand still
@@ -575,4 +577,204 @@ TEST_CASE("time car physics steps with and without bullets" * doctest::skip()) {
     MESSAGE("overlapDepth with 3000 cars: "
             << std::chrono::duration<double, std::micro>(end - start).count() / kCalls
             << " us per call (sum " << sum << ")");
+}
+
+// --- The traffic pool --------------------------------------------------------
+
+namespace {
+
+// Two parked cars facing east, 20 m apart, and then a pool of traffic cars
+// that wait at kRestSpot.
+constexpr Vec2 kRestSpot{-100.0F, -100.0F};
+constexpr std::size_t kParked = 2;
+
+void addTwoParkedAndPool(PhysicsWorld& physics, Cars& cars, std::size_t poolSize) {
+    cars.add(physics, std::vector{
+                          ParkedCar{.center = {0.0F, 0.0F}, .heading = 0.0F, .look = 1},
+                          ParkedCar{.center = {0.0F, 20.0F}, .heading = 0.0F, .look = 2},
+                      });
+    cars.addTrafficPool(physics, poolSize, kRestSpot);
+}
+
+// One physics step with the cars, as World does it.
+void stepCars(PhysicsWorld& physics, Cars& cars, std::span<const Cars::Driver> drivers) {
+    cars.beforeStep(physics, kStep, drivers);
+    physics.step(kStep);
+    cars.afterStep(physics);
+}
+
+} // namespace
+
+TEST_CASE("the traffic pool adds 40 bodies and 40 shapes, all turned off") {
+    PhysicsWorld physics;
+    Cars cars;
+    cars.add(physics, std::vector{ParkedCar{.center = {0.0F, 0.0F}, .heading = 0.0F, .look = 1}});
+    const int bodies = physics.bodyCount();
+    const int shapes = physics.shapeCount();
+    cars.addTrafficPool(physics, kMaxTrafficCars, kRestSpot);
+    CHECK(kMaxTrafficCars == 40);
+    CHECK(physics.bodyCount() == bodies + 40);
+    CHECK(physics.shapeCount() == shapes + 40);
+    REQUIRE(cars.count() == 1 + kMaxTrafficCars);
+    REQUIRE(cars.trafficCars().size() == kMaxTrafficCars);
+    // The parked car comes first, and it is on.
+    CHECK(cars.active(0));
+    CHECK_FALSE(cars.isTraffic(0));
+    CHECK(physics.enabled(cars.body(0)));
+    for (std::size_t i = 1; i < cars.count(); ++i) {
+        CAPTURE(i);
+        CHECK(cars.isTraffic(i));
+        CHECK(cars.trafficCars()[i - 1] == i);
+        CHECK_FALSE(cars.active(i));
+        CHECK_FALSE(physics.enabled(cars.body(i)));
+        CHECK(physics.shapesOn(cars.body(i)) == 1);
+        CHECK(physics.bullet(cars.body(i))); // the same sweep as every car
+        CHECK(cars.position(i).x == doctest::Approx(kRestSpot.x));
+        CHECK(cars.position(i).y == doctest::Approx(kRestSpot.y));
+        CHECK_FALSE(cars.bodyProblem(physics, i).has_value());
+    }
+    // Forty bodies on one spot, but they are off, so none of them moves.
+    for (int i = 0; i < kSimHz; ++i) {
+        stepCars(physics, cars, {});
+    }
+    CHECK(physics.movedBodies().empty());
+    CHECK(cars.position(1).x == doctest::Approx(kRestSpot.x));
+}
+
+TEST_CASE("an inactive car is never touched, found or in the way, and an active one is") {
+    PhysicsWorld physics;
+    Cars cars;
+    addTwoParkedAndPool(physics, cars, 1);
+    const std::size_t traffic = kParked;
+    constexpr Vec2 kSpot{30.0F, 0.0F};
+    // A circle next to the car's west end, heading east into it.
+    constexpr Vec2 kNextTo{kSpot.x - kCarHalfSize.x - 0.5F, 0.0F};
+    constexpr Vec2 kEast{5.0F, 0.0F};
+    std::vector<MovingBody> pushers;
+
+    const auto invisible = [&](Vec2 at) {
+        CHECK_FALSE(cars.touches(at, 0.5F));
+        CHECK(cars.overlapDepth(at, 0.5F) == 0.0F);
+        CHECK_FALSE(cars.nearest(at, kEnterRange).has_value());
+        const Vec2 limited =
+            cars.limitApproach({at.x - kCarHalfSize.x - 0.5F, at.y}, 0.45F, kEast, kStep);
+        CHECK(limited.x == kEast.x);
+        pushers.clear();
+        cars.addPushers(physics, pushers);
+        CHECK(pushers.empty());
+    };
+    SUBCASE("at the rest spot") {
+        invisible(kRestSpot);
+    }
+    SUBCASE("activated, then deactivated") {
+        cars.activate(physics, traffic, kSpot, 0.0F, 7);
+        CHECK(cars.active(traffic));
+        CHECK(physics.enabled(cars.body(traffic)));
+        CHECK(physics.bullet(cars.body(traffic)));
+        CHECK(cars.look(traffic) == 7U);
+        CHECK(cars.position(traffic).x == kSpot.x);
+        CHECK(cars.previousPosition(traffic).x == kSpot.x);
+        CHECK(cars.speed(physics, traffic) == 0.0F);
+        CHECK(cars.moved(traffic));
+        CHECK_FALSE(cars.bodyProblem(physics, traffic).has_value());
+
+        CHECK(cars.touches(kSpot, 0.5F));
+        CHECK(cars.overlapDepth(kSpot, 0.5F) > 0.0F);
+        CHECK(cars.nearest(kSpot, kEnterRange) == traffic);
+        // An AI drives an active traffic car, so it is not free to take.
+        CHECK_FALSE(cars.nearest(kSpot, kEnterRange, Cars::Find::NoAiDriver).has_value());
+        CHECK(cars.nearest({0.0F, 0.0F}, kEnterRange, Cars::Find::NoAiDriver) == 0U);
+        // A circle 0.05 m from the car's end may only close that gap.
+        const Vec2 limited = cars.limitApproach(kNextTo, 0.45F, kEast, kStep);
+        CHECK(limited.x == doctest::Approx(0.05F / kStep));
+        pushers.clear();
+        cars.addPushers(physics, pushers);
+        CHECK(pushers.size() == 1); // turned on, it is awake
+
+        cars.deactivate(physics, traffic);
+        CHECK_FALSE(cars.active(traffic));
+        CHECK_FALSE(physics.enabled(cars.body(traffic)));
+        CHECK_FALSE(cars.bodyProblem(physics, traffic).has_value());
+        invisible(kSpot);
+        // Box2D does not move it, and it stays out of the awake list.
+        stepCars(physics, cars, {});
+        pushers.clear();
+        cars.addPushers(physics, pushers);
+        CHECK(pushers.empty());
+    }
+}
+
+TEST_CASE("activate() and deactivate() do nothing to a parked car") {
+    PhysicsWorld physics;
+    Cars cars;
+    addTwoParkedAndPool(physics, cars, 1);
+    cars.activate(physics, 0, {50.0F, 50.0F}, 1.0F, 9);
+    CHECK(cars.position(0).x == 0.0F);
+    CHECK(cars.look(0) == 1U);
+    cars.deactivate(physics, 0);
+    CHECK(cars.active(0));
+    CHECK(physics.enabled(cars.body(0)));
+}
+
+TEST_CASE("bodyProblem reports an inactive car with its body on, and an active car with it off") {
+    PhysicsWorld physics;
+    Cars cars;
+    addTwoParkedAndPool(physics, cars, 1);
+    const std::size_t traffic = kParked;
+    physics.setEnabled(cars.body(traffic), true);
+    CHECK(cars.bodyProblem(physics, traffic) == "is inactive, but its body is turned on");
+    physics.setEnabled(cars.body(0), false);
+    CHECK(cars.bodyProblem(physics, 0) == "is active, but its body is turned off");
+    CHECK_FALSE(cars.bodyProblem(physics, 1).has_value());
+}
+
+TEST_CASE("two drivers in one step: each car follows its own input") {
+    PhysicsWorld physics;
+    Cars cars;
+    addTwoParkedAndPool(physics, cars, 1);
+    const std::size_t traffic = kParked;
+    cars.activate(physics, traffic, {0.0F, 40.0F}, 0.0F, 3);
+    // Car 0 (the player's, say) has the gas. The traffic car has the brake,
+    // which drives a stopped car backward. Car 1 has no driver.
+    const std::array drivers{
+        Cars::Driver{.car = 0, .input = DriveInput{.throttle = 1.0F}},
+        Cars::Driver{.car = traffic, .input = DriveInput{.brake = 1.0F}},
+        // A second entry for car 0 is skipped: the first one wins.
+        Cars::Driver{.car = 0, .input = DriveInput{.brake = 1.0F}},
+        // A bad index is skipped too.
+        Cars::Driver{.car = 99, .input = DriveInput{.throttle = 1.0F}},
+    };
+    for (int i = 0; i < kSimHz; ++i) {
+        stepCars(physics, cars, drivers);
+    }
+    CHECK(cars.position(0).x > 5.0F);        // forward, to the east
+    CHECK(cars.position(traffic).x < -0.5F); // backward, to the west
+    CHECK(cars.position(1).x == 0.0F);       // nobody drives it
+
+    // The same gas for car 0 alone gives the very same drive: a second
+    // driver does not change how the first car moves.
+    PhysicsWorld alonePhysics;
+    Cars alone;
+    addTwoParkedAndPool(alonePhysics, alone, 1);
+    alone.activate(alonePhysics, traffic, {0.0F, 40.0F}, 0.0F, 3);
+    const std::array gas{Cars::Driver{.car = 0, .input = DriveInput{.throttle = 1.0F}}};
+    for (int i = 0; i < kSimHz; ++i) {
+        stepCars(alonePhysics, alone, gas);
+    }
+    CHECK(alone.position(0).x == cars.position(0).x);
+    CHECK(alone.position(0).y == cars.position(0).y);
+}
+
+TEST_CASE("a driver for an inactive car is skipped") {
+    PhysicsWorld physics;
+    Cars cars;
+    addTwoParkedAndPool(physics, cars, 1);
+    const std::size_t traffic = kParked;
+    const std::array gas{Cars::Driver{.car = traffic, .input = DriveInput{.throttle = 1.0F}}};
+    for (int i = 0; i < kSimHz; ++i) {
+        stepCars(physics, cars, gas);
+    }
+    CHECK(cars.position(traffic).x == doctest::Approx(kRestSpot.x));
+    CHECK(cars.speed(physics, traffic) == 0.0F);
+    CHECK_FALSE(physics.enabled(cars.body(traffic)));
 }

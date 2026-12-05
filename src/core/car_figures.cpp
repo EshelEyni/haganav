@@ -87,6 +87,10 @@ std::vector<std::size_t> carsInView(const World& world, float alpha, GroundBox v
     };
     std::vector<Seen> seen;
     for (std::size_t car = 0; car < world.carCount(); ++car) {
+        // An inactive traffic car is out of the world, so it is never drawn.
+        if (!world.carActive(car)) {
+            continue;
+        }
         const Vec2 at = poseAt(world, car, alpha).position;
         // A car with a broken (NaN) position fails every comparison, so it
         // is never in view.
