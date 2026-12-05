@@ -1,6 +1,7 @@
 # haganav_core: pure game logic. No raylib here, so tests run without a window.
 add_library(haganav_core STATIC
     core/art/canopy_textures.cpp
+    core/art/car_mesh.cpp
     core/art/image.cpp
     core/art/person_mesh.cpp
     core/art/surface_textures.cpp

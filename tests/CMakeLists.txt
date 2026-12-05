@@ -5,6 +5,7 @@ add_executable(haganav_tests
     test_building_shape.cpp
     test_camera_rig.cpp
     test_canopy_textures.cpp
+    test_car_mesh.cpp
     test_city_map.cpp
     test_city_mesh.cpp
     test_city_props.cpp
