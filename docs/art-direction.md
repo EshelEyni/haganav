@@ -163,6 +163,12 @@ No model, sprite, name or look comes from another game. No car shows a real bran
 - Parked cars stand in the road along the curb. Israel drives on the right,
   so a parked car's nose points the way traffic moves on its side of the road.
   Cars never park along red-white curbs or on sidewalks. There are never so many that a road is blocked.
+  - Density: about one car per 40 m of legal curb, in 6 m slots that a seeded chance fills.
+    A city has at most 3000 parked cars. The user kept these defaults (#155).
+  - A parked car stands 0.2 m from the road's edge. At least 4.5 m of road stays open
+    on a two-way road, and 3.0 m on a one-way road. So a 6.6 m two-way road has cars on one side only.
+  - Only city streets with curbs get parked cars: primary, secondary, tertiary, residential,
+    unclassified and plain roads. Not links, service roads, shared streets or highways.
 - HUD: nothing new in M4. Cars have no names. Real brands are trademarks, and made-up names add nothing yet.
   While the player drives, the minimap arrow follows the car.
 

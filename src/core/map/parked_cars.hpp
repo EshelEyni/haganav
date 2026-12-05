@@ -1,0 +1,95 @@
+#pragma once
+
+// Parked cars: where they stand along a city's curbs, from the map alone.
+// The rules come from the Cars section of docs/art-direction.md:
+//
+// - Cars park in the road, along the curb of a city street.
+// - Israel drives on the right. So a car's nose points the way traffic moves
+//   on its side of the road. On a one-way road, every car points the way of
+//   travel.
+// - Never at a red-white curb (near a junction), never on a sidewalk, and
+//   never so many that the road is blocked.
+//
+// The rules name no city, so every city gets its cars the same way. A fixed
+// seed and no clock make the result the same on every run.
+//
+// This is pure logic with no raylib. It only picks the spots. Putting the
+// cars into the world is a separate step.
+
+#include "core/collision_map.hpp"
+#include "core/map/city_map.hpp"
+#include "core/math.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+namespace haganav::core {
+
+// The parked cars come from this seed, so they stand in the same spots every run.
+inline constexpr std::uint32_t kParkedCarSeed = 1;
+
+// The most parked cars in one city. More cars cost frame time, and a city
+// full of cars does not look better.
+inline constexpr std::size_t kMaxParkedCars = 3000;
+
+// Sizes, in meters.
+inline constexpr float kParkingSlotLength = 6.0F; // one parking spot along the curb
+inline constexpr float kCurbPerParkedCar = 40.0F; // about one car per this much legal curb
+inline constexpr float kParkedCarCurbGap = 0.2F;  // between a car's side and the road's edge
+
+// The road width that must stay open beside the parked cars, in meters.
+// A two-way road needs room for two cars to pass slowly. A one-way road
+// needs one lane.
+inline constexpr float kMinOpenWidthTwoWay = 4.5F;
+inline constexpr float kMinOpenWidthOneWay = 3.0F;
+
+// One parked car.
+struct ParkedCar {
+    Vec2 center;
+    float heading = 0.0F;   // radians, like TurnedBox: 0 points east, counter-clockwise
+    std::uint32_t look = 0; // a random number; it picks the body color
+};
+
+// The numbers that tests may change. The game uses the defaults.
+struct ParkingRules {
+    // The chance that a parking slot gets a car. With 6 m slots, a chance of
+    // 6/40 gives about one car per 40 m of legal curb.
+    float slotChance = kParkingSlotLength / kCurbPerParkedCar;
+    std::size_t maxCars = kMaxParkedCars;
+};
+
+// True for the city streets that get curbs: primary, secondary, tertiary,
+// residential, unclassified and road. Links, service roads, shared streets,
+// highways and paths get no parked cars.
+[[nodiscard]] bool allowsParking(const Road& road);
+
+// How many sides of a road get parked cars: 0, 1 or 2. Each parked side
+// takes a car's width plus the gap to the curb. What is left must stay open:
+// kMinOpenWidthTwoWay on a two-way road, kMinOpenWidthOneWay on a one-way road.
+// A road that does not allow parking gets 0.
+[[nodiscard]] int parkingSides(const Road& road, float carWidth);
+
+// The box a parked car fills. Its half size is the one placeParkedCars used.
+[[nodiscard]] TurnedBox parkedCarBox(const ParkedCar& car, Vec2 carHalfSize);
+
+// Places parked cars along the curbs of the city's streets.
+//
+// - Each street side that may park (parkingSides) is cut into slots about
+//   kParkingSlotLength apart. Slots only use curb that is not red-white.
+// - A seeded chance decides if a slot gets a car. So cars do not stand in a
+//   fixed rhythm.
+// - A car stands kParkedCarCurbGap from the road's edge.
+// - A slot is skipped if its car, with a small margin, would touch a solid in
+//   `solids`, stand on another road, stick out past its own curb on a bend,
+//   or touch a car placed before it.
+// - If more than rules.maxCars cars win, a seeded sample of rules.maxCars is
+//   kept, picked evenly from the whole city.
+//
+// `carHalfSize` is half the car's length (x) and half its width (y).
+// The same map, solids and seed always give the same cars, in the same order.
+[[nodiscard]] std::vector<ParkedCar> placeParkedCars(const CityMap& map, const CollisionMap& solids,
+                                                     Vec2 carHalfSize, std::uint32_t seed,
+                                                     const ParkingRules& rules = {});
+
+} // namespace haganav::core
