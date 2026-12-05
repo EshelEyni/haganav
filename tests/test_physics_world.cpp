@@ -1,4 +1,5 @@
 #include "core/car.hpp"
+#include "core/cars.hpp"
 #include "core/physics_world.hpp"
 
 #include <doctest/doctest.h>
@@ -254,6 +255,51 @@ TEST_CASE("a disabled car does not move, and nothing hits it") {
     // never passes through.
     CHECK(smallestGap > (2.0F * kCarHalfSize.x) - (kMoverSpeed * kStep));
     CHECK(physics.position(parked).x > 6.0F);
+}
+
+TEST_CASE("a car drives through a kPropCategory circle, but a person and a plain circle stop") {
+    // Three lanes, each with a circle at x = 0 and a body that starts 6 m
+    // west of it. Each body is pushed east at 10 m/s for 1 s, like a held
+    // key. With nothing in the way, that carries it 10 m.
+    constexpr float kCircleRadius = 0.2F;
+    constexpr float kPersonRadius = 0.3F;
+    constexpr float kSpeed = 10.0F;
+    PhysicsWorld physics;
+    const b2BodyId city = physics.addStaticBody();
+    REQUIRE(physics.addCircleShape(city, {0.0F, 0.0F}, kCircleRadius, kPropCategory));
+    REQUIRE(physics.addCircleShape(city, {0.0F, 10.0F}, kCircleRadius, kPropCategory));
+    REQUIRE(physics.addCircleShape(city, {0.0F, 20.0F}, kCircleRadius)); // kSolidCategory
+
+    const b2BodyId car = physics.addCarBody({-6.0F, 0.0F}, 0.0F, kCarHalfSize, kCarDensity, true);
+    const b2BodyId person = physics.addDynamicCircle({-6.0F, 10.0F}, kPersonRadius);
+    const b2BodyId blocked =
+        physics.addCarBody({-6.0F, 20.0F}, 0.0F, kCarHalfSize, kCarDensity, true);
+    // Sweep each body along its path, so it stops at a circle instead of
+    // sinking into it. Then a stop is easy to measure.
+    REQUIRE(physics.setSafetyFactor(car, kCarSafetyFactor));
+    REQUIRE(physics.setSafetyFactor(person, 0.1F));
+    REQUIRE(physics.setSafetyFactor(blocked, kCarSafetyFactor));
+    const std::array<b2BodyId, 3> bodies{car, person, blocked};
+    for (int i = 0; i < 60; ++i) {
+        for (const b2BodyId body : bodies) {
+            physics.setVelocity(body, {kSpeed, 0.0F});
+        }
+        physics.step(kStep);
+    }
+
+    // The car drove through the circle as if it were not there.
+    CHECK(physics.position(car).x == doctest::Approx(4.0F).epsilon(0.01));
+    CHECK(physics.position(car).y == doctest::Approx(0.0F));
+    CHECK(physics.velocity(car).x == doctest::Approx(kSpeed));
+    // A person stops at the same kind of circle.
+    constexpr float kSkin = 0.02F; // Box2D lets a body rest this far in
+    const float personFace = -kCircleRadius - kPersonRadius;
+    CHECK(physics.position(person).x <= personFace + kSkin);
+    CHECK(physics.position(person).x >= personFace - kSkin);
+    // A plain circle still stops a car.
+    const float carFace = -kCircleRadius - kCarHalfSize.x;
+    CHECK(physics.position(blocked).x <= carFace + kSkin);
+    CHECK(physics.position(blocked).x >= carFace - kSkin);
 }
 
 TEST_CASE("bad body ids and bad numbers give NaN or false and change nothing") {

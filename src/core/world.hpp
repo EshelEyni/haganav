@@ -146,10 +146,13 @@ public:
     // Cars do not count here. touchesCar() asks about them.
     [[nodiscard]] bool touchesSolid(Vec2 center, float radius) const;
 
-    // The same question for a turned box, such as a car: does it touch a
-    // solid? It uses CollisionMap::overlapsBox() in a city. Just touching
-    // counts, and so does a box with a value that is not finite.
-    [[nodiscard]] bool boxTouchesSolid(const TurnedBox& box) const;
+    // The question for a car's box: does it touch a solid that stops a car?
+    // In a city that is a building, a garden wall or the city edge. Trunks
+    // and poles do not count, because a car drives through them (see
+    // SolidFilter in collision_map.hpp). In the test scene it is a box or the
+    // walls. Just touching counts, and so does a box with a value that is
+    // not finite.
+    [[nodiscard]] bool carTouchesSolid(const TurnedBox& box) const;
 
     // True if a circle touches a car. Just touching counts. Start spots and,
     // later, the spot where the player gets out of a car must be clear of

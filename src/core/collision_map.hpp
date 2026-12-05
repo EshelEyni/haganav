@@ -10,6 +10,12 @@
 // lamp poles, and the city edge. Bushes and bougainvillea are not solid: the
 // player walks through them.
 //
+// Trunks and poles stop a person, but not a car: a car drives through them.
+// Only buildings, garden walls and the city edge stop a car. So the box test
+// can leave the trunks and poles out (SolidFilter::CarBlockers). Their Box2D
+// shapes are in their own collision category (kPropCategory), which a car's
+// shape does not hit.
+//
 // This is pure logic with no raylib.
 
 #include "core/map/city_map.hpp"
@@ -20,6 +26,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <span>
 #include <vector>
 
@@ -28,13 +35,20 @@ namespace haganav::core {
 // The city edge is a wall this thick, just outside the city bounds.
 inline constexpr float kCityEdgeThickness = 4.0F;
 
+// Which solids a box test counts (see CollisionMap::overlapsBox()).
+enum class SolidFilter : std::uint8_t {
+    All,         // every solid, trunks and poles too: what stops a person
+    CarBlockers, // buildings, garden walls and the city edge: what stops a car
+};
+
 // One solid polygon, such as a building footprint or a garden wall's box.
 struct SolidPolygon {
     std::vector<Vec2> ring; // counter-clockwise, no repeated last point
     GrowingBox box;         // the ring's bounding box, for a quick first test
 };
 
-// One solid circle, such as a tree trunk or a lamp pole.
+// One solid circle: a tree trunk or a lamp pole. Every circle stops a person
+// but not a car (see SolidFilter).
 struct SolidCircle {
     Vec2 center;
     float radius = 0.0F;
@@ -52,8 +66,9 @@ public:
     // that is not finite, is ignored.
     void addPolygon(std::span<const Vec2> ring);
 
-    // Adds a solid circle. A center that is not finite, or a radius that is
-    // not a finite number above 0, is ignored.
+    // Adds a solid circle: a trunk or a pole, which stops a person but not a
+    // car. A center that is not finite, or a radius that is not a finite
+    // number above 0, is ignored.
     void addCircle(Vec2 center, float radius);
 
     // True if a circle touches a solid: it overlaps one, or just touches its
@@ -68,7 +83,12 @@ public:
     // finite also counts, so a broken car is never called free.
     // Footprints can be concave (an L or a U). This test handles that: a box
     // in the empty corner of an L is free.
-    [[nodiscard]] bool overlapsBox(const TurnedBox& box) const;
+    // `filter` picks the solids. SolidFilter::CarBlockers leaves out the
+    // circles (trunks and poles), because a moving car drives through them.
+    // A parked car uses the default, SolidFilter::All, so no car is parked
+    // on a tree or a lamp.
+    [[nodiscard]] bool overlapsBox(const TurnedBox& box,
+                                   SolidFilter filter = SolidFilter::All) const;
 
     [[nodiscard]] std::span<const SolidPolygon> polygons() const { return polygons_; }
     [[nodiscard]] std::span<const SolidCircle> circles() const { return circles_; }
@@ -127,7 +147,7 @@ struct CityColliders {
     b2BodyId body{};        // the one static body that holds every shape
     int triangleShapes = 0; // polygon triangles added as Box2D shapes
     int skippedSlivers = 0; // triangles too thin for Box2D, left out
-    int circleShapes = 0;   // trunks and poles added as Box2D circles
+    int circleShapes = 0;   // trunks and poles added as Box2D circles (kPropCategory)
 };
 
 // Adds one static body to `physics` with a shape for every solid in
@@ -137,7 +157,7 @@ struct CityColliders {
 // Box2D polygon. Box2D polygons must be convex, but a footprint can be an L
 // or a U. Triangles are always convex, and together they cover the footprint
 // exactly, so the empty corner of an L stays free. Each circle becomes a
-// Box2D circle.
+// Box2D circle in kPropCategory, so cars drive through it and people do not.
 //
 // Shapes are created in a fixed order: polygons, circles, then the edge.
 // So every run builds the same world.
