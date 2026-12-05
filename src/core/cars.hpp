@@ -143,8 +143,12 @@ public:
     // `point` is not finite.
     [[nodiscard]] std::optional<std::size_t> nearest(Vec2 point, float range) const;
 
-    // How fast car `i` moves, in meters per second. A sleeping car gives 0.
-    // `i` must be below count().
+    // How fast and which way car `i` moves, in meters per second, on the
+    // ground axes. A sleeping car gives zero. `i` must be below count().
+    [[nodiscard]] Vec2 velocity(const PhysicsWorld& physics, std::size_t i) const;
+
+    // How fast car `i` moves, in meters per second: the length of its
+    // velocity. A sleeping car gives 0. `i` must be below count().
     [[nodiscard]] float speed(const PhysicsWorld& physics, std::size_t i) const;
 
     // A person cannot push a car. This makes sure of it: it takes a circle
