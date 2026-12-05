@@ -6,8 +6,10 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <iterator>
 #include <limits>
 #include <numbers>
+#include <utility>
 #include <vector>
 
 namespace haganav::core {
@@ -63,6 +65,7 @@ Ring box(Vec2 center, float halfForward, float halfLeft) {
 Ring oval(Vec2 center, float radiusForward, float radiusLeft) {
     constexpr int kSides = 8;
     Ring ring;
+    ring.reserve(kSides);
     for (int i = 0; i < kSides; ++i) {
         // Half a side's turn first, so a flat side faces forward.
         const float a = (static_cast<float>(i) + 0.5F) * kTwoPi / kSides;
@@ -75,6 +78,7 @@ Ring oval(Vec2 center, float radiusForward, float radiusLeft) {
 // The same outline, shrunk toward `center` by `factorForward` and `factorLeft`.
 Ring shrunk(const Ring& ring, Vec2 center, float factorForward, float factorLeft) {
     Ring out;
+    out.reserve(ring.size());
     for (const Vec2 p : ring) {
         out.push_back({center.x + ((p.x - center.x) * factorForward),
                        center.y + ((p.y - center.y) * factorLeft)});
@@ -94,6 +98,12 @@ Piece band(const Ring& bottom, float bottomUp, const Ring& top, float topUp, Rgb
     Piece piece{{}, color};
     const auto at = [](Vec2 p, float up) { return BodyPoint{p.x, p.y, up}; };
     const std::size_t n = bottom.size();
+    // A person is built many times a frame, once for each pedestrian. So ask
+    // for the memory once: n - 2 triangles on the top, as many on the
+    // bottom, and 2 on each of the n walls.
+    if (n >= 2) {
+        piece.triangles.reserve((2 * (n - 2)) + (2 * n));
+    }
     for (std::size_t i = 1; i + 1 < n; ++i) {
         piece.triangles.push_back({at(top[0], topUp), at(top[i], topUp), at(top[i + 1], topUp)});
         piece.triangles.push_back(
@@ -165,6 +175,13 @@ Vec3 toRender(BodyPoint p) {
 // Adds the pieces to the mesh. Each triangle's color is darker the more its
 // face turns away from straight up.
 void addPieces(MeshData& mesh, const std::vector<Piece>& pieces) {
+    std::size_t corners = 0;
+    for (const Piece& piece : pieces) {
+        corners += 3 * piece.triangles.size();
+    }
+    mesh.positions.reserve(mesh.positions.size() + corners);
+    mesh.uvs.reserve(mesh.uvs.size() + corners);
+    mesh.colors.reserve(mesh.colors.size() + corners);
     for (const Piece& piece : pieces) {
         for (const Triangle& t : piece.triangles) {
             // The face's normal is the cross product of two edges. Only its
@@ -191,11 +208,12 @@ void addPieces(MeshData& mesh, const std::vector<Piece>& pieces) {
 // and -1 for the right one.
 std::vector<Piece> leg(float side, float angle, const PersonColors& colors) {
     const float left = 0.1F * side;
-    std::vector<Piece> limb{
-        column(box({0.0F, left}, 0.07F, 0.065F), 0.1F, kHipHeight, colors.trousers),
-        // The shoe sticks out in front of the leg, as a foot does.
-        column(box({0.05F, left}, 0.12F, 0.055F), 0.0F, 0.1F, colors.shoes),
-    };
+    // push_back() moves each new piece in. A {...} list would copy them.
+    std::vector<Piece> limb;
+    limb.reserve(2);
+    limb.push_back(column(box({0.0F, left}, 0.07F, 0.065F), 0.1F, kHipHeight, colors.trousers));
+    // The shoe sticks out in front of the leg, as a foot does.
+    limb.push_back(column(box({0.05F, left}, 0.12F, 0.055F), 0.0F, 0.1F, colors.shoes));
     swing(limb, kHipHeight, angle);
     // A small swing tips the sole, so its heel or toe dips a few millimeters
     // into the ground. Raise the leg until that corner is on the ground.
@@ -210,10 +228,10 @@ std::vector<Piece> leg(float side, float angle, const PersonColors& colors) {
 // and hand.
 std::vector<Piece> arm(float side, float angle, const PersonColors& colors) {
     const float left = 0.25F * side;
-    std::vector<Piece> limb{
-        column(box({0.0F, left}, 0.05F, 0.045F), 1.12F, 1.44F, colors.shirt),
-        column(box({0.0F, left}, 0.04F, 0.038F), 0.78F, 1.12F, colors.skin),
-    };
+    std::vector<Piece> limb;
+    limb.reserve(2);
+    limb.push_back(column(box({0.0F, left}, 0.05F, 0.045F), 1.12F, 1.44F, colors.shirt));
+    limb.push_back(column(box({0.0F, left}, 0.04F, 0.038F), 0.78F, 1.12F, colors.skin));
     swing(limb, kShoulderHeight, angle);
     return limb;
 }
@@ -230,13 +248,14 @@ std::vector<Piece> trunk(const PersonColors& colors) {
     constexpr Vec2 kHeadCenter{0.02F, 0.0F};
     const Ring head = oval(kHeadCenter, 0.105F, 0.09F);
     const Ring crown = shrunk(head, kHeadCenter, 0.6F, 0.6F);
-    return {
-        column(body, 0.85F, 1.36F, colors.shirt),
-        band(body, 1.36F, shoulders, 1.45F, colors.shirt),
-        column(oval({0.01F, 0.0F}, 0.05F, 0.05F), 1.4F, 1.54F, colors.skin), // the neck
-        column(head, 1.52F, 1.66F, colors.skin),                             // the face
-        band(head, 1.66F, crown, kPersonHeight, colors.hair),
-    };
+    std::vector<Piece> pieces;
+    pieces.reserve(5);
+    pieces.push_back(column(body, 0.85F, 1.36F, colors.shirt));
+    pieces.push_back(band(body, 1.36F, shoulders, 1.45F, colors.shirt));
+    pieces.push_back(column(oval({0.01F, 0.0F}, 0.05F, 0.05F), 1.4F, 1.54F, colors.skin)); // neck
+    pieces.push_back(column(head, 1.52F, 1.66F, colors.skin)); // the face
+    pieces.push_back(band(head, 1.66F, crown, kPersonHeight, colors.hair));
+    return pieces;
 }
 
 } // namespace
@@ -253,19 +272,26 @@ MeshData buildTippedPersonMesh(float walkPhase, float stride, const PersonColors
     const float wave = std::sin(kTwoPi * walkPhase) * stride;
     const float legAngle = kLegSwing * wave;
     const float armAngle = kArmSwing * wave;
-    const std::vector<Piece> leftLeg = leg(1.0F, legAngle, colors);
-    const std::vector<Piece> rightLeg = leg(-1.0F, -legAngle, colors);
+    std::vector<Piece> leftLeg = leg(1.0F, legAngle, colors);
+    std::vector<Piece> rightLeg = leg(-1.0F, -legAngle, colors);
     // A long stride lifts both feet a little off the ground. Lower the whole
     // body until the lower foot stands on the ground again. So the body dips
     // at the widest step and rises as the legs pass, as a walking body does.
     const float drop = std::min(lowestOf(leftLeg), lowestOf(rightLeg));
 
+    // The parts are moved into one list, not copied. std::ranges::move hands
+    // over each piece's triangles, so no triangle is copied. The legs are
+    // not used after this.
     std::vector<Piece> body;
-    for (const std::vector<Piece>& part :
-         {leftLeg, rightLeg, trunk(colors), arm(1.0F, -armAngle, colors),
-          arm(-1.0F, armAngle, colors)}) {
-        body.insert(body.end(), part.begin(), part.end());
-    }
+    body.reserve(13); // 2 pieces per leg and arm, and 5 in the trunk
+    const auto take = [&body](std::vector<Piece> part) {
+        std::ranges::move(part, std::back_inserter(body));
+    };
+    take(std::move(leftLeg));
+    take(std::move(rightLeg));
+    take(trunk(colors));
+    take(arm(1.0F, -armAngle, colors));
+    take(arm(-1.0F, armAngle, colors));
     raise(body, -drop);
 
     if (tipBack != 0.0F) {
