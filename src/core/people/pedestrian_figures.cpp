@@ -55,12 +55,14 @@ MeshData buildPedestrianFigure(const PedestrianPose& pose) {
     // Bad input (NaN or below 0) counts as standing. The test `down > 0` is
     // false for NaN, because every comparison with NaN is false.
     const float down = pose.down > 0.0F ? std::min(pose.down, 1.0F) : 0.0F;
-    const MeshData person = down > 0.0F
-                                // A falling or lying person does not walk. Its limbs rest in
-                                // the neutral pose (phase 0, stride 0).
-                                ? buildTippedPersonMesh(0.0F, 0.0F, colors, down * kQuarterTurn)
-                                : buildPersonMesh(pose.walk.phase, pose.walk.stride, colors);
-    return placeMesh(person, pose.position, pose.facing, kPedestrianFigureScale);
+    if (down > 0.0F) {
+        // A falling or lying person does not walk. Its limbs rest in the
+        // neutral pose (phase 0, stride 0).
+        return placeMesh(buildTippedPersonMesh(0.0F, 0.0F, colors, down * kQuarterTurn),
+                         pose.position, pose.facing, kPedestrianFigureScale);
+    }
+    return placeMesh(buildPersonMesh(pose.walk.phase, pose.walk.stride, colors), pose.position,
+                     pose.facing, kPedestrianFigureScale);
 }
 
 MeshData buildPedestrianFigures(std::span<const PedestrianPose> poses) {
