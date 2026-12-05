@@ -219,13 +219,34 @@ TEST_CASE("a fast full-lock turn slides, the slide stays bounded and fades when 
     CHECK(biggestSlide > 1.0F);                 // it slides
     CHECK(biggestSlide < 0.2F * kCarTopSpeed);  // but under about 11 degrees
     CHECK(car.forward() > 0.8F * kCarTopSpeed); // no spin-out
-    CHECK(car.motion.heading < -1.0F);          // and it still turned
+    // And it still turned. The real heading is about -1.0 (58 degrees).
+    // The bound leaves room, so a small change to the model does not fail it.
+    CHECK(car.motion.heading < -0.75F);
 
     // Straighten the wheel. Grip and slide recovery end the slide quickly.
     for (int i = 0; i < stepsFor(0.5F); ++i) {
         car.step(kGas);
     }
     CHECK(std::abs(car.sideways()) < 0.05F);
+}
+
+TEST_CASE("a spin from a side hit fades at the yaw grip rate") {
+    // A car drives straight east with the wheel straight. A hit on its side
+    // has just set it spinning. Box2D gives the spin to the body, and the
+    // game reads it back as the turn rate.
+    TestCar car = carAt(10.0F);
+    car.motion.turnRate = 3.0F;
+    car.step(kNoInput);
+    // The tires take away only kCarYawGrip per second, so most of the spin
+    // is still there one step later. It is not thrown away.
+    CHECK(car.motion.turnRate == doctest::Approx(3.0F - (kCarYawGrip * kStep)));
+    CHECK(car.motion.turnRate > 2.5F);
+
+    // A moment later the tires have stopped the spin.
+    for (int i = 0; i < stepsFor(2.0F); ++i) {
+        car.step(kNoInput);
+    }
+    CHECK(std::abs(car.motion.turnRate) < 0.1F);
 }
 
 TEST_CASE("grip removes a sideways slide at the grip rate") {

@@ -5,8 +5,17 @@
 #include <box2d/box2d.h>
 
 #include <span>
+#include <vector>
 
 namespace haganav::core {
+
+// A body that Box2D moved in the last step, and where it ended up.
+struct BodyMove {
+    b2BodyId body{};
+    Vec2 position;
+    float heading = 0.0F;    // radians, as in PhysicsWorld::heading()
+    bool fellAsleep = false; // it went to sleep at the end of the step
+};
 
 // RAII owner of a Box2D world.
 //
@@ -150,6 +159,12 @@ public:
     // disabled body, a body that never moves (static), and a body that is
     // not in this world.
     [[nodiscard]] bool awake(b2BodyId body) const;
+
+    // Every body that Box2D moved in the last step(): each awake body that
+    // can move. Box2D lists them itself as it steps. So with thousands of
+    // sleeping bodies, this is much cheaper than asking each body where it
+    // is. A body moved by teleport() is not in the list.
+    [[nodiscard]] std::vector<BodyMove> movedBodies() const;
 
     // True if the body is alive and belongs to this world.
     [[nodiscard]] bool owns(b2BodyId body) const;

@@ -7,6 +7,7 @@ add_library(haganav_core STATIC
     core/art/surface_textures.cpp
     core/camera_rig.cpp
     core/car.cpp
+    core/cars.cpp
     core/collision_map.cpp
     core/color_grade.cpp
     core/drawn_height.cpp

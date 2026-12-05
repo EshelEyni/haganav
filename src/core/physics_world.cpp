@@ -3,7 +3,10 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <limits>
+#include <span>
+#include <vector>
 
 namespace haganav::core {
 
@@ -74,6 +77,16 @@ PhysicsWorld::PhysicsWorld() {
     b2WorldDef def = b2DefaultWorldDef();
     def.gravity = b2Vec2{0.0F, 0.0F}; // top-down game: nothing falls
     id_ = b2CreateWorld(&def);
+    // Box2D can "recycle" a contact: when two bodies barely moved since the
+    // last step, it keeps the old contact points instead of finding new
+    // ones. That saves time, but it has a gap. Say a car stopped 2.4 cm from
+    // a wall, too far for a contact point, and the sweep (see
+    // setSafetyFactor()) then moved it to 0.5 cm. The old "no points" stays,
+    // so in the next step nothing stops the car, and it drives up to a whole
+    // step into the wall. The tests measured 12 cm at 8 m/s. Turned off,
+    // every contact is found fresh in every step. Only a few bodies are
+    // awake at a time, so that costs little.
+    b2World_SetContactRecycleDistance(id_, 0.0F);
 }
 
 PhysicsWorld::~PhysicsWorld() {
@@ -325,6 +338,23 @@ float PhysicsWorld::angularVelocity(b2BodyId body) const {
         return kInvalidFloat;
     }
     return b2Body_GetAngularVelocity(body);
+}
+
+std::vector<BodyMove> PhysicsWorld::movedBodies() const {
+    const b2BodyEvents events = b2World_GetBodyEvents(id_);
+    // Box2D hands over a plain C array: a pointer and a count. A std::span
+    // keeps the two together, so the loop cannot run past the end.
+    const std::span<const b2BodyMoveEvent> moves(events.moveEvents,
+                                                 static_cast<std::size_t>(events.moveCount));
+    std::vector<BodyMove> moved;
+    moved.reserve(moves.size());
+    for (const b2BodyMoveEvent& move : moves) {
+        moved.push_back(BodyMove{.body = move.bodyId,
+                                 .position = fromB2(move.transform.p),
+                                 .heading = headingFrom(move.transform.q),
+                                 .fellAsleep = move.fellAsleep});
+    }
+    return moved;
 }
 
 bool PhysicsWorld::enabled(b2BodyId body) const {

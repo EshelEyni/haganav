@@ -1,3 +1,4 @@
+#include "core/car.hpp"
 #include "core/physics_world.hpp"
 
 #include <doctest/doctest.h>
@@ -7,6 +8,7 @@
 #include <cmath>
 #include <limits>
 #include <numbers>
+#include <vector>
 
 using namespace haganav::core;
 
@@ -16,10 +18,6 @@ constexpr float kStep = 1.0F / 60.0F;
 constexpr float kPi = std::numbers::pi_v<float>;
 constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
 constexpr float kInfinity = std::numeric_limits<float>::infinity();
-
-// A life-size car: 4.4 m long and 1.8 m wide, about 1200 kg.
-constexpr Vec2 kCarHalfSize{2.2F, 0.9F};
-constexpr float kCarDensity = 150.0F;
 
 // Pushes a circle of radius 0.3 m east at 7 m/s (11.7 cm a step) into a wall
 // whose west face is at x = 5, for 1 s. It tries 12 starts, spread across
@@ -180,6 +178,40 @@ TEST_CASE("a sleeping car stays put until another body hits it") {
     }
     CHECK(physics.awake(parked));
     CHECK(physics.position(parked).x > 6.0F);
+}
+
+TEST_CASE("movedBodies lists the bodies Box2D moved, and says when one fell asleep") {
+    PhysicsWorld physics;
+    physics.addStaticBox({50.0F, 0.0F}, {1.0F, 1.0F});
+    const b2BodyId parked =
+        physics.addCarBody({5.0F, 0.0F}, 0.0F, kCarHalfSize, kCarDensity, false);
+    const b2BodyId mover =
+        physics.addCarBody({-20.0F, 10.0F}, 0.5F, kCarHalfSize, kCarDensity, true);
+    physics.setVelocity(mover, {3.0F, 0.0F});
+    physics.step(kStep);
+
+    // Only the awake car moved. The static box and the sleeping car did not.
+    const std::vector<BodyMove> moved = physics.movedBodies();
+    REQUIRE(moved.size() == 1);
+    CHECK(B2_ID_EQUALS(moved[0].body, mover));
+    CHECK(moved[0].position.x == physics.position(mover).x);
+    CHECK(moved[0].position.y == physics.position(mover).y);
+    CHECK(moved[0].heading == doctest::Approx(0.5F));
+    CHECK_FALSE(moved[0].fellAsleep);
+    CHECK_FALSE(physics.awake(parked));
+
+    // Stopped, the car falls asleep after a while. The step where it does
+    // says so, and after that it is not listed any more.
+    physics.setVelocity(mover, {0.0F, 0.0F});
+    bool sawFallAsleep = false;
+    for (int i = 0; i < 2 * 60 && physics.awake(mover); ++i) {
+        physics.step(kStep);
+        const std::vector<BodyMove> now = physics.movedBodies();
+        sawFallAsleep = sawFallAsleep || (now.size() == 1 && now[0].fellAsleep);
+    }
+    CHECK(sawFallAsleep);
+    physics.step(kStep);
+    CHECK(physics.movedBodies().empty());
 }
 
 TEST_CASE("a disabled car does not move, and nothing hits it") {

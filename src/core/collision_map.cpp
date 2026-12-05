@@ -145,6 +145,19 @@ float distanceToBox(Vec2 point, const TurnedBox& box) {
     return BoxFrame(box).distance(point);
 }
 
+Vec2 nearestOnBox(Vec2 point, const TurnedBox& box) {
+    if (!isFinite(point) || !isFiniteBox(box)) {
+        constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
+        return {kNaN, kNaN};
+    }
+    // In the box's own frame the box is not turned. There the nearest point
+    // is the point pushed back inside, one axis at a time.
+    const BoxFrame frame(box);
+    const Vec2 q = frame.local(point);
+    const Vec2 h = frame.half();
+    return frame.world({std::clamp(q.x, -h.x, h.x), std::clamp(q.y, -h.y, h.y)});
+}
+
 bool circleTouchesBox(Vec2 center, float radius, const TurnedBox& box) {
     // A negative radius becomes 0. A NaN radius stays NaN: std::max returns
     // its first argument when neither one is less than the other, and every

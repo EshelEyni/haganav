@@ -58,8 +58,8 @@ inline constexpr float kPlayerSafetyFactor = 0.1F;
 // fasterThanRun() says yes. It leaves room for rounding.
 inline constexpr float kPlayerSpeedTolerance = 0.1F; // meters per second
 
-// Another body that moves and can push the player, such as the test crate.
-// The cars of milestone 4 join the same list.
+// Another body that moves and can push the player, such as the test crate
+// or an awake car.
 struct MovingBody {
     Vec2 position;       // its center, in meters
     float radius = 0.0F; // a circle around the whole body, in meters
