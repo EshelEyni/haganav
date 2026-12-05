@@ -94,8 +94,8 @@ TEST_CASE("the walk cycle moves with the player and stops at a wall") {
     for (int i = 0; i < kSteps; ++i) {
         world.update(north);
     }
-    // A third of a second at walk speed is 2.33 m, less than one 5.4 m
-    // cycle: about 0.43 of it. The first steps are a little slower, so the phase
+    // A third of a second at walk speed is 2.33 m, less than one 2.7 m
+    // cycle: about 0.86 of it. The first steps are a little slower, so the phase
     // is a bit under that.
     const float fullSpeedPhase =
         kWalkSpeed * static_cast<float>(kSteps * kSimStepSeconds) / kWalkCycleMeters;

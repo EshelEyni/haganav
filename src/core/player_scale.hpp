@@ -23,14 +23,15 @@ namespace haganav::core {
 inline constexpr float kPlayerSizeScale = 2.0F * kPlayerRadius / kPersonShoulderWidth;
 
 // On top of that, the figure is drawn this much larger, so it reads clearly
-// on screen (#145). The physics circle does not grow with this factor. So
+// on screen. PR #146 tried 2.6, but the user found that too big, so #148 set
+// it back to 1.3. The physics circle does not grow with this factor. So
 // the drawn shoulders are much wider than the circle, and they overlap a
 // wall a little when the player touches it. That is accepted: a bigger
 // circle would no longer fit through 1.2 m garden gates.
-inline constexpr float kPlayerDrawScale = 2.6F;
+inline constexpr float kPlayerDrawScale = 1.3F;
 
-// The whole scale from buildPersonMesh() to the drawn player: 1.5 * 2.6,
-// about 3.9. At the start zoom (45 m) the shoulders are about 40 pixels
+// The whole scale from buildPersonMesh() to the drawn player: 1.5 * 1.3,
+// about 1.95. At the start zoom (45 m) the shoulders are about 20 pixels
 // across on a 1280 x 800 window.
 inline constexpr float kPlayerFigureScale = kPlayerSizeScale * kPlayerDrawScale;
 

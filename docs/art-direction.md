@@ -31,7 +31,7 @@ with a few strong colors that matter for play.
 - Reference view: about **120 × 75 m** of ground on a 1280 × 800 window (about 10–11 pixels per meter).
 - Reference camera height: **70 m** above the ground. For a 75 m tall view, that is a vertical field of view of about 56°
   (`2·atan(37.5 / 70)`). A point `h` m high then shows `70 / (70 − h)` times as far from the screen center as its foot.
-- The game **starts at the closest zoom, 45 m** (#145), so the player is big on screen.
+- The game **starts at the closest zoom, 45 m** (#145), so the player is easy to see.
   There it sees about 77 × 48 m (about 16–17 pixels per meter). The mouse wheel zooms out. `--camera-height` picks another start.
 - Because the camera looks straight down with perspective, tall things lean away from the screen center.
   As the camera moves, roofs slide and walls swing into view. This is what makes the city feel 3D. Do not fake it.
@@ -110,7 +110,8 @@ The player is a simple person made in code from low-poly shapes. No sprite, art 
 - Size: the person mesh is 1.75 m tall and 0.6 m across the shoulders with the arms.
   The body is a little deeper than a real chest, so from above it shows as a ring of shirt around the head.
 - The player is a **1.5 times bigger** person: 0.9 m across the shoulders, the width of its 0.45 m physics circle.
-- It is drawn **2.6 times larger** again (#145), so it reads well on screen: about 40 pixels across the shoulders at the 45 m start zoom.
+- It is drawn **1.3 times larger** again, so it reads well on screen: about 20 pixels across the shoulders at the 45 m start zoom.
+  (PR #146 tried 2.6. The user found that too big, so #148 set it back to 1.3.)
   The physics circle does not grow with this factor. So the drawn figure is much wider than the circle,
   and it overlaps a wall a little when the player touches it. That is accepted: a bigger circle would not fit 1.2 m garden gates.
 - Colors: shirt `#c8641c` (the player accent, the same as the minimap arrow), trousers `#3e5568`,
@@ -119,7 +120,7 @@ The player is a simple person made in code from low-poly shapes. No sprite, art 
 - Walk: the legs swing opposite each other, and each arm swings opposite its own leg.
   The cycle moves with the distance walked, so the feet do not slide.
   A life-size person takes one cycle of two steps per 1.39 m walking and 2.0 m running. These lengths come from the leg size and swing.
-  The cycle lengths grow with the figure scale (3.9 for the player: about 5.4 m walking, 7.8 m running).
+  The cycle lengths grow with the figure scale (1.95 for the player: about 2.7 m walking, 3.9 m running).
   Running swings the limbs 1.5 times as far. Standing still gives a neutral pose: straight legs, arms down.
 - The body dips a little at the widest step, so the lower foot always stands on the ground.
 - The player casts no sun shadow. Buildings, plants, walls and lamps keep theirs.

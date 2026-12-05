@@ -34,8 +34,8 @@ inline constexpr float kCameraRoofClearance = 15.0F; // meters from the highest 
 inline constexpr float kCameraMinDistance = kMaxDrawnHeight + kCameraRoofClearance;
 inline constexpr float kCameraMaxDistance = 1500.0F; // far enough to see a whole city
 
-// Where the camera starts: at the closest zoom, so the player is big on
-// screen (#145). The mouse wheel zooms out from here, and --camera-height
+// Where the camera starts: at the closest zoom, so the player is easy to
+// see (#145). The mouse wheel zooms out from here, and --camera-height
 // can start it somewhere else.
 inline constexpr float kCameraStartDistance = kCameraMinDistance;
 

@@ -117,7 +117,7 @@ TEST_CASE("the closest zoom is 45 m up and sees about 48 m of ground") {
     // The reference view sits inside the zoom range.
     CHECK(kCameraMinDistance < kCameraReferenceDistance);
     CHECK(kCameraReferenceDistance < kCameraMaxDistance);
-    // The game starts at the closest zoom, so the player is big on screen.
+    // The game starts at the closest zoom, so the player is easy to see.
     CHECK(kCameraStartDistance == kCameraMinDistance);
 }
 
