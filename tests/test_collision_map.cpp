@@ -1,13 +1,19 @@
 #include "core/collision_map.hpp"
 #include "core/map/city_map.hpp"
 #include "core/map/prop_geometry.hpp"
+#include "core/map/triangulate.hpp"
+#include "core/math.hpp"
 #include "core/physics_world.hpp"
 #include "core/world.hpp"
 
 #include <doctest/doctest.h>
 
+#include <array>
+#include <cmath>
+#include <cstddef>
 #include <filesystem>
 #include <limits>
+#include <numbers>
 #include <vector>
 
 using namespace haganav::core;
@@ -180,4 +186,226 @@ TEST_CASE("bad rings are not added") {
     solids.addPolygon(
         std::vector<Vec2>{{0, 0}, {10, 0}, {std::numeric_limits<float>::infinity(), 5}});
     CHECK(solids.polygons().empty());
+}
+
+// ---- Turned boxes (cars) ----
+
+namespace {
+
+constexpr float kPi = std::numbers::pi_v<float>;
+constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
+constexpr float kInfinity = std::numeric_limits<float>::infinity();
+
+// A life-size car seen from above: 4.4 m long and 1.8 m wide.
+constexpr Vec2 kCarHalfSize{2.2F, 0.9F};
+
+// A car-sized box.
+TurnedBox car(Vec2 center, float heading) {
+    return TurnedBox{center, kCarHalfSize, heading};
+}
+
+// A small city with one square building, x 0..10 and y 0..10.
+CollisionMap squareCity() {
+    CollisionMap solids({-50.0F, -50.0F}, {50.0F, 50.0F});
+    solids.addPolygon(std::vector<Vec2>{{0, 0}, {10, 0}, {10, 10}, {0, 10}});
+    return solids;
+}
+
+// The world point at `along` meters down the box's heading and `across`
+// meters to its left, measured from its center. The tests build points in
+// the box's own frame with it, then turn them out to the world.
+Vec2 pointOnBox(const TurnedBox& box, float along, float across) {
+    const float c = std::cos(box.heading);
+    const float s = std::sin(box.heading);
+    return {box.center.x + (along * c) - (across * s), box.center.y + (along * s) + (across * c)};
+}
+
+} // namespace
+
+TEST_CASE("boxCorners gives 4 corners, counter-clockwise, at any heading") {
+    const TurnedBox box{{1.0F, 2.0F}, {2.0F, 1.0F}, 0.0F};
+    const std::array<Vec2, 4> corners = boxCorners(box);
+    // Heading 0 points east, so the length runs along x.
+    CHECK(corners[0].x == -1.0F); // back right
+    CHECK(corners[0].y == 1.0F);
+    CHECK(corners[1].x == 3.0F); // front right
+    CHECK(corners[1].y == 1.0F);
+    CHECK(corners[2].x == 3.0F); // front left
+    CHECK(corners[2].y == 3.0F);
+    CHECK(corners[3].x == -1.0F); // back left
+    CHECK(corners[3].y == 3.0F);
+
+    for (const float heading : {0.3F, kPi / 2.0F, 2.5F, kPi, -1.0F}) {
+        CAPTURE(heading);
+        const std::array<Vec2, 4> turned = boxCorners(car({5.0F, -3.0F}, heading));
+        // Twice the signed area is positive for a counter-clockwise ring.
+        // The box is 4.4 x 1.8 m, so twice its area is 2 * 7.92.
+        CHECK(signedArea2(turned) == doctest::Approx(2.0F * 4.4F * 1.8F));
+    }
+
+    // Heading pi/2 points north, so the front is the north end.
+    const std::array<Vec2, 4> north = boxCorners(car({0.0F, 0.0F}, kPi / 2.0F));
+    CHECK(north[1].x == doctest::Approx(0.9F)); // front right: north-east
+    CHECK(north[1].y == doctest::Approx(2.2F));
+
+    // A negative half size counts as positive.
+    const std::array<Vec2, 4> flipped = boxCorners({{1.0F, 2.0F}, {-2.0F, -1.0F}, 0.0F});
+    for (std::size_t i = 0; i < corners.size(); ++i) {
+        CHECK(flipped[i].x == corners[i].x);
+        CHECK(flipped[i].y == corners[i].y);
+    }
+}
+
+TEST_CASE("a box beside a building is free, and a box across its wall is not") {
+    const CollisionMap solids = squareCity();
+    CHECK_FALSE(solids.overlapsBox(car({15.0F, 5.0F}, 0.0F)));
+    CHECK_FALSE(solids.overlapsBox(car({5.0F, 13.0F}, 0.0F))); // north of it
+    CHECK(solids.overlapsBox(car({11.0F, 5.0F}, 0.0F)));       // its back is in the wall
+    CHECK(solids.overlapsBox(car({5.0F, 10.5F}, 0.3F)));
+
+    // Just touching counts. These sizes are exact in a float, so the box's
+    // back edge lies exactly on the wall at x = 10.
+    CHECK(solids.overlapsBox({{12.5F, 5.0F}, {2.5F, 1.0F}, 0.0F}));
+    CHECK_FALSE(solids.overlapsBox({{12.501F, 5.0F}, {2.5F, 1.0F}, 0.0F}));
+}
+
+TEST_CASE("a box that crosses a thin wall touches it, with no corner inside the other") {
+    // A garden wall, 20 cm thick. A car across it has no corner inside the
+    // wall, and the wall has no corner inside the car. Only the edges cross.
+    CollisionMap solids({-50.0F, -50.0F}, {50.0F, 50.0F});
+    solids.addPolygon(std::vector<Vec2>{{0.0F, 0.0F}, {10.0F, 0.0F}, {10.0F, 0.2F}, {0.0F, 0.2F}});
+    CHECK(solids.overlapsBox(car({5.0F, 0.1F}, kPi / 2.0F)));
+    CHECK(solids.overlapsBox(car({5.0F, 0.1F}, 1.2F)));
+    CHECK_FALSE(solids.overlapsBox(car({5.0F, 2.5F}, kPi / 2.0F)));
+}
+
+TEST_CASE("a box in the empty corner of an L-shaped building is free") {
+    const CollisionMap solids = lShapedCity();
+    // The inner corner is the square from (8, 8) to (20, 20). Its bounding
+    // box test alone would call this solid: the L's bounding box covers it.
+    CHECK_FALSE(solids.overlapsBox(car({14.0F, 14.0F}, 0.0F)));
+    CHECK_FALSE(solids.overlapsBox(car({14.0F, 14.0F}, 0.7F)));
+    CHECK_FALSE(solids.overlapsBox(car({14.0F, 9.5F}, 0.0F))); // 60 cm above the east arm
+    CHECK(solids.overlapsBox(car({14.0F, 8.5F}, 0.0F)));       // into the east arm
+    CHECK(solids.overlapsBox(car({9.0F, 14.0F}, 0.0F)));       // into the north arm
+}
+
+TEST_CASE(
+    "a big box around a small building touches it, and so does a small box inside a big one") {
+    CollisionMap solids({-50.0F, -50.0F}, {50.0F, 50.0F});
+    solids.addPolygon(std::vector<Vec2>{{0, 0}, {2, 0}, {2, 2}, {0, 2}});         // a kiosk
+    solids.addPolygon(std::vector<Vec2>{{10, 10}, {40, 10}, {40, 40}, {10, 40}}); // a mall
+
+    // The kiosk lies wholly inside this box. No edges cross.
+    CHECK(solids.overlapsBox({{1.0F, 1.0F}, {5.0F, 4.0F}, 0.3F}));
+    // The car lies wholly inside the mall. No edges cross.
+    CHECK(solids.overlapsBox(car({25.0F, 25.0F}, 1.0F)));
+}
+
+TEST_CASE("a box turned 45 degrees near a building corner") {
+    // The car points along the diagonal, so its back edge faces the corner.
+    // It touches when the corner is within half its length (2.2 m) of its
+    // center, measured along the diagonal. A step of t along both x and y
+    // is t * sqrt(2) along the diagonal, so the limit is t = 1.556 m.
+    //
+    // At this angle the car's axis-aligned bounding box reaches into the
+    // building even when the car does not. So a bounding box test is not
+    // enough here.
+    const CollisionMap solids = squareCity();
+    const float heading = kPi / 4.0F;
+
+    SUBCASE("the north-east corner, at (10, 10)") {
+        CHECK_FALSE(solids.overlapsBox(car({11.6F, 11.6F}, heading))); // 6 cm gap
+        CHECK(solids.overlapsBox(car({11.5F, 11.5F}, heading)));       // 8 cm in
+    }
+    SUBCASE("the south-west corner, at (0, 0)") {
+        // Here the car's front edge faces the corner.
+        CHECK_FALSE(solids.overlapsBox(car({-1.6F, -1.6F}, heading)));
+        CHECK(solids.overlapsBox(car({-1.5F, -1.5F}, heading)));
+    }
+    SUBCASE("the south-east corner, at (10, 0)") {
+        // Turned the other way, the car's back edge faces this corner.
+        CHECK_FALSE(solids.overlapsBox(car({11.6F, -1.6F}, -heading)));
+        CHECK(solids.overlapsBox(car({11.5F, -1.5F}, -heading)));
+    }
+}
+
+TEST_CASE("a box that touches a trunk or the city edge is not free") {
+    CollisionMap solids({-50.0F, -50.0F}, {50.0F, 50.0F});
+    solids.addCircle({0.0F, 0.0F}, 0.5F);
+
+    // These sizes are exact in a float. The back edge lies on x = 0.5.
+    CHECK(solids.overlapsBox({{3.0F, 0.0F}, {2.5F, 1.0F}, 0.0F}));
+    CHECK_FALSE(solids.overlapsBox({{3.01F, 0.0F}, {2.5F, 1.0F}, 0.0F}));
+    // The back right corner is at (0.4, 0.4): 0.57 m from the trunk's
+    // center, so it misses the 0.5 m trunk. The bounding boxes do overlap.
+    CHECK_FALSE(solids.overlapsBox({{2.9F, 1.4F}, {2.5F, 1.0F}, 0.0F}));
+    CHECK(solids.overlapsBox(car({0.0F, 1.0F}, kPi / 2.0F))); // parked over it
+
+    // The city edge, at x = 50 and y = 50.
+    CHECK(solids.overlapsBox({{47.5F, 0.0F}, {2.5F, 1.0F}, 0.0F})); // just touches
+    CHECK_FALSE(solids.overlapsBox({{47.4F, 0.0F}, {2.5F, 1.0F}, 0.0F}));
+    CHECK(solids.overlapsBox(car({0.0F, 48.0F}, kPi / 2.0F)));
+    CHECK_FALSE(solids.overlapsBox(car({0.0F, 47.0F}, kPi / 2.0F)));
+    CHECK(solids.overlapsBox(car({48.0F, 48.0F}, kPi / 4.0F)));
+    CHECK(solids.overlapsBox(car({0.0F, -80.0F}, 0.0F))); // far outside
+}
+
+TEST_CASE("a box with a value that is not finite counts as touching") {
+    // An empty city: any finite car in the middle is free.
+    const CollisionMap solids({-50.0F, -50.0F}, {50.0F, 50.0F});
+    const TurnedBox good = car({0.0F, 0.0F}, 0.5F);
+    REQUIRE_FALSE(solids.overlapsBox(good));
+
+    for (const float bad : {kNaN, kInfinity, -kInfinity}) {
+        CAPTURE(bad);
+        TurnedBox box = good;
+        box.center.x = bad;
+        CHECK(solids.overlapsBox(box));
+        box = good;
+        box.center.y = bad;
+        CHECK(solids.overlapsBox(box));
+        box = good;
+        box.halfSize.x = bad;
+        CHECK(solids.overlapsBox(box));
+        box = good;
+        box.halfSize.y = bad;
+        CHECK(solids.overlapsBox(box));
+        box = good;
+        box.heading = bad;
+        CHECK(solids.overlapsBox(box));
+
+        CHECK(std::isnan(distanceToBox({bad, 0.0F}, good)));
+        CHECK(circleTouchesBox({0.0F, bad}, 0.5F, good));
+        CHECK(circleTouchesBox({20.0F, 0.0F}, 0.5F, box)); // box has a bad heading
+    }
+    CHECK(circleTouchesBox({20.0F, 0.0F}, kNaN, good)); // a NaN radius
+}
+
+TEST_CASE("distanceToBox and circleTouchesBox inside, on the edge and outside") {
+    for (const float heading : {0.0F, 0.5F, kPi / 4.0F, kPi / 2.0F, 2.0F, kPi, -1.0F}) {
+        CAPTURE(heading);
+        const TurnedBox box = car({3.0F, -2.0F}, heading);
+
+        // Inside.
+        CHECK(distanceToBox(box.center, box) == 0.0F);
+        CHECK(distanceToBox(pointOnBox(box, 1.0F, -0.3F), box) == 0.0F);
+        // On the edge: the front and the left side. Turning adds tiny float
+        // errors, so allow 0.1 mm.
+        CHECK(distanceToBox(pointOnBox(box, 2.2F, 0.5F), box) < 1e-4F);
+        CHECK(distanceToBox(pointOnBox(box, -1.0F, 0.9F), box) < 1e-4F);
+        // Outside: past the front, past the right side, and past a corner.
+        CHECK(distanceToBox(pointOnBox(box, 3.7F, 0.0F), box) == doctest::Approx(1.5F));
+        CHECK(distanceToBox(pointOnBox(box, 0.5F, -1.6F), box) == doctest::Approx(0.7F));
+        CHECK(distanceToBox(pointOnBox(box, -5.2F, 4.9F), box) == doctest::Approx(5.0F));
+
+        // A circle 0.7 m from the right side.
+        const Vec2 beside = pointOnBox(box, 0.5F, -1.6F);
+        CHECK_FALSE(circleTouchesBox(beside, 0.69F, box));
+        CHECK(circleTouchesBox(beside, 0.71F, box));
+        // A point (radius 0) inside, and a negative radius, which counts as 0.
+        CHECK(circleTouchesBox(box.center, 0.0F, box));
+        CHECK(circleTouchesBox(box.center, -1.0F, box));
+        CHECK_FALSE(circleTouchesBox(beside, -1.0F, box));
+    }
 }

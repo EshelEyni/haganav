@@ -6,6 +6,8 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
+#include <span>
 #include <utility>
 
 namespace haganav::core {
@@ -41,7 +43,117 @@ GrowingBox boxOf(const SolidCircle& circle) {
     return GrowingBox{circle.center, circle.center}.grown(circle.radius);
 }
 
+bool isFiniteBox(const TurnedBox& box) {
+    return isFinite(box.center) && isFinite(box.halfSize) && std::isfinite(box.heading);
+}
+
+// A box seen from its own point of view: its center is the origin, and its
+// heading points along +x. In that frame the box is not turned, so "is this
+// point inside?" is two simple compares.
+//
+// Working out cos and sin is slow next to a multiply, so this does it once
+// per box, not once per point.
+class BoxFrame {
+public:
+    explicit BoxFrame(const TurnedBox& box)
+        : center_(box.center), half_{std::abs(box.halfSize.x), std::abs(box.halfSize.y)},
+          cos_(std::cos(box.heading)), sin_(std::sin(box.heading)) {}
+
+    // Moves p into the box's frame: x along the heading, y across it.
+    // It turns the offset back by the heading, so the box ends up unturned.
+    [[nodiscard]] Vec2 local(Vec2 p) const {
+        const float dx = p.x - center_.x;
+        const float dy = p.y - center_.y;
+        return {(dx * cos_) + (dy * sin_), (dy * cos_) - (dx * sin_)};
+    }
+
+    // Moves a point in the box's frame back out to the world. This is the
+    // turn the other way.
+    [[nodiscard]] Vec2 world(Vec2 q) const {
+        return {center_.x + (q.x * cos_) - (q.y * sin_), center_.y + (q.x * sin_) + (q.y * cos_)};
+    }
+
+    // How far p is outside the box: 0 inside and on the edge.
+    [[nodiscard]] float distance(Vec2 p) const {
+        const Vec2 q = local(p);
+        // How far past each side the point is, or 0 if it is not past it.
+        const float outX = std::max(std::abs(q.x) - half_.x, 0.0F);
+        const float outY = std::max(std::abs(q.y) - half_.y, 0.0F);
+        return std::hypot(outX, outY);
+    }
+
+    [[nodiscard]] Vec2 half() const { return half_; }
+
+private:
+    Vec2 center_;
+    Vec2 half_; // never negative
+    float cos_;
+    float sin_;
+};
+
+// True if a polygon and a box touch.
+//
+// A footprint can be concave (an L or a U). A test made for convex shapes
+// only would call the empty corner of an L solid. So this test works for any
+// simple polygon. Two shapes touch in one of two ways:
+// 1. Their outlines cross or touch.
+// 2. One lies wholly inside the other.
+bool touchesBox(const SolidPolygon& solid, const BoxFrame& frame,
+                const std::array<Vec2, 4>& corners, const GrowingBox& bounds) {
+    if (!solid.box.overlaps(bounds)) {
+        return false; // cheap: the bounding boxes miss
+    }
+    const std::span<const Vec2> ring = solid.ring;
+    for (std::size_t i = 0; i < ring.size(); ++i) {
+        const Vec2 a = ring[i];
+        const Vec2 b = ring[(i + 1) % ring.size()];
+        // Most edges of a big building are far from the box. Skip them with
+        // a cheap box test before the slower exact one.
+        GrowingBox edgeBox;
+        edgeBox.add(a);
+        edgeBox.add(b);
+        if (!edgeBox.overlaps(bounds)) {
+            continue;
+        }
+        for (std::size_t k = 0; k < corners.size(); ++k) {
+            const Vec2 c = corners[k];
+            const Vec2 d = corners[(k + 1) % corners.size()];
+            if (distanceBetweenSegments(a, b, c, d) <= 0.0F) {
+                return true; // case 1: the outlines meet
+            }
+        }
+    }
+    // The outlines do not meet. So each shape is wholly inside the other or
+    // wholly outside it, and one point of each is enough to tell which.
+    return frame.distance(ring[0]) <= 0.0F || insidePolygon(ring, corners[0]);
+}
+
 } // namespace
+
+std::array<Vec2, 4> boxCorners(const TurnedBox& box) {
+    const BoxFrame frame(box);
+    const Vec2 h = frame.half();
+    // Back right, front right, front left, back left: counter-clockwise.
+    return {frame.world({-h.x, -h.y}), frame.world({h.x, -h.y}), frame.world({h.x, h.y}),
+            frame.world({-h.x, h.y})};
+}
+
+float distanceToBox(Vec2 point, const TurnedBox& box) {
+    if (!isFinite(point) || !isFiniteBox(box)) {
+        return std::numeric_limits<float>::quiet_NaN();
+    }
+    return BoxFrame(box).distance(point);
+}
+
+bool circleTouchesBox(Vec2 center, float radius, const TurnedBox& box) {
+    // A negative radius becomes 0. A NaN radius stays NaN: std::max returns
+    // its first argument when neither one is less than the other, and every
+    // compare with NaN is false. The test below catches the NaN.
+    radius = std::max(radius, 0.0F);
+    // Written as "not farther than" on purpose. Every compare with NaN is
+    // false, so a NaN distance or radius gives true: touching.
+    return !(distanceToBox(center, box) > radius);
+}
 
 CollisionMap::CollisionMap(Vec2 boundsMin, Vec2 boundsMax)
     : boundsMin_(boundsMin), boundsMax_(boundsMax),
@@ -110,6 +222,40 @@ bool CollisionMap::overlaps(Vec2 center, float radius) const {
         });
         hit = hit || std::ranges::any_of(cell.circles, [&](std::size_t i) {
                   return touchesCircle(circles_[i], center, radius);
+              });
+    });
+    return hit;
+}
+
+bool CollisionMap::overlapsBox(const TurnedBox& box) const {
+    if (!isFiniteBox(box)) {
+        return true;
+    }
+    const std::array<Vec2, 4> corners = boxCorners(box);
+    const GrowingBox bounds = boxOf(corners);
+
+    // The city edge. A box reaches farthest out at a corner, so its bounding
+    // box reaches the edge exactly when the box itself does.
+    if (bounds.min.x <= boundsMin_.x || bounds.max.x >= boundsMax_.x ||
+        bounds.min.y <= boundsMin_.y || bounds.max.y >= boundsMax_.y) {
+        return true;
+    }
+
+    // Like overlaps(): check only the solids listed in the cells that the
+    // box's bounds touch.
+    const BoxFrame frame(box);
+    bool hit = false;
+    grid_.forCells(bounds, [&](const Cell& cell) {
+        if (hit) {
+            return; // already found one: skip the rest
+        }
+        hit = std::ranges::any_of(cell.polygons, [&](std::size_t i) {
+            return touchesBox(polygons_[i], frame, corners, bounds);
+        });
+        hit = hit || std::ranges::any_of(cell.circles, [&](std::size_t i) {
+                  const SolidCircle& circle = circles_[i];
+                  return boxOf(circle).overlaps(bounds) &&
+                         frame.distance(circle.center) <= circle.radius;
               });
     });
     return hit;
