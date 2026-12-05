@@ -151,16 +151,16 @@ bool allFinite(const DriverCommand& command) {
 } // namespace
 
 DriverCommand drivePath(const CarMotion& now, Vec2 position, std::span<const PathPoint> path,
-                        float stopDistance) {
+                        float stopDistance, PathRange search) {
     // A NaN stop distance means "we do not know where to stop", so stop.
     // Infinity is fine: it means "no stop".
     if (!isFinite(now.velocity) || !std::isfinite(now.heading) || !isFinite(position) ||
         std::isnan(stopDistance) || !isUsable(path)) {
         return kHeldStop;
     }
-    const std::optional<PathProjection> here = closestOnPath(path, position);
+    const std::optional<PathProjection> here = closestOnPath(path, position, search);
     if (!here) {
-        return kHeldStop; // an empty path, or one with no direction
+        return kHeldStop; // an empty path or search, or a path with no direction
     }
 
     const float speed = forwardSpeed(now.velocity, now.heading);

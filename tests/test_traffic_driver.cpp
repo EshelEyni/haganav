@@ -170,6 +170,29 @@ TEST_CASE("drivePath steers right toward a path on the right, and left toward on
     CHECK(toRight.lateralError == doctest::Approx(2.0F));
 }
 
+TEST_CASE("drivePath looks for the car only in its search") {
+    // A hairpin: 30 m east, 3 m north, and 30 m back west. The car faces
+    // east, 1.8 m north of the first leg. The way back is nearer: 1.2 m.
+    const AiCar car({10.0F, 1.8F}, 0.0F, 5.0F);
+    std::vector<PathPoint> hairpin = startPath({0.0F, 0.0F}, kCitySpeed);
+    lineTo(hairpin, {30.0F, 0.0F}, kCitySpeed);
+    lineTo(hairpin, {30.0F, 3.0F}, kCitySpeed);
+    lineTo(hairpin, {0.0F, 3.0F}, kCitySpeed);
+
+    const DriverCommand whole = drivePath(car.motion, car.position, hairpin, kInf);
+    CHECK(whole.lateralError == doctest::Approx(1.2F)); // on the way back
+
+    // A search of the first leg keeps the car there. It steers right, back
+    // toward that leg.
+    const DriverCommand firstLeg =
+        drivePath(car.motion, car.position, hairpin, kInf, {.from = 5.0F, .to = 15.0F});
+    CHECK(firstLeg.lateralError == doctest::Approx(1.8F));
+    CHECK(firstLeg.input.steer > 0.0F);
+
+    // An empty search gives a held stop.
+    checkHeldStop(drivePath(car.motion, car.position, hairpin, kInf, {.from = 5.0F, .to = 4.0F}));
+}
+
 TEST_CASE("drivePath slows down early for a lower cap ahead") {
     const AiCar car({0.0F, 0.0F}, 0.0F, 0.0F); // at rest, so no plan-ahead
     std::vector<PathPoint> path = startPath({-5.0F, 0.0F}, kCitySpeed);

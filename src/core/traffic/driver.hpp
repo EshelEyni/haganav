@@ -96,6 +96,11 @@ struct DriverCommand {
 // `stopDistance` is how far ahead, along the path, the front bumper must
 // stop. Infinity means "no stop".
 //
+// `search` is the stretch of the path where the driver looks for the car
+// (see closestOnPath()). The default is the whole path. A traffic agent
+// passes a short stretch around the car's last spot (see agent.hpp), so a
+// path that loops back near the car cannot pull it ahead.
+//
 // - The wheel follows the path by pure pursuit (see the steering numbers).
 // - The target speed is the path's cap at the car. It is lower when the
 //   car must slow down for a lower cap ahead, or for the stop, braking at
@@ -108,10 +113,11 @@ struct DriverCommand {
 //   it never reverses (see stepCarMotion()). The driver never presses the
 //   brake alone at kCarStopSpeed or below, and it never pulls the handbrake.
 // - An empty path, a path with no direction, a NaN anywhere in the input,
-//   or a path point or speed cap that is not finite (see PathPoint) gives
-//   a held stop: both pedals, a straight wheel, and zeros for the error and
-//   the target. The result is never NaN.
+//   a path point or speed cap that is not finite (see PathPoint), or an
+//   empty search gives a held stop: both pedals, a straight wheel, and
+//   zeros for the error and the target. The result is never NaN.
 [[nodiscard]] DriverCommand drivePath(const CarMotion& now, Vec2 position,
-                                      std::span<const PathPoint> path, float stopDistance);
+                                      std::span<const PathPoint> path, float stopDistance,
+                                      PathRange search = {});
 
 } // namespace haganav::core

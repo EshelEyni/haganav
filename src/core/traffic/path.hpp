@@ -16,6 +16,7 @@
 
 #include "core/math.hpp"
 
+#include <limits>
 #include <optional>
 #include <span>
 
@@ -42,6 +43,14 @@ struct PathProjection {
     float maxSpeed = 0.0F;
 };
 
+// A stretch of a path, from `from` to `to` meters along it. The default
+// stretch has no ends, so it covers the whole path and the straight lines
+// past both of its ends.
+struct PathRange {
+    float from = -std::numeric_limits<float>::infinity();
+    float to = std::numeric_limits<float>::infinity();
+};
+
 // The path's length in meters: the sum of its segments.
 [[nodiscard]] float pathLength(std::span<const PathPoint> path);
 
@@ -51,18 +60,25 @@ struct PathProjection {
 // its first point.
 [[nodiscard]] Vec2 pointAlongPath(std::span<const PathPoint> path, float distance);
 
-// The point on the path closest to `position`. Segments with no length are
-// skipped. It gives std::nullopt when:
+// The point on the path closest to `position`, out of the points in
+// `range`. Segments with no length are skipped. It gives std::nullopt when:
 // - the path has no direction (fewer than two different points),
-// - the position, any point or any speed cap is not finite, or
+// - the position, any point or any speed cap is not finite,
+// - the range is empty (`from` is past `to`) or has a NaN end, or
 // - the position is so far away (more than about 1.8e19 meters) that the
 //   squared distance to every segment overflows a float.
-// The search covers the whole path. So on a path that loops back near
-// itself, the closest point may be on the other part of the loop. The same
-// goes for the two straight lines past the ends, which never end. On a
+//
+// The default range covers the whole path. So on a path that loops back
+// near itself, the closest point may be on the other part of the loop. The
+// same goes for the two straight lines past the ends, which never end. On a
 // U-turn path, a position near the start may be closer to the line past
 // the last point than to the first segment.
+//
+// A short range keeps the search local. The closest point is then the
+// closest one in that stretch, even when another part of the path is
+// nearer. A range that reaches past an end of the path takes in the
+// straight line past that end.
 [[nodiscard]] std::optional<PathProjection> closestOnPath(std::span<const PathPoint> path,
-                                                          Vec2 position);
+                                                          Vec2 position, PathRange range = {});
 
 } // namespace haganav::core

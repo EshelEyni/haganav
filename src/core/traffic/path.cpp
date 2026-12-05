@@ -107,12 +107,14 @@ Vec2 pointAlongPath(std::span<const PathPoint> path, float distance) {
     return pointOnSegment(path, last, distance - start);
 }
 
-std::optional<PathProjection> closestOnPath(std::span<const PathPoint> path, Vec2 position) {
+std::optional<PathProjection> closestOnPath(std::span<const PathPoint> path, Vec2 position,
+                                            PathRange range) {
     // An infinite cap would make the cap below NaN: lerp() would compute
     // inf - inf, which has no value. So every cap must be finite too.
     const bool allFinite = std::ranges::all_of(
         path, [](const PathPoint& p) { return isFinite(p.point) && std::isfinite(p.maxSpeed); });
-    if (!isFinite(position) || !allFinite) {
+    // "Not from <= to" is also true when either end is NaN.
+    if (!isFinite(position) || !allFinite || !(range.from <= range.to)) {
         return std::nullopt;
     }
     const std::size_t first = firstSegment(path);
@@ -128,15 +130,24 @@ std::optional<PathProjection> closestOnPath(std::span<const PathPoint> path, Vec
         if (!hasLength(path, i)) {
             continue;
         }
+        if (i != first && start > range.to) {
+            break; // this segment starts past the range, and so does every later one
+        }
         const PathPoint& a = path[i];
         const PathPoint& b = path[i + 1];
         const float length = segmentLength(path, i);
         const Vec2 direction{(b.point.x - a.point.x) / length, (b.point.y - a.point.y) / length};
 
-        // How far along the segment the position lies, kept on the segment.
-        // The two end segments may go past the path's ends.
-        const float lowest = (i == first) ? -kInfinity : 0.0F;
-        const float highest = (i == last) ? kInfinity : length;
+        // How far along the segment the position lies, kept on the part of
+        // the segment inside the range. The two end segments may go past
+        // the path's ends. With the default range, infinity minus `start`
+        // is still infinity, so the range changes nothing.
+        const float lowest = std::max((i == first) ? -kInfinity : 0.0F, range.from - start);
+        const float highest = std::min((i == last) ? kInfinity : length, range.to - start);
+        if (lowest > highest) {
+            start += length;
+            continue; // no part of this segment is inside the range
+        }
         const float along = std::clamp(dot(minus(position, a.point), direction), lowest, highest);
         const Vec2 closest{a.point.x + (direction.x * along), a.point.y + (direction.y * along)};
         const Vec2 offset = minus(position, closest);
