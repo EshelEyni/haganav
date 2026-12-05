@@ -97,7 +97,7 @@ clothes `#7a3030` `#c8c4ba` `#3e5568` `#8a7440` `#4f5a3a` `#4a3e58` `#2a2a2e` `#
 Car details: headlights `#fff6c8`, tail lights `#d23030`, taxi roof sign `#ffd400`.
 Police cars: body `#f2f4f7` with a `#1f4fd1` stripe.
 
-Reserved accents: the player `#c8641c` (the shirt on foot, and the player's car), police light bar blue `#2c6cff` and red `#ff3b3b`.
+Reserved accents: the player `#c8641c` (the shirt on foot, and the stripe on the player's car), police light bar blue `#2c6cff` and red `#ff3b3b`.
 
 The tables list the main colors. Texture generators may add a few nearby shades for variety.
 They must not add a new hue.
@@ -125,6 +125,46 @@ The player is a simple person made in code from low-poly shapes. No sprite, art 
 - The body dips a little at the widest step, so the lower foot always stands on the ground.
 - The player casts no sun shadow. Buildings, plants, walls and lamps keep theirs.
   The player is drawn after the shadow mask, so no shadow falls on the player.
+- Tree canopies hide what is under them (#77). But the player must stay easy to find.
+  So a faint copy of the player, at half opacity, is drawn first, over everything. Then the player is drawn normally.
+  The normal player covers the copy wherever the player is in plain view. So the copy only shows under a canopy.
+
+## Cars
+
+Cars arrive in M4. Like the player, a car is made in code from simple low-poly shapes.
+No model, sprite, name or look comes from another game. No car shows a real brand.
+
+- Parts:
+  - A lower body. The hood at the front and the trunk at the back are lower than the cabin.
+  - A narrower cabin, set back from the front.
+  - Dark windows: the windshield, the rear window and the side windows.
+  - Four dark wheels. They show a little at the sides.
+  - Headlights `#fff6c8` at the front and tail lights `#d23030` at the back.
+- Size: **life size**, 4.4 m long, 1.8 m wide and 1.45 m tall. The user chose this (#150).
+  At the 45 m start zoom, a car is about 73 × 30 pixels.
+  The drawn car matches its physics box. So a car stops at a wall right where it seems to touch it.
+  Cars are not drawn bigger, unlike the player. A bigger drawing would hide where the car really hits.
+- Colors: each car body takes one of the 10 car colors in [Palette](#palette).
+  Windows are `#273038` with a `#5c6b78` reflection. Tires are `#28282c`.
+  Faces turned away from the sun are darker, like walls: about 28% darker at most.
+- **The player's car** keeps its own body color. While the player drives it, a bold stripe in the player accent `#c8641c`
+  runs front to back along the middle of the hood and the roof. The windows stay dark.
+  The user chose a bold orange stripe over the roof and hood (#150).
+  The width is a design detail, not the user's choice: about 0.6 m, a third of the car's width.
+  The stripe goes away when the player gets out. So only the car the player drives ever shows the accent.
+- Shadows: every car casts a sun shadow into the one shadow mask, by the rule in [Light and shadow](#light-and-shadow).
+  The player's car casts one too. Only the player on foot has no shadow.
+- Draw order: the city and its shadow mask first, then the parked cars, then the faint copy of the player's car,
+  then the player's car itself, then the player.
+  Cars are drawn after the mask is blended, like the player. So no shadow falls on a car.
+- Under a tree canopy, the player's car shows as a faint copy at half opacity, like the player on foot.
+  The copy is drawn before the car itself. The solid car covers it wherever the car is in plain view.
+  Parked cars get no copy. They follow the canopy rule (#77), so a canopy hides them.
+- Parked cars stand in the road along the curb. Israel drives on the right,
+  so a parked car's nose points the way traffic moves on its side of the road.
+  Cars never park along red-white curbs or on sidewalks. There are never so many that a road is blocked.
+- HUD: nothing new in M4. Cars have no names. Real brands are trademarks, and made-up names add nothing yet.
+  While the player drives, the minimap arrow follows the car.
 
 ## Color grade
 
@@ -161,7 +201,7 @@ The street-name labels over the map are drawn after the grade too, so they stay 
 | Top left | Blue street-name plate in Hebrew, with the area name under it | M2.5 |
 | Bottom right | Round minimap of the real streets, north up | M2.5 |
 | Bottom center | The OpenStreetMap credit. It is always visible. | M2 (already in) |
-| Top right | Cash in shekels | M4 |
+| Top right | Cash in shekels | M6 |
 | Bottom left | One status panel: chase lights (**מרדף**, five siren lights), then health and armor bars | M6 and M7 |
 
 The area name is the city's Hebrew name from the map file (`city.name_he`).
