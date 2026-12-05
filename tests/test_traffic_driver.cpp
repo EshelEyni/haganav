@@ -184,8 +184,10 @@ TEST_CASE("drivePath slows down early for a lower cap ahead") {
 
 TEST_CASE("drivePath never aims above top speed") {
     const AiCar car({0.0F, 0.0F}, 0.0F, 0.0F);
-    std::vector<PathPoint> path = startPath({-5.0F, 0.0F}, kInf);
-    lineTo(path, {100.0F, 0.0F}, kInf);
+    // A cap far above what the car can do. (Caps must be finite.)
+    constexpr float kHugeCap = 100.0F; // meters per second
+    std::vector<PathPoint> path = startPath({-5.0F, 0.0F}, kHugeCap);
+    lineTo(path, {100.0F, 0.0F}, kHugeCap);
     CHECK(drivePath(car.motion, car.position, path, kInf).targetSpeed ==
           doctest::Approx(kCarTopSpeed));
 }
@@ -225,6 +227,23 @@ TEST_CASE("drivePath gives a held stop for an empty path or NaN input") {
     std::vector<PathPoint> badCap = path;
     badCap[3].maxSpeed = kNaN;
     checkHeldStop(drivePath(car.motion, car.position, badCap, kInf));
+}
+
+TEST_CASE("drivePath gives a held stop for a path with an infinite cap") {
+    // An infinite cap is broken input, like a NaN one. Between two caps the
+    // path code would compute inf - inf, which is NaN.
+    const AiCar car({0.0F, 0.0F}, 0.0F, 5.0F);
+    std::vector<PathPoint> path = startPath({-5.0F, 0.0F}, kCitySpeed);
+    lineTo(path, {100.0F, 0.0F}, kCitySpeed);
+    path[3].maxSpeed = kInf;
+    CHECK_FALSE(closestOnPath(path, car.position));
+    checkHeldStop(drivePath(car.motion, car.position, path, kInf));
+
+    // Every cap infinite: still a held stop, not a car that never stops.
+    std::vector<PathPoint> uncapped = startPath({-5.0F, 0.0F}, kInf);
+    lineTo(uncapped, {100.0F, 0.0F}, kInf);
+    CHECK_FALSE(closestOnPath(uncapped, car.position));
+    checkHeldStop(drivePath(car.motion, car.position, uncapped, kInf));
 }
 
 // --- Driving runs -----------------------------------------------------------------

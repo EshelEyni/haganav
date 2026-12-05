@@ -4,6 +4,7 @@
 
 #include <limits>
 #include <optional>
+#include <span>
 #include <vector>
 
 using namespace haganav::core;
@@ -11,6 +12,7 @@ using namespace haganav::core;
 namespace {
 
 constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
+constexpr float kInf = std::numeric_limits<float>::infinity();
 
 // An L-shaped path: 10 m east, then 5 m north. The caps fall from 10 to
 // 4 m/s on the way.
@@ -107,4 +109,20 @@ TEST_CASE("closestOnPath gives nothing for a path with no direction or a NaN") {
     std::vector<PathPoint> broken = kElbow;
     broken[1].point.y = kNaN;
     CHECK_FALSE(closestOnPath(broken, {4.0F, 1.0F}));
+}
+
+TEST_CASE("closestOnPath gives nothing for a speed cap that is not finite") {
+    // The cap between two points is lerp(a, b, t) = a + (b - a) * t. With an
+    // infinite cap, b - a is inf - inf, which is NaN. So caps must be finite.
+    for (const float badCap : {kNaN, kInf, -kInf}) {
+        CAPTURE(badCap);
+        std::vector<PathPoint> broken = kElbow;
+        broken[1].maxSpeed = badCap;
+        CHECK_FALSE(closestOnPath(broken, {4.0F, 1.0F}));
+    }
+}
+
+TEST_CASE("closestOnPath gives nothing for a position too far away to measure") {
+    // The squared distance, about 1e60, does not fit in a float.
+    CHECK_FALSE(closestOnPath(kElbow, {1e30F, 1e30F}));
 }

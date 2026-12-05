@@ -90,9 +90,10 @@ struct DriverCommand {
 //   driver presses both pedals. Then the brake wins and holds the car, and
 //   it never reverses (see stepCarMotion()). The driver never presses the
 //   brake alone at kCarStopSpeed or below, and it never pulls the handbrake.
-// - An empty path, a path with no direction, or a NaN anywhere in the
-//   input gives a held stop: both pedals, a straight wheel, and zeros for
-//   the error and the target. The result is never NaN.
+// - An empty path, a path with no direction, a NaN anywhere in the input,
+//   or a path point or speed cap that is not finite (see PathPoint) gives
+//   a held stop: both pedals, a straight wheel, and zeros for the error and
+//   the target. The result is never NaN.
 [[nodiscard]] DriverCommand drivePath(const CarMotion& now, Vec2 position,
                                       std::span<const PathPoint> path, float stopDistance);
 

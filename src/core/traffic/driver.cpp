@@ -15,12 +15,12 @@ constexpr DriveInput kHoldStop{.throttle = 1.0F, .brake = 1.0F, .steer = 0.0F, .
 
 constexpr DriverCommand kHeldStop{.input = kHoldStop, .lateralError = 0.0F, .targetSpeed = 0.0F};
 
-// True when the driver can trust the path: every point is a real number,
-// and no speed cap is NaN. (An infinite cap is fine. The target speed never
-// passes kCarTopSpeed anyway.)
+// True when the driver can trust the path: every point and every speed cap
+// is a finite number. An infinite cap counts as broken, as it does in
+// closestOnPath(), because the cap between two points would come out NaN.
 bool isUsable(std::span<const PathPoint> path) {
     return std::ranges::all_of(
-        path, [](const PathPoint& p) { return isFinite(p.point) && !std::isnan(p.maxSpeed); });
+        path, [](const PathPoint& p) { return isFinite(p.point) && std::isfinite(p.maxSpeed); });
 }
 
 // The highest speed from which a car can still slow down to `endSpeed` in

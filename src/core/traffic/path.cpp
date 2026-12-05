@@ -108,8 +108,10 @@ Vec2 pointAlongPath(std::span<const PathPoint> path, float distance) {
 }
 
 std::optional<PathProjection> closestOnPath(std::span<const PathPoint> path, Vec2 position) {
-    const bool allFinite =
-        std::ranges::all_of(path, [](const PathPoint& p) { return isFinite(p.point); });
+    // An infinite cap would make the cap below NaN: lerp() would compute
+    // inf - inf, which has no value. So every cap must be finite too.
+    const bool allFinite = std::ranges::all_of(
+        path, [](const PathPoint& p) { return isFinite(p.point) && std::isfinite(p.maxSpeed); });
     if (!isFinite(position) || !allFinite) {
         return std::nullopt;
     }

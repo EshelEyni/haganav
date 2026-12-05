@@ -21,6 +21,10 @@
 
 namespace haganav::core {
 
+// Both the point and the cap must be finite numbers. A path with a NaN or an
+// infinite value is broken: closestOnPath() gives std::nullopt for it, and
+// the driver holds the car still. A road with no real limit still gets a
+// finite cap, such as the car's top speed.
 struct PathPoint {
     Vec2 point;
     float maxSpeed = 0.0F; // meters per second at this point
@@ -48,10 +52,16 @@ struct PathProjection {
 [[nodiscard]] Vec2 pointAlongPath(std::span<const PathPoint> path, float distance);
 
 // The point on the path closest to `position`. Segments with no length are
-// skipped. It gives std::nullopt when the path has no direction (fewer than
-// two different points), or when the position or any point is not finite.
+// skipped. It gives std::nullopt when:
+// - the path has no direction (fewer than two different points),
+// - the position, any point or any speed cap is not finite, or
+// - the position is so far away (more than about 1.8e19 meters) that the
+//   squared distance to every segment overflows a float.
 // The search covers the whole path. So on a path that loops back near
-// itself, the closest point may be on the other part of the loop.
+// itself, the closest point may be on the other part of the loop. The same
+// goes for the two straight lines past the ends, which never end. On a
+// U-turn path, a position near the start may be closer to the line past
+// the last point than to the first segment.
 [[nodiscard]] std::optional<PathProjection> closestOnPath(std::span<const PathPoint> path,
                                                           Vec2 position);
 
