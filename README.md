@@ -12,8 +12,9 @@ It is built by a team of AI agents. See [`CLAUDE.md`](CLAUDE.md) for the rules t
 ## Status
 
 The game loads Rosh HaAyin from OpenStreetMap data and draws it.
-Milestone 3 is in progress. You walk the streets on foot.
+You walk the streets on foot.
 Buildings, garden walls, tree trunks, and lamp poles block your way.
+Milestone 4 (cars and driving) is in progress.
 See the [GitHub milestones](https://github.com/EshelEyni/haganav/milestones) for the plan.
 
 ## Build on Windows

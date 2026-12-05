@@ -295,9 +295,11 @@ If the reviewer requests changes, the implementer fixes them and asks for a new 
   a close straight-down camera, muted and gritty textures, roofs, sun shadows, trees and props, a color grade, and the street-name HUD with a minimap.
 - **M3. Player on foot with collision** — the player walks and runs on foot and collides with buildings and props.
   The camera follows the player. `--player-at` and the headless player checks come with it.
-- **M4. Cars** — drive, enter and exit, steal cars, and earn cash (shown in shekels in the HUD).
+- **M4. Cars** — cars and driving. Parked cars stand along the streets.
+  The player walks up to one and gets in, which steals it. They drive anywhere in the city and get out.
+  Cars hit buildings, walls, props, other cars and the player. No cash and no police risk yet.
 - **M5. Traffic and pedestrians** — AI cars on the road graph, people on sidewalks.
-- **M6. Weapons and health**.
+- **M6. Weapons, health and cash** — cash in shekels shows in the HUD. It moved here from M4.
 - **M7. Wanted level and police chase**.
 - **M8. Polish** — sound, day and night.
 
