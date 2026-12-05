@@ -438,8 +438,10 @@ TEST_CASE("two worlds fed the same input end in exactly the same place") {
     World b;
     for (std::uint64_t frame = 0; frame < 600; ++frame) {
         // The headless script walks and runs a square. Add a diagonal so
-        // clampMove() and the turn both get work.
-        InputState input = scriptedInput(frame);
+        // clampMove() and the turn both get work. Both worlds get the same
+        // input. The first 600 frames are all on foot, and that part of the
+        // script does not read the world.
+        InputState input = scriptedInput(frame, a);
         if (frame % 7 == 0) {
             input.move.x += 1.0F;
         }

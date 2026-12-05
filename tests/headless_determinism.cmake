@@ -19,8 +19,10 @@ foreach(run IN ITEMS 1 2)
     if(NOT code EQUAL 0)
         message(FATAL_ERROR "headless run ${run} failed with exit code ${code}:\n${output}${errors}")
     endif()
-    # The summary line holds the final player position, the camera and the
-    # wall contact count. Equal lines mean equal end states.
+    # The summary line holds the final player position, the camera, the wall
+    # contact count and the drive count. 3600 frames hold one full script
+    # cycle, so the run steals a car and drives it. Equal lines mean equal
+    # end states.
     string(REGEX MATCH "HEADLESS_RESULT [^\n]*" result "${output}")
     if(result STREQUAL "")
         message(FATAL_ERROR "headless run ${run} printed no HEADLESS_RESULT line:\n${output}")

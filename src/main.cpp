@@ -144,14 +144,19 @@ int run(int argc, char** argv) {
             report.ok = report.violations.empty();
         }
         if (report.ok) {
-            // A start the user picked may be far from any wall. Then a run
-            // with no wall contact is no error, so we only print a note.
-            const bool requireWallContact = !options.playerAt;
-            report = core::runHeadless(*world, options.frames, {}, requireWallContact);
-            if (!requireWallContact && report.framesRun >= core::kScriptCycleFrames &&
-                report.wallContactFrames == 0) {
+            // A start the user picked may be far from any wall or car. Then a
+            // run with no wall contact or no drive is no error, so we only
+            // print a note.
+            const bool requireContactAndDrive = !options.playerAt;
+            report = core::runHeadless(*world, options.frames, {}, requireContactAndDrive);
+            const bool fullCycle = report.framesRun >= core::kScriptCycleFrames;
+            if (!requireContactAndDrive && fullCycle && report.wallContactFrames == 0) {
                 std::cerr << "note: the player never touched a solid from this --player-at "
                              "start, so the run did not test the collisions\n";
+            }
+            if (!requireContactAndDrive && fullCycle && report.driveFrames == 0) {
+                std::cerr << "note: the player never drove from this --player-at start, so "
+                             "the run did not test the cars\n";
             }
         }
         std::cout << "HEADLESS_RESULT " << core::toJson(report) << '\n';
