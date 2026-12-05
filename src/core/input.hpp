@@ -13,6 +13,9 @@ struct DriveInput {
     float throttle = 0.0F; // gas pedal: 0 (off) to 1 (floored)
     float brake = 0.0F;    // brake pedal: 0 to 1. On a stopped car it drives backward.
     float steer = 0.0F;    // -1 is full left, +1 is full right, 0 is straight
+    // The handbrake: 0 (off) to 1 (pulled). It locks the rear wheels, so a
+    // fast car in a turn slides. See stepCarMotion().
+    float handbrake = 0.0F;
 };
 
 // Player input for one simulation step. The game fills this from the
@@ -45,9 +48,9 @@ struct InputState {
 // player instead of breaking the simulation.
 [[nodiscard]] Vec2 clampMove(Vec2 move);
 
-// Keeps each driving control in its range: throttle and brake in 0 to 1,
-// steer in -1 to +1. Each field is clamped on its own, because the three
-// are separate controls, not one vector like `move`.
+// Keeps each driving control in its range: throttle, brake and handbrake
+// in 0 to 1, steer in -1 to +1. Each field is clamped on its own, because
+// they are separate controls, not one vector like `move`.
 // A NaN or infinite field becomes 0, so bad input lets go of that control.
 [[nodiscard]] DriveInput clampDrive(DriveInput drive);
 

@@ -727,6 +727,30 @@ TEST_CASE("a driven car hits a building at top speed and does not get inside it"
     }
 }
 
+TEST_CASE("a car that drifts sideways into a building stops at its face") {
+    // The car drives west at 20 m/s toward block 5's east face (x = -9),
+    // with the gas, a hard right turn and the handbrake. The rear swings
+    // out, so the car slides into the face side first. Each run starts at
+    // a different distance, so the hit comes at a different angle.
+    for (int start = 0; start < 4; ++start) {
+        CAPTURE(start);
+        World world;
+        getInNearCar(world);
+        const float x = 4.0F + static_cast<float>(start);
+        world.placeCar(kNearCar, {x, -22.0F}, kWest, {-20.0F, 0.0F});
+        InputState drift;
+        drift.drive = {.throttle = 1.0F, .steer = 1.0F, .handbrake = 1.0F};
+        // The checks include "never faster than top speed" and "never
+        // inside a solid".
+        const std::vector<std::string> broken = runChecked(world, drift, kSimHz);
+        CHECK(broken.empty());
+        // The car really reached the face. No point of its box is more than
+        // its half length from its center, so the center is that close.
+        CHECK(world.carPosition(kNearCar).x < -9.0F + kCarHalfSize.x + 0.5F);
+        CHECK(world.playerCar() == kNearCar);
+    }
+}
+
 TEST_CASE("in free camera E does nothing, and a driven car gets no drive input") {
     World world;
     const Vec2 car = world.carPosition(kNearCar);
@@ -740,7 +764,7 @@ TEST_CASE("in free camera E does nothing, and a driven car gets no drive input")
     REQUIRE(world.playerCar() == kNearCar);
     world.setFreeCamera(true);
     InputState gas = pressE();
-    gas.drive.throttle = 1.0F;
+    gas.drive = {.throttle = 1.0F, .steer = 1.0F, .handbrake = 1.0F};
     run(world, gas, kSimHz);
     CHECK(world.playerCar() == kNearCar);
     CHECK(distanceBetween(world.carPosition(kNearCar), car) < 0.01F);

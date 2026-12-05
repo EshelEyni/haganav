@@ -73,9 +73,10 @@ Game controls (keep this list in step with `src/game/window_app.cpp` and the REA
 - `WASD` or the arrow keys walk. Hold Left `Shift` to run.
 - `E` gets into a car next to the player. In a car, `E` gets out, but only below 2 m/s.
 - In a car, `W` or `Up` is the gas. `S` or `Down` brakes, and then reverses. `A`/`D` or `Left`/`Right` steer.
+- In a car, hold `Space` for the handbrake. In a fast turn the rear slides out, and the car drifts. Let go, and the tires grip again.
 - The mouse wheel zooms.
 - `F2` turns the color grade on or off.
-- `F3` turns the free camera on or off. In the free camera, `WASD` and the arrows pan the camera, and the player stands still. `E` does nothing, and a car gets no gas or steering.
+- `F3` turns the free camera on or off. In the free camera, `WASD` and the arrows pan the camera, and the player stands still. `E` does nothing, and a car gets no gas, steering or handbrake.
 - `Esc` quits.
 
 Agents place the player, take screenshots, and measure frame times with these options:
@@ -172,8 +173,9 @@ A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` ru
   - On foot, 22 s: walk a square, run a square, then run out one way and back.
     The run out often hits a wall. Each cycle runs out a different way.
   - Seek, 6 s: run straight at the nearest car, and press E once a car is within `kEnterRange` (1.5 m).
-  - Drive, 10 s: full throttle, a hard right turn at speed (the car slides), the brake (it stops, then reverses),
-    and the gas with a hard left turn. The car often hits a wall. A player still on foot keeps seeking.
+  - Drive, 10 s: full throttle, a hard right turn at speed (the car slides), 1 s more of that turn with the
+    handbrake pulled (the car drifts), the brake (it stops, then reverses), and the gas with a hard left turn.
+    The car often hits a wall. A player still on foot keeps seeking.
   - Stop, 3 s: both pedals, and E. The game lets the player out once the car is slower than `kMaxExitSpeed` (2 m/s).
   The script only reads the world (is the player in a car, where are the cars). So it stays deterministic.
   CI runs 3600 frames (60 s), so every CI run does one full cycle.

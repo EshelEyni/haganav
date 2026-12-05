@@ -121,15 +121,26 @@ TEST_CASE("clampDrive pulls values back into range") {
     CHECK(mixed.steer == -0.3F);
 }
 
+TEST_CASE("clampDrive keeps the handbrake in 0 to 1") {
+    CHECK(clampDrive({.handbrake = 1.0F}).handbrake == 1.0F);
+    CHECK(clampDrive({.handbrake = 0.4F}).handbrake == 0.4F);
+    CHECK(clampDrive({.handbrake = 2.5F}).handbrake == 1.0F);
+    CHECK(clampDrive({.handbrake = -1.0F}).handbrake == 0.0F);
+    // A new DriveInput has the handbrake off.
+    CHECK(DriveInput{}.handbrake == 0.0F);
+}
+
 TEST_CASE("clampDrive turns NaN and infinity into zero") {
     constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
     constexpr float kInf = std::numeric_limits<float>::infinity();
     const std::array badValues{kNaN, kInf, -kInf};
     for (const float bad : badValues) {
-        const DriveInput result = clampDrive({.throttle = bad, .brake = bad, .steer = bad});
+        const DriveInput result =
+            clampDrive({.throttle = bad, .brake = bad, .steer = bad, .handbrake = bad});
         CHECK(result.throttle == 0.0F);
         CHECK(result.brake == 0.0F);
         CHECK(result.steer == 0.0F);
+        CHECK(result.handbrake == 0.0F); // a NaN handbrake counts as let go
     }
 
     // A bad field becomes 0, and the good fields keep their values.

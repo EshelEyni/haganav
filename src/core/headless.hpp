@@ -55,7 +55,8 @@ inline constexpr std::uint64_t kScriptCycleFrames =
 //    a car is within kEnterRange. A player who gets in early waits in the
 //    car, with no pedal down, until the drive starts.
 // 3. Drive, 10 s: full throttle, then a hard right turn at speed (the car
-//    slides), then the brake (it stops the car, and then drives it
+//    slides), then 1 s more of that turn with the handbrake (the car
+//    drifts), then the brake (it stops the car, and then drives it
 //    backward), then the gas with a hard left turn. A player still on foot
 //    keeps seeking. Hitting a wall is fine: it tests "no car inside a solid".
 // 4. Stop, 3 s: both pedals, which stop the car and keep it stopped. Press E

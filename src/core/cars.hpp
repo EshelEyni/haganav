@@ -168,7 +168,8 @@ private:
         Vec2 previousPosition;
         float heading = 0.0F;
         float previousHeading = 0.0F;
-        bool placed = false; // place() moved it since the last step
+        float rearSlip = 0.0F; // CarMotion::rearSlip, which Box2D cannot keep
+        bool placed = false;   // place() moved it since the last step
     };
 
     // The car with this body, or nullopt for another body (the player).

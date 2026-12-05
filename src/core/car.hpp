@@ -97,12 +97,56 @@ inline constexpr float kCarSlideRecovery = 0.4F; // radians per second per (m/s)
 // So a car that stands still and gets pushed sideways does not spin.
 inline constexpr float kCarSlideRecoverySpeed = 5.0F; // meters per second
 
+// The most turn rate the slide recovery can add. Real rear tires can only
+// push so hard: once they slide, a bigger slide gives no more force. A
+// normal hard turn slides at most about 3 m/s, so it stays under this cap
+// (0.4 x 4 m/s). The cap matters for bigger slides, such as the 10 to
+// 25 m/s slide after a handbrake turn. Without it, the nose would snap back
+// 50 degrees or more the moment the grip came back.
+inline constexpr float kCarMaxSlideRecovery = 1.6F; // radians per second
+
 // How fast the tires can change the car's turn rate. A car that a crash set
 // spinning keeps some of that spin for a moment, and the tires slow it down
 // at this rate. The same limit makes the wheel's own turn build up over a
 // few steps instead of at once. At top speed a full-lock turn is about
 // 1.5 rad/s, which this reaches in about 0.2 s.
 inline constexpr float kCarYawGrip = 8.0F; // radians per second, every second
+
+// --- Handbrake ----------------------------------------------------------------
+// The handbrake locks the rear wheels. A locked wheel slides instead of
+// rolling, and sliding rubber holds the road less well. So in a fast turn
+// the rear of the car swings out, and the car drifts. The numbers were tuned
+// with a car at 20 m/s and full steer (tests/test_car.cpp). Without the
+// handbrake it takes about 2.8 s to face 90 degrees to the right. With it,
+// it takes about 0.8 s, and the car slides sideways at up to 15 m/s.
+
+// How fast the locked rear wheels slow the car along its nose. It is
+// weaker than the foot brake (kCarBrakeDeceleration), because only the
+// rear wheels brake. From 20 m/s on a straight road, the car stops in about
+// 2.7 s with the handbrake (rolling drag helps a little), and in 1.4 s with
+// the foot brake.
+inline constexpr float kCarHandbrakeDeceleration = 6.0F; // m/s per second
+
+// The sideways grip while the handbrake is pulled. It takes the place of
+// kCarGrip (9). With less than half the grip, the car keeps most of its
+// sideways speed. The slide recovery is off too. So the car slides.
+inline constexpr float kCarHandbrakeGrip = 4.0F; // m/s per second
+
+// With the handbrake pulled, the car turns this many times as fast as the
+// front wheels alone would turn it, because the loose rear swings out.
+// The turn still comes from the wheel, so with straight wheels the
+// handbrake only slows the car. The bicycle model's turn needs forward
+// speed, and that drops as the car turns sideways. So without the gas, a
+// held handbrake swings the car about 90 degrees to its path, and then the
+// turn fades. With the gas held, the engine keeps up some forward speed,
+// so the car keeps turning.
+inline constexpr float kCarHandbrakeTurnFactor = 3.0F;
+
+// How long the rear tires take to grip fully again after the handbrake is
+// let go. The grip, the turn and the slide recovery move from their
+// handbrake values back to normal over this time. So the car leaves a
+// drift smoothly instead of snapping straight in one step.
+inline constexpr float kCarGripReturnSeconds = 0.3F; // seconds
 
 // --- Parked car ---------------------------------------------------------------
 
@@ -119,11 +163,17 @@ inline constexpr float kCarParkedSpinBrake = kCarParkingBrake / kCarHalfSize.x; 
 
 // --- The model ----------------------------------------------------------------
 
-// How a car moves right now. The game reads these from the car's body.
+// How a car moves right now. The game reads the first three from the car's
+// body.
 struct CarMotion {
     Vec2 velocity;         // meters per second, ground axes (x east, y north)
     float heading = 0.0F;  // the way the car's nose points, in radians: 0 east, pi/2 north
     float turnRate = 0.0F; // radians per second. Positive turns counter-clockwise.
+    // How loose the rear tires are: 1 slides as with the handbrake pulled,
+    // 0 grips fully. The handbrake sets it. After the handbrake is let go,
+    // it falls back to 0 over kCarGripReturnSeconds. Box2D knows nothing
+    // about tires, so the game keeps this number with the car between steps.
+    float rearSlip = 0.0F;
 };
 
 // The car's speed along the way its nose points. Negative when it rolls
@@ -140,8 +190,9 @@ struct CarMotion {
 [[nodiscard]] float maxSteerAngle(float speed);
 
 // One simulation step of driving. It returns the velocity and turn rate to
-// set on the car's body. The heading in the result is the one from `now`,
-// because Box2D turns the body, not this function.
+// set on the car's body, and the rear slip to keep for the next step. The
+// heading in the result is the one from `now`, because Box2D turns the
+// body, not this function.
 //
 // - The input goes through clampDrive() first.
 // - `brake` slows a car that rolls forward. On a car that has almost stopped,
@@ -156,7 +207,15 @@ struct CarMotion {
 //   brake slows any push.
 // - The turn rate moves toward the one the wheel asks for, by at most
 //   kCarYawGrip per second. So a spin from a crash fades over a few steps.
-// - A motion with NaN gives a stopped car. An input field with NaN counts as
+// - The `handbrake` locks the rear wheels. The car slows, but it never
+//   reverses. It turns faster for the same wheel, and it grips less
+//   sideways, so it slides. The engine still pushes. A car that has almost
+//   stopped stays stopped, whatever the pedals do. Parked cars ignore it.
+// - The pedals never push the car's total speed past kCarTopSpeed, even in
+//   a slide. A crash may throw a car faster. Then the pedals cannot make it
+//   faster still, and the brakes and the grip slow it.
+// - A motion with NaN gives a stopped car. A rear slip that is NaN or out
+//   of 0 to 1 is made safe first. An input field with NaN counts as
 //   a released pedal or a straight wheel (see clampDrive()). The result is
 //   never NaN.
 [[nodiscard]] CarMotion stepCarMotion(const CarMotion& now, DriveInput input, bool hasDriver,
