@@ -1,0 +1,453 @@
+#include "core/collision_map.hpp"
+#include "core/map/city_map.hpp"
+#include "core/map/city_props.hpp"
+#include "core/map/mesh_helpers.hpp"
+#include "core/map/parked_cars.hpp"
+#include "core/map/prop_geometry.hpp"
+#include "core/map/street_details.hpp"
+#include "core/math.hpp"
+
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <limits>
+#include <numbers>
+#include <span>
+#include <string>
+#include <utility>
+#include <vector>
+
+using namespace haganav::core;
+
+namespace {
+
+constexpr Vec2 kHalfSize{2.2F, 0.9F}; // a life-size car: 4.4 m long, 1.8 m wide
+constexpr float kPi = std::numbers::pi_v<float>;
+
+// Every slot gets a car. Then a test sees each rule at work, not the dice.
+constexpr ParkingRules kEverySlot{1.0F, kMaxParkedCars};
+
+Road makeRoad(std::string kind, std::vector<Vec2> points, float width, bool oneway = false) {
+    Road road;
+    road.kind = std::move(kind);
+    road.drivable = road.kind != "footway";
+    road.width = width;
+    road.oneway = oneway;
+    road.points = std::move(points);
+    return road;
+}
+
+// One edge from node `from` to node `to`, along road `road`.
+void addEdge(CityMap& map, std::size_t from, std::size_t to, std::size_t road) {
+    const Vec2 a = map.graph.nodes[from];
+    const Vec2 b = map.graph.nodes[to];
+    map.graph.edges.push_back({from, to, std::hypot(b.x - a.x, b.y - a.y), road});
+}
+
+void addTwoWay(CityMap& map, std::size_t a, std::size_t b, std::size_t road) {
+    addEdge(map, a, b, road);
+    addEdge(map, b, a, road);
+}
+
+// One straight road, 200 m long, along y = 0. It runs east, or west if
+// `eastward` is false. It meets no other road, so its whole curb is legal.
+CityMap straightRoad(const std::string& kind, float width, bool oneway = false,
+                     bool eastward = true) {
+    std::vector<Vec2> points{{-100.0F, 0.0F}, {100.0F, 0.0F}};
+    if (!eastward) {
+        std::ranges::reverse(points);
+    }
+    CityMap map;
+    map.roads.push_back(makeRoad(kind, points, width, oneway));
+    map.graph.nodes = points;
+    if (oneway) {
+        addEdge(map, 0, 1, 0);
+    } else {
+        addTwoWay(map, 0, 1, 0);
+    }
+    return map;
+}
+
+// A T junction at (0, 0). An 8 m tertiary road runs east-west through it
+// (road 0). A 6.5 m residential road leaves it to the north (road 1). The
+// side road is split into two ways 10 m north of the junction, as OSM often
+// does. The split has only 2 arms, so it is not a junction.
+CityMap tJunction() {
+    CityMap map;
+    map.roads.push_back(
+        makeRoad("tertiary", {{-100.0F, 0.0F}, {0.0F, 0.0F}, {100.0F, 0.0F}}, 8.0F));
+    map.roads.push_back(makeRoad("residential", {{0.0F, 0.0F}, {0.0F, 10.0F}}, 6.5F));
+    map.roads.push_back(makeRoad("residential", {{0.0F, 10.0F}, {0.0F, 100.0F}}, 6.5F));
+    map.graph.nodes = {
+        {-100.0F, 0.0F}, {0.0F, 0.0F}, {100.0F, 0.0F}, {0.0F, 10.0F}, {0.0F, 100.0F}};
+    addTwoWay(map, 0, 1, 0);
+    addTwoWay(map, 1, 2, 0);
+    addTwoWay(map, 1, 3, 1);
+    addTwoWay(map, 3, 4, 2);
+    return map;
+}
+
+CollisionMap noSolids() {
+    return CollisionMap({-500.0F, -500.0F}, {500.0F, 500.0F});
+}
+
+std::vector<ParkedCar> park(const CityMap& map, const CollisionMap& solids,
+                            const ParkingRules& rules = kEverySlot,
+                            std::uint32_t seed = kParkedCarSeed) {
+    return placeParkedCars(map, solids, kHalfSize, seed, rules);
+}
+
+// How far apart two headings are, from 0 to pi.
+float angleGap(float a, float b) {
+    return std::abs(std::remainder(a - b, 2.0F * kPi));
+}
+
+float distanceToLine(std::span<const Vec2> line, Vec2 p) {
+    float best = std::numeric_limits<float>::infinity();
+    for (std::size_t i = 0; i + 1 < line.size(); ++i) {
+        best = std::min(best, distanceBetweenSegments(p, p, line[i], line[i + 1]));
+    }
+    return best;
+}
+
+// True when two boxes overlap or touch: a corner of one lies in the other, or
+// two edges meet. This is a different test from the one the placer uses.
+bool boxesTouch(const TurnedBox& a, const TurnedBox& b) {
+    const std::array<Vec2, 4> ca = boxCorners(a);
+    const std::array<Vec2, 4> cb = boxCorners(b);
+    for (std::size_t i = 0; i < 4; ++i) {
+        if (distanceToBox(ca[i], b) == 0.0F || distanceToBox(cb[i], a) == 0.0F) {
+            return true;
+        }
+        for (std::size_t j = 0; j < 4; ++j) {
+            if (distanceBetweenSegments(ca[i], ca[(i + 1) % 4], cb[j], cb[(j + 1) % 4]) == 0.0F) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// True if every corner of the box lies on the asphalt of one street that
+// allows parking. So the car is not on a sidewalk.
+bool onParkingStreet(const CityMap& map, const TurnedBox& box) {
+    const std::array<Vec2, 4> corners = boxCorners(box);
+    return std::ranges::any_of(map.roads, [&](const Road& road) {
+        return allowsParking(road) && std::ranges::all_of(corners, [&](Vec2 p) {
+                   return distanceToLine(road.points, p) <= road.width / 2.0F;
+               });
+    });
+}
+
+// The checks every placed car must pass: on a street, clear of the solids,
+// and clear of every other car.
+void checkCars(std::span<const ParkedCar> cars, const CityMap& map, const CollisionMap& solids) {
+    // Two cars farther apart than this cannot touch.
+    const float reach = 2.0F * std::hypot(kHalfSize.x, kHalfSize.y);
+    for (std::size_t i = 0; i < cars.size(); ++i) {
+        const TurnedBox box = parkedCarBox(cars[i], kHalfSize);
+        CHECK(isFinite(box.center));
+        CHECK_FALSE(solids.overlapsBox(box));
+        CHECK(onParkingStreet(map, box));
+        for (std::size_t j = i + 1; j < cars.size(); ++j) {
+            if (lengthOf(sub(cars[j].center, cars[i].center)) < reach) {
+                CHECK_FALSE(boxesTouch(box, parkedCarBox(cars[j], kHalfSize)));
+            }
+        }
+    }
+}
+
+} // namespace
+
+TEST_CASE("parking sides follow the road's width and kind") {
+    const float width = 2.0F * kHalfSize.y;
+    CHECK(parkingSides(makeRoad("residential", {}, 6.6F), width) == 1); // 4.6 m stays open
+    CHECK(parkingSides(makeRoad("residential", {}, 9.9F), width) == 2); // 5.9 m stays open
+    CHECK(parkingSides(makeRoad("residential", {}, 3.3F), width) == 0);
+    CHECK(parkingSides(makeRoad("residential", {}, 3.3F, true), width) == 0);
+    CHECK(parkingSides(makeRoad("residential", {}, 5.5F, true), width) == 1);
+    CHECK(parkingSides(makeRoad("residential", {}, 7.5F, true), width) == 2);
+    for (const char* kind : {"primary", "secondary", "tertiary", "unclassified", "road"}) {
+        CHECK(parkingSides(makeRoad(kind, {}, 12.0F), width) == 2);
+    }
+    for (const char* kind : {"service", "primary_link", "tertiary_link", "living_street",
+                             "motorway", "trunk", "footway", "pedestrian"}) {
+        CAPTURE(kind);
+        CHECK_FALSE(allowsParking(makeRoad(kind, {}, 12.0F)));
+        CHECK(parkingSides(makeRoad(kind, {}, 12.0F), width) == 0);
+    }
+}
+
+TEST_CASE("a 6.6 m two-way road gets cars on one side only, facing the way traffic goes") {
+    const CityMap map = straightRoad("residential", 6.6F);
+    const CollisionMap solids = noSolids();
+    const std::vector<ParkedCar> cars = park(map, solids);
+    CHECK(cars.size() == 33); // 200 m of curb in 6 m slots
+    REQUIRE_FALSE(cars.empty());
+    const bool north = cars.front().center.y > 0.0F;
+    for (const ParkedCar& car : cars) {
+        CHECK((car.center.y > 0.0F) == north);
+        // The car stands 0.2 m from the road's edge: 3.3 - 0.2 - 0.9 = 2.2 m off center.
+        CHECK(std::abs(car.center.y) == doctest::Approx(2.2F).epsilon(0.001));
+        // Israel drives on the right. On the north side of an east-west road,
+        // traffic goes west (pi). On the south side, it goes east (0).
+        CHECK(angleGap(car.heading, north ? kPi : 0.0F) < 0.001F);
+    }
+    checkCars(cars, map, solids);
+}
+
+TEST_CASE("a 9.9 m two-way road gets cars on both sides, facing opposite ways") {
+    const CityMap map = straightRoad("secondary", 9.9F);
+    const CollisionMap solids = noSolids();
+    const std::vector<ParkedCar> cars = park(map, solids);
+    CHECK(cars.size() == 66);
+    int north = 0;
+    for (const ParkedCar& car : cars) {
+        if (car.center.y > 0.0F) {
+            ++north;
+            CHECK(angleGap(car.heading, kPi) < 0.001F);
+        } else {
+            CHECK(angleGap(car.heading, 0.0F) < 0.001F);
+        }
+    }
+    CHECK(north == 33);
+    checkCars(cars, map, solids);
+}
+
+TEST_CASE("every car on a one-way road faces the way of travel") {
+    const CollisionMap solids = noSolids();
+    for (const bool eastward : {true, false}) {
+        CAPTURE(eastward);
+        const CityMap map = straightRoad("residential", 8.0F, true, eastward);
+        const std::vector<ParkedCar> cars = park(map, solids);
+        CHECK(cars.size() == 66); // 8 m one-way: 4 m stays open with both sides parked
+        for (const ParkedCar& car : cars) {
+            CHECK(angleGap(car.heading, eastward ? 0.0F : kPi) < 0.001F);
+        }
+        checkCars(cars, map, solids);
+    }
+}
+
+TEST_CASE("narrow roads, service roads, links, shared streets and paths get no cars") {
+    const CollisionMap solids = noSolids();
+    CHECK(park(straightRoad("residential", 3.3F), solids).empty());
+    CHECK(park(straightRoad("residential", 3.3F, true), solids).empty());
+    for (const char* kind :
+         {"service", "footway", "primary_link", "living_street", "trunk", "motorway"}) {
+        CAPTURE(kind);
+        CHECK(park(straightRoad(kind, 12.0F), solids).empty());
+    }
+}
+
+TEST_CASE("no car stands within kRedCurbReach of a junction, even past a split way") {
+    const CityMap map = tJunction();
+    REQUIRE(findJunctions(map.graph, map.roads).size() == 1);
+    const CollisionMap solids = noSolids();
+    const std::vector<ParkedCar> cars = park(map, solids);
+    int alongMain = 0;
+    int pastSplit = 0;
+    for (const ParkedCar& car : cars) {
+        // No part of the car is that close to the junction.
+        CHECK(distanceToBox({0.0F, 0.0F}, parkedCarBox(car, kHalfSize)) >= kRedCurbReach - 0.001F);
+        if (car.center.y > 10.0F) {
+            ++pastSplit; // on the second way, which does not touch the junction
+        } else {
+            ++alongMain;
+        }
+    }
+    CHECK(alongMain > 0);
+    CHECK(pastSplit > 0);
+    checkCars(cars, map, solids);
+}
+
+TEST_CASE("a building that reaches over the curb blocks the slots it touches") {
+    const CityMap map = straightRoad("residential", 9.9F);
+    const std::vector<ParkedCar> before = park(map, noSolids());
+    // The road's edge is at y = 4.95. The building reaches 0.95 m past it.
+    CollisionMap solids = noSolids();
+    const std::vector<Vec2> building{{20.0F, 4.0F}, {30.0F, 4.0F}, {30.0F, 15.0F}, {20.0F, 15.0F}};
+    solids.addPolygon(building);
+    const std::vector<ParkedCar> after = park(map, solids);
+    CHECK(after.size() < before.size());
+    for (const ParkedCar& car : after) {
+        const bool besideBuilding = car.center.y > 0.0F && car.center.x + kHalfSize.x > 20.0F &&
+                                    car.center.x - kHalfSize.x < 30.0F;
+        CHECK_FALSE(besideBuilding);
+    }
+    // Every car away from the building keeps its slot.
+    for (const ParkedCar& car : before) {
+        const bool farAway = car.center.y < 0.0F || std::abs(car.center.x - 25.0F) > 10.0F;
+        if (farAway) {
+            CHECK(std::ranges::any_of(after, [&](const ParkedCar& kept) {
+                return kept.center.x == car.center.x && kept.center.y == car.center.y;
+            }));
+        }
+    }
+    checkCars(after, map, solids);
+}
+
+TEST_CASE("a lamp pole at the curb blocks the slot beside it") {
+    const CityMap map = straightRoad("residential", 9.9F);
+    CollisionMap solids = noSolids();
+    solids.addCircle({0.0F, 4.95F}, 0.1F); // on the curb line, at the road's edge
+    const std::vector<ParkedCar> cars = park(map, solids);
+    CHECK(cars.size() == 65); // one slot on the north side is lost
+    checkCars(cars, map, solids);
+}
+
+TEST_CASE("no car stands across a driveway or on another road") {
+    CityMap map = straightRoad("residential", 9.9F);
+    // A 5 m driveway leaves the street to the north at x = 0. It is a
+    // service road, so the node there is not a junction.
+    map.roads.push_back(makeRoad("service", {{0.0F, 0.0F}, {0.0F, 40.0F}}, 5.0F));
+    const CollisionMap solids = noSolids();
+    const std::vector<ParkedCar> cars = park(map, solids);
+    int north = 0;
+    for (const ParkedCar& car : cars) {
+        if (car.center.y > 0.0F) {
+            ++north;
+            CHECK(std::abs(car.center.x) - kHalfSize.x > 2.5F); // clear of the driveway
+        }
+    }
+    CHECK(north == 32); // the one slot in the driveway's mouth is lost
+    CHECK(cars.size() == 65);
+    checkCars(cars, map, solids);
+}
+
+TEST_CASE("where two cars would meet, the one placed first keeps its spot") {
+    // A hairpin: one 9.9 m road runs east along y = 0, turns, and comes back
+    // west along y = 8. The cars on the two inner sides would overlap.
+    CityMap map;
+    map.roads.push_back(makeRoad(
+        "residential", {{-100.0F, 0.0F}, {100.0F, 0.0F}, {100.0F, 8.0F}, {-100.0F, 8.0F}}, 9.9F));
+    map.graph.nodes = {{-100.0F, 0.0F}, {-100.0F, 8.0F}};
+    addTwoWay(map, 0, 1, 0);
+    const CollisionMap solids = noSolids();
+    const std::vector<ParkedCar> cars = park(map, solids);
+    int innerSouth = 0; // the left side of the first leg: placed first
+    int innerNorth = 0; // the left side of the second leg
+    for (const ParkedCar& car : cars) {
+        if (std::abs(car.center.y - 3.85F) < 0.01F) {
+            ++innerSouth;
+        } else if (std::abs(car.center.y - 4.15F) < 0.01F) {
+            ++innerNorth;
+        }
+    }
+    CHECK(innerSouth > 20);
+    CHECK(innerNorth == 0);
+    checkCars(cars, map, solids);
+}
+
+TEST_CASE("the cap holds, and the kept cars spread over the whole map") {
+    // Ten parallel streets, 50 m apart, from y = 0 to y = 450.
+    CityMap map;
+    for (int i = 0; i < 10; ++i) {
+        const float y = 50.0F * static_cast<float>(i);
+        const std::size_t node = map.graph.nodes.size();
+        map.roads.push_back(makeRoad("residential", {{-100.0F, y}, {100.0F, y}}, 9.9F));
+        map.graph.nodes.push_back({-100.0F, y});
+        map.graph.nodes.push_back({100.0F, y});
+        addTwoWay(map, node, node + 1, map.roads.size() - 1);
+    }
+    const CollisionMap solids = noSolids();
+    const std::vector<ParkedCar> all = park(map, solids);
+    REQUIRE(all.size() == 660);
+    const std::vector<ParkedCar> capped = park(map, solids, ParkingRules{1.0F, 60});
+    CHECK(capped.size() == 60);
+    // The kept cars come from the full list, in the same order.
+    std::size_t next = 0;
+    for (const ParkedCar& car : capped) {
+        while (next < all.size() &&
+               (all[next].center.x != car.center.x || all[next].center.y != car.center.y)) {
+            ++next;
+        }
+        CHECK(next < all.size());
+        ++next;
+    }
+    // They spread over the map, not just the first streets in the file.
+    std::array<int, 10> perStreet{};
+    for (const ParkedCar& car : capped) {
+        const auto street = static_cast<std::size_t>(std::lround((car.center.y) / 50.0F));
+        ++perStreet.at(street);
+    }
+    CHECK(std::ranges::count(perStreet, 0) <= 1);
+    CHECK(perStreet.back() + perStreet[8] > 0);
+    CHECK(perStreet.front() + perStreet[1] > 0);
+    checkCars(capped, map, solids);
+}
+
+TEST_CASE("the same map and seed give the same cars, in the same order") {
+    const CityMap map = tJunction();
+    const CollisionMap solids = noSolids();
+    const ParkingRules rules; // the game's defaults
+    const std::vector<ParkedCar> a = park(map, solids, rules, 7);
+    const std::vector<ParkedCar> b = park(map, solids, rules, 7);
+    REQUIRE(a.size() == b.size());
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        CHECK(a[i].center.x == b[i].center.x);
+        CHECK(a[i].center.y == b[i].center.y);
+        CHECK(a[i].heading == b[i].heading);
+        CHECK(a[i].look == b[i].look);
+    }
+    // Another seed picks other slots or other looks.
+    const std::vector<ParkedCar> c = park(map, solids, kEverySlot, 8);
+    const std::vector<ParkedCar> d = park(map, solids, kEverySlot, 7);
+    REQUIRE(c.size() == d.size()); // every slot is taken either way
+    CHECK_FALSE(std::ranges::equal(
+        c, d, [](const ParkedCar& x, const ParkedCar& y) { return x.look == y.look; }));
+}
+
+TEST_CASE("a broken car size or an empty map gives no cars") {
+    const CityMap map = straightRoad("residential", 9.9F);
+    const CollisionMap solids = noSolids();
+    CHECK(placeParkedCars(map, solids, {0.0F, 0.9F}, 1, kEverySlot).empty());
+    CHECK(placeParkedCars(map, solids, {2.2F, std::nanf("")}, 1, kEverySlot).empty());
+    CHECK(placeParkedCars(map, solids, kHalfSize, 1, ParkingRules{0.0F, 100}).empty());
+    CHECK(placeParkedCars(map, solids, kHalfSize, 1, ParkingRules{1.0F, 0}).empty());
+    CHECK(placeParkedCars(CityMap{}, solids, kHalfSize, 1, kEverySlot).empty());
+}
+
+TEST_CASE("the sample map gets parked cars, and every one passes the checks") {
+    const MapLoadResult loaded =
+        loadCityMap(std::filesystem::path(HAGANAV_TEST_DATA_DIR) / "sample_map.json");
+    REQUIRE(loaded.map);
+    const CityMap& map = *loaded.map;
+    const CollisionMap solids = makeCollisionMap(map, placeCityProps(map));
+    for (const ParkingRules& rules : {ParkingRules{}, kEverySlot}) {
+        const std::vector<ParkedCar> cars = park(map, solids, rules);
+        CHECK_FALSE(cars.empty());
+        for (const ParkedCar& car : cars) {
+            // The sample map's one junction is at (0, 0).
+            CHECK(distanceToBox({0.0F, 0.0F}, parkedCarBox(car, kHalfSize)) >=
+                  kRedCurbReach - 0.001F);
+        }
+        checkCars(cars, map, solids);
+    }
+}
+
+// A timing check for the real city. It is skipped by default, because it
+// reads a big file and its time depends on the machine. Run it with:
+//   haganav_tests --no-skip --test-case="*whole city*"
+TEST_CASE("time parked car placement for the whole city" * doctest::skip()) {
+    const MapLoadResult loaded = loadCityMap(std::filesystem::path(HAGANAV_TEST_DATA_DIR) / ".." /
+                                             ".." / "data" / "rosh-haayin.json");
+    REQUIRE(loaded.map);
+    const CityMap& map = *loaded.map;
+    const CollisionMap solids = makeCollisionMap(map, placeCityProps(map));
+    const auto start = std::chrono::steady_clock::now();
+    const std::vector<ParkedCar> cars = placeParkedCars(map, solids, kHalfSize, kParkedCarSeed);
+    const auto placed = std::chrono::steady_clock::now();
+    const std::vector<ParkedCar> uncapped = placeParkedCars(
+        map, solids, kHalfSize, kParkedCarSeed, ParkingRules{ParkingRules{}.slotChance, 1000000});
+    const double ms = std::chrono::duration<double, std::milli>(placed - start).count();
+    MESSAGE(cars.size() << " parked cars (" << uncapped.size() << " before the cap) placed in "
+                        << ms << " ms");
+    CHECK(cars.size() <= kMaxParkedCars);
+    checkCars(cars, map, solids);
+}

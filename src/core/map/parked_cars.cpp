@@ -1,0 +1,409 @@
+#include "core/map/parked_cars.hpp"
+
+#include "core/art/mulberry32.hpp"
+#include "core/collision_map.hpp"
+#include "core/map/city_map.hpp"
+#include "core/map/mesh_helpers.hpp"
+#include "core/map/prop_geometry.hpp"
+#include "core/map/street_details.hpp"
+#include "core/math.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <numeric>
+#include <span>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace haganav::core {
+
+namespace {
+
+// Margins, in meters. A parked car keeps this much room around it.
+constexpr float kSolidMargin = 0.2F; // to a wall, a trunk or a pole
+constexpr float kRoadMargin = 0.2F;  // to the asphalt of another road
+constexpr float kCarGap = 0.5F;      // to another parked car
+
+// On a bend, a straight car pokes out a little toward the curb. It may close
+// at most this much of its gap to the curb. More would put it on the sidewalk.
+constexpr float kBendSlack = kParkedCarCurbGap / 2.0F;
+
+// Points closer than this are one point. A segment needs a direction.
+// street_details.cpp uses the same rule, so the stations of its curb spans
+// match the stations here.
+constexpr float kMinSegment = 0.01F;
+
+// Grid cells of the search index, in meters.
+constexpr float kIndexCellSize = 40.0F;
+
+// Each road gets its own generator, mixed from the seed and the road's index.
+// So adding a road to the map does not move the cars on every other road.
+constexpr std::uint32_t kRoadSalt = 0x9E3779B9U;
+// The sample that keeps the cap draws from its own generator.
+constexpr std::uint32_t kCapSalt = 0xCA9CA9C1U;
+
+// A road's center line, with each point's distance along it (its station).
+struct CenterLine {
+    std::vector<Vec2> points;
+    std::vector<float> stations; // meters from the first point
+
+    [[nodiscard]] float length() const { return stations.empty() ? 0.0F : stations.back(); }
+};
+
+CenterLine makeCenterLine(std::span<const Vec2> input) {
+    CenterLine line;
+    for (const Vec2 p : input) {
+        if (!line.points.empty()) {
+            const float step = lengthOf(sub(p, line.points.back()));
+            if (step < kMinSegment) {
+                continue; // a repeated point: its segment would have no direction
+            }
+            line.stations.push_back(line.stations.back() + step);
+        } else {
+            line.stations.push_back(0.0F);
+        }
+        line.points.push_back(p);
+    }
+    return line;
+}
+
+// The point at station `s`. The line must have at least 2 points.
+Vec2 pointAt(const CenterLine& line, float s) {
+    // upper_bound finds the first station past s. The segment starts one before it.
+    const auto next = std::ranges::upper_bound(line.stations, s);
+    std::size_t i = next == line.stations.begin()
+                        ? 0
+                        : static_cast<std::size_t>(next - line.stations.begin()) - 1;
+    i = std::min(i, line.points.size() - 2);
+    const float span = line.stations[i + 1] - line.stations[i];
+    return lerp(line.points[i], line.points[i + 1],
+                std::clamp((s - line.stations[i]) / span, 0.0F, 1.0F));
+}
+
+// The shortest distance from p to the line.
+float distanceToLine(const CenterLine& line, Vec2 p) {
+    float best = std::numeric_limits<float>::infinity();
+    for (std::size_t i = 0; i + 1 < line.points.size(); ++i) {
+        // A segment from p to p is just the point p.
+        best = std::min(best, distanceBetweenSegments(p, p, line.points[i], line.points[i + 1]));
+    }
+    return best;
+}
+
+// The shortest distance between the segment a-b and a box. It is 0 when the
+// segment crosses the box or lies inside it.
+float distanceSegmentToBox(Vec2 a, Vec2 b, const TurnedBox& box) {
+    if (distanceToBox(a, box) == 0.0F) {
+        return 0.0F; // a is inside, so the whole question is settled
+    }
+    // Otherwise the segment is either outside the box, or it crosses an edge.
+    // Both cases show up as the nearest edge.
+    const std::array<Vec2, 4> corners = boxCorners(box);
+    float best = std::numeric_limits<float>::infinity();
+    for (std::size_t i = 0; i < corners.size(); ++i) {
+        best = std::min(
+            best, distanceBetweenSegments(a, b, corners[i], corners[(i + 1) % corners.size()]));
+    }
+    return best;
+}
+
+// True when two boxes overlap or touch. Two convex shapes miss each other
+// exactly when some line keeps them apart, and for two boxes it is enough to
+// try the 4 directions of their edges (the "separating axis" test).
+bool boxesTouch(const TurnedBox& a, const TurnedBox& b) {
+    const std::array<Vec2, 4> cornersA = boxCorners(a);
+    const std::array<Vec2, 4> cornersB = boxCorners(b);
+    const std::array<Vec2, 4> axes{
+        Vec2{std::cos(a.heading), std::sin(a.heading)},
+        Vec2{-std::sin(a.heading), std::cos(a.heading)},
+        Vec2{std::cos(b.heading), std::sin(b.heading)},
+        Vec2{-std::sin(b.heading), std::cos(b.heading)},
+    };
+    for (const Vec2 axis : axes) {
+        // The shadow of each box on the axis, as a low and a high value.
+        const auto shadow = [&](const std::array<Vec2, 4>& corners) {
+            const auto [low, high] =
+                std::ranges::minmax(corners, {}, [&](Vec2 p) { return dot(p, axis); });
+            return std::pair{dot(low, axis), dot(high, axis)};
+        };
+        const auto [lowA, highA] = shadow(cornersA);
+        const auto [lowB, highB] = shadow(cornersB);
+        if (highA < lowB || highB < lowA) {
+            return false; // a gap on this axis keeps them apart
+        }
+    }
+    return true;
+}
+
+GrowingBox boundsOf(const TurnedBox& box) {
+    const std::array<Vec2, 4> corners = boxCorners(box);
+    return boxOf(corners);
+}
+
+// One piece of a road's center line, with its asphalt's half width.
+struct RoadPiece {
+    Vec2 a;
+    Vec2 b;
+    float halfWidth = 0.0F;
+    std::size_t road = 0; // index into CityMap::roads
+};
+
+// One cell of the search index: the road pieces and the parked cars near it.
+struct IndexCell {
+    std::vector<std::size_t> pieces; // indices into the road pieces
+    std::vector<std::size_t> cars;   // indices into the cars placed so far
+};
+
+// Places the cars of one city. It is built in place and never copied, so its
+// search index is built once.
+class Parker {
+public:
+    // The map and the solids must outlive the parker.
+    Parker(const CityMap& map, const CollisionMap& solids, Vec2 halfSize, const GrowingBox& area)
+        : roads_(map.roads), solids_(&solids), halfSize_(halfSize), index_(area, kIndexCellSize) {
+        for (std::size_t r = 0; r < map.roads.size(); ++r) {
+            const Road& road = map.roads[r];
+            const float reach = (road.width / 2.0F) + kRoadMargin;
+            for (std::size_t i = 0; i + 1 < road.points.size(); ++i) {
+                const std::size_t item = pieces_.size();
+                pieces_.push_back({road.points[i], road.points[i + 1], road.width / 2.0F, r});
+                const std::array ends{road.points[i], road.points[i + 1]};
+                index_.forCells(boxOf(ends).grown(reach),
+                                [item](IndexCell& cell) { cell.pieces.push_back(item); });
+            }
+        }
+    }
+
+    Parker(const Parker&) = delete;
+    Parker& operator=(const Parker&) = delete;
+    Parker(Parker&&) = delete;
+    Parker& operator=(Parker&&) = delete;
+    ~Parker() = default;
+
+    // Tries every slot of road r. `spans` are the road's curb spans.
+    void parkAlong(std::size_t r, std::span<const CurbSpan> spans, std::uint32_t seed,
+                   float slotChance) {
+        const Road& road = roads_[r];
+        const int sides = parkingSides(road, 2.0F * halfSize_.y);
+        const CenterLine line = makeCenterLine(road.points);
+        if (sides == 0 || line.points.size() < 2) {
+            return;
+        }
+        Mulberry32 rng(seed ^ (static_cast<std::uint32_t>(r) * kRoadSalt));
+        // A side is +1 for the left of the point order, -1 for the right.
+        // A road with room for one side gets a random one.
+        std::vector<float> sideSigns{-1.0F, 1.0F};
+        if (sides == 1) {
+            sideSigns = {rng.nextFloat() < 0.5F ? -1.0F : 1.0F};
+        }
+        const float half = road.width / 2.0F;
+        const float offset = half - kParkedCarCurbGap - halfSize_.y; // center line to car center
+        // A slot holds one car with room to spare. A car longer than a
+        // normal slot gets longer slots, so it still fits.
+        const float slotLength = std::max(kParkingSlotLength, (2.0F * halfSize_.x) + kCarGap);
+        for (const float side : sideSigns) {
+            for (const CurbSpan& span : spans) {
+                if (span.paint == CurbPaint::RedWhite) {
+                    continue;
+                }
+                // Whole slots only, centered in the span. A slot is longer
+                // than a car, so each car stays inside its span.
+                const float length = span.end - span.start;
+                const auto slots = static_cast<int>(std::floor(length / slotLength));
+                const float first = span.start +
+                                    ((length - (static_cast<float>(slots) * slotLength)) / 2.0F) +
+                                    (slotLength / 2.0F);
+                for (int k = 0; k < slots; ++k) {
+                    if (rng.nextFloat() >= slotChance) {
+                        continue;
+                    }
+                    const std::uint32_t look = rng.nextU32();
+                    const float station = first + (static_cast<float>(k) * slotLength);
+                    tryPark(r, line, station, side * offset, look);
+                }
+            }
+        }
+    }
+
+    [[nodiscard]] const std::vector<ParkedCar>& cars() const { return cars_; }
+
+private:
+    // Puts a car at `station` along road r, `offset` meters to the left of
+    // its center line (a negative offset is to the right), if it fits.
+    void tryPark(std::size_t r, const CenterLine& line, float station, float offset,
+                 std::uint32_t look) {
+        const Road& road = roads_[r];
+        // The car lines up with the curb between its back and its front. On a
+        // bend that is the chord, not the direction at one point.
+        const Vec2 back = pointAt(line, station - halfSize_.x);
+        const Vec2 front = pointAt(line, station + halfSize_.x);
+        const Vec2 along = unit(sub(front, back));
+        if (lengthOf(along) == 0.0F) {
+            return; // the road folds back on itself here
+        }
+        const Vec2 center = add(pointAt(line, station), scaled(leftOf(along), offset));
+        // Israel drives on the right. On the right side of the point order
+        // (a negative offset), traffic moves along the points. On the left,
+        // it moves the other way. A one-way road only moves along them.
+        const Vec2 nose = road.oneway || offset < 0.0F ? along : scaled(along, -1.0F);
+        const ParkedCar car{center, std::atan2(nose.y, nose.x), look};
+        const TurnedBox box = parkedCarBox(car, halfSize_);
+        if (!staysOnRoad(line, road, box) || touchesSolid(box) || onOtherRoad(r, box) ||
+            touchesParkedCar(box)) {
+            return;
+        }
+        const std::size_t item = cars_.size();
+        cars_.push_back(car);
+        index_.forCells(boundsOf(box), [item](IndexCell& cell) { cell.cars.push_back(item); });
+    }
+
+    // On a bend, a straight car can poke out past its curb. Its corners and
+    // the middles of its long sides must stay inside the road.
+    [[nodiscard]] static bool staysOnRoad(const CenterLine& line, const Road& road,
+                                          const TurnedBox& box) {
+        const std::array<Vec2, 4> c = boxCorners(box);
+        const std::array<Vec2, 6> checks{
+            c[0], c[1], c[2], c[3], lerp(c[0], c[1], 0.5F), lerp(c[2], c[3], 0.5F)};
+        const float limit = (road.width / 2.0F) - kParkedCarCurbGap + kBendSlack;
+        return std::ranges::all_of(checks,
+                                   [&](Vec2 p) { return distanceToLine(line, p) <= limit; });
+    }
+
+    [[nodiscard]] bool touchesSolid(const TurnedBox& box) const {
+        const TurnedBox grown{box.center,
+                              {box.halfSize.x + kSolidMargin, box.halfSize.y + kSolidMargin},
+                              box.heading};
+        return solids_->overlapsBox(grown);
+    }
+
+    // True if the box comes within kRoadMargin of any other road's asphalt.
+    // That keeps cars off side streets, driveways and footpaths.
+    [[nodiscard]] bool onOtherRoad(std::size_t r, const TurnedBox& box) const {
+        bool hit = false;
+        index_.forCells(boundsOf(box), [&](const IndexCell& cell) {
+            for (const std::size_t item : cell.pieces) {
+                const RoadPiece& piece = pieces_[item];
+                if (!hit && piece.road != r &&
+                    distanceSegmentToBox(piece.a, piece.b, box) <= piece.halfWidth + kRoadMargin) {
+                    hit = true;
+                }
+            }
+        });
+        return hit;
+    }
+
+    [[nodiscard]] bool touchesParkedCar(const TurnedBox& box) const {
+        const TurnedBox grown{
+            box.center, {box.halfSize.x + kCarGap, box.halfSize.y + kCarGap}, box.heading};
+        bool hit = false;
+        index_.forCells(boundsOf(grown), [&](const IndexCell& cell) {
+            for (const std::size_t item : cell.cars) {
+                if (!hit && boxesTouch(grown, parkedCarBox(cars_[item], halfSize_))) {
+                    hit = true;
+                }
+            }
+        });
+        return hit;
+    }
+
+    // Views of the caller's data, not copies. A Parker lives only inside
+    // placeParkedCars, so the data always outlives it. The project's rules
+    // avoid reference members, so these are a span and a non-owning pointer.
+    std::span<const Road> roads_;
+    const CollisionMap* solids_;
+    Vec2 halfSize_;
+    std::vector<RoadPiece> pieces_;
+    GridIndex<IndexCell> index_;
+    std::vector<ParkedCar> cars_;
+};
+
+// Keeps `count` of the cars, picked at random with the seed. Each car is as
+// likely to stay as any other, so the kept cars spread over the whole city
+// like the full list. They keep their order.
+std::vector<ParkedCar> keepSample(const std::vector<ParkedCar>& cars, std::size_t count,
+                                  std::uint32_t seed) {
+    std::vector<std::size_t> order(cars.size());
+    std::iota(order.begin(), order.end(), std::size_t{0}); // 0, 1, 2, ...
+    // The first steps of a Fisher-Yates shuffle: each step swaps a random
+    // car from the rest into the next kept place.
+    Mulberry32 rng(seed ^ kCapSalt);
+    for (std::size_t i = 0; i < count; ++i) {
+        std::swap(order[i], order[i + rng.below(order.size() - i)]);
+    }
+    order.resize(count);
+    std::ranges::sort(order);
+    std::vector<ParkedCar> kept;
+    kept.reserve(count);
+    for (const std::size_t i : order) {
+        kept.push_back(cars[i]);
+    }
+    return kept;
+}
+
+} // namespace
+
+bool allowsParking(const Road& road) {
+    if (!road.drivable) {
+        return false;
+    }
+    const std::string_view kind = road.kind;
+    return kind == "primary" || kind == "secondary" || kind == "tertiary" ||
+           kind == "residential" || kind == "unclassified" || kind == "road";
+}
+
+int parkingSides(const Road& road, float carWidth) {
+    if (!allowsParking(road)) {
+        return 0;
+    }
+    const float open = road.oneway ? kMinOpenWidthOneWay : kMinOpenWidthTwoWay;
+    const float perSide = carWidth + kParkedCarCurbGap;
+    for (int sides = 2; sides > 0; --sides) {
+        if (road.width - (static_cast<float>(sides) * perSide) >= open) {
+            return sides;
+        }
+    }
+    return 0;
+}
+
+TurnedBox parkedCarBox(const ParkedCar& car, Vec2 carHalfSize) {
+    return {car.center, carHalfSize, car.heading};
+}
+
+std::vector<ParkedCar> placeParkedCars(const CityMap& map, const CollisionMap& solids,
+                                       Vec2 carHalfSize, std::uint32_t seed,
+                                       const ParkingRules& rules) {
+    const bool goodSize = std::isfinite(carHalfSize.x) && std::isfinite(carHalfSize.y) &&
+                          carHalfSize.x > 0.0F && carHalfSize.y > 0.0F;
+    if (!goodSize || map.roads.empty() || rules.maxCars == 0 || !(rules.slotChance > 0.0F)) {
+        return {};
+    }
+    // The search index covers every road, plus room for a car beside it.
+    GrowingBox area;
+    float widest = 0.0F;
+    for (const Road& road : map.roads) {
+        area.add(boxOf(road.points));
+        widest = std::max(widest, road.width);
+    }
+    if (area.isEmpty() || !isFinite(area.min) || !isFinite(area.max)) {
+        return {};
+    }
+    area = area.grown(widest + (2.0F * carHalfSize.x));
+
+    const std::vector<std::vector<CurbSpan>> spans =
+        roadCurbSpans(map, findJunctions(map.graph, map.roads));
+    Parker parker(map, solids, carHalfSize, area);
+    for (std::size_t r = 0; r < map.roads.size(); ++r) {
+        parker.parkAlong(r, spans[r], seed, rules.slotChance);
+    }
+    if (parker.cars().size() > rules.maxCars) {
+        return keepSample(parker.cars(), rules.maxCars, seed);
+    }
+    return parker.cars();
+}
+
+} // namespace haganav::core

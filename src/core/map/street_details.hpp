@@ -97,6 +97,15 @@ struct CurbSpan {
 [[nodiscard]] std::vector<CurbSpan> curbSpans(float length, std::span<const float> junctionStations,
                                               CurbPaint elsewhere);
 
+// The curb spans of every road, by road index, painted the way
+// buildStreetMeshes paints them. Both sides of a road share its spans. The
+// red-white spans also count junctions just past a road's ends, where a
+// street was split into two ways. A road with no curb in streetStyle() gets
+// no spans. Stations are meters along the road's center line, from its first
+// point. Parked cars use this, so they never stand at a red-white curb.
+[[nodiscard]] std::vector<std::vector<CurbSpan>> roadCurbSpans(const CityMap& map,
+                                                               std::span<const Junction> junctions);
+
 // What a piece of road paint is.
 enum class PaintKind : std::uint8_t {
     CenterDash,

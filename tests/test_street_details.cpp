@@ -286,6 +286,36 @@ TEST_CASE("curbs are red-white within 20 m of a junction, along the road") {
     }
 }
 
+TEST_CASE("each road's curb spans: red near the junction, also on a way past a split") {
+    CityMap map = tJunction();
+    splitSideRoad(map, 10.0F); // road 1 is 0-10 m north, road 2 is 10-100 m north
+    map.roads.push_back(makeRoad("footway", {{10.0F, 10.0F}, {30.0F, 30.0F}}, 2.0F));
+    const std::vector<std::vector<CurbSpan>> spans =
+        roadCurbSpans(map, findJunctions(map.graph, map.roads));
+    REQUIRE(spans.size() == map.roads.size());
+
+    // The main road meets the junction in its middle, 100 m along.
+    REQUIRE(spans[0].size() == 3);
+    CHECK(spans[0][0].paint == CurbPaint::BlueWhite);
+    CHECK(spans[0][1].paint == CurbPaint::RedWhite);
+    CHECK(spans[0][1].start == doctest::Approx(80.0F));
+    CHECK(spans[0][1].end == doctest::Approx(120.0F));
+    CHECK(spans[0][2].paint == CurbPaint::BlueWhite);
+
+    // The short way is red all along.
+    REQUIRE(spans[1].size() == 1);
+    CHECK(spans[1][0].paint == CurbPaint::RedWhite);
+
+    // The far way starts 10 m from the junction, so its first 10 m are red.
+    REQUIRE(spans[2].size() == 2);
+    CHECK(spans[2][0].paint == CurbPaint::RedWhite);
+    CHECK(spans[2][0].end == doctest::Approx(10.0F));
+    CHECK(spans[2][1].paint == CurbPaint::White);
+    CHECK(spans[2][1].end == doctest::Approx(90.0F));
+
+    CHECK(spans[3].empty()); // a footway has no curb
+}
+
 TEST_CASE("street meshes: sidewalks and curbs, then roads, then paint, all facing up") {
     const StreetMeshes meshes = buildStreetMeshes(tJunction());
     REQUIRE(meshes.underRoads.size() == 2);

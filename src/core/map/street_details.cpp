@@ -824,6 +824,17 @@ void addCurbStripes(MeshData& mesh, const Polyline& line, const Ribbon& ribbon,
     }
 }
 
+// The painted spans of one road's curbs. Away from junctions they get the
+// `elsewhere` paint.
+std::vector<CurbSpan> paintedCurbSpans(const Polyline& line, CurbPaint elsewhere,
+                                       const CityMap& map, const StreetNetwork& network) {
+    std::vector<float> stations;
+    for (const JunctionOnRoad& near : junctionsNear(line, map, network, kRedCurbReach)) {
+        stations.push_back(near.station);
+    }
+    return curbSpans(line.length(), stations, elsewhere);
+}
+
 std::vector<MaterialMesh> buildSidewalksAndCurbs(const CityMap& map, const StreetNetwork& network) {
     MeshBatcher batcher;
     // Step 0 is drawn before step 1, so every curb lies on top of every sidewalk.
@@ -846,11 +857,7 @@ std::vector<MaterialMesh> buildSidewalksAndCurbs(const CityMap& map, const Stree
         const float curbHalf = half + kCurbWidth;
         const Ribbon curb = makeRibbon(line, curbHalf);
         addRoadRibbon(curbs, line, curb, curbHalf, kCurbLayerHeight, kCurbWhite, network.junctions);
-        std::vector<float> stations;
-        for (const JunctionOnRoad& near : junctionsNear(line, map, network, kRedCurbReach)) {
-            stations.push_back(near.station);
-        }
-        for (const CurbSpan& span : curbSpans(line.length(), stations, style.curb)) {
+        for (const CurbSpan& span : paintedCurbSpans(line, style.curb, map, network)) {
             if (span.paint == CurbPaint::RedWhite) {
                 addCurbStripes(stripes, line, curb, span, kCurbRed);
             } else if (span.paint == CurbPaint::BlueWhite) {
@@ -932,6 +939,20 @@ std::vector<CurbSpan> curbSpans(float length, std::span<const float> junctionSta
     }
     if (done < length) {
         spans.push_back({done, length, elsewhere});
+    }
+    return spans;
+}
+
+std::vector<std::vector<CurbSpan>> roadCurbSpans(const CityMap& map,
+                                                 std::span<const Junction> junctions) {
+    const StreetNetwork network(map, junctions);
+    std::vector<std::vector<CurbSpan>> spans(map.roads.size());
+    for (std::size_t r = 0; r < map.roads.size(); ++r) {
+        const StreetStyle style = streetStyle(map.roads[r]);
+        const Polyline line = makePolyline(map.roads[r].points);
+        if (style.curb != CurbPaint::None && line.usable()) {
+            spans[r] = paintedCurbSpans(line, style.curb, map, network);
+        }
     }
     return spans;
 }
