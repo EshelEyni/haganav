@@ -1,3 +1,4 @@
+#include "core/car.hpp"
 #include "core/collision_map.hpp"
 #include "core/map/city_map.hpp"
 #include "core/map/city_props.hpp"
@@ -236,5 +237,30 @@ TEST_CASE("placeStartPlayer moves the player out of a building") {
         CHECK(moved->x < world.areaMax().x);
         CHECK(moved->x > world.areaMax().x - 1.0F);
         CHECK(world.checkInvariants().empty());
+    }
+    SUBCASE("a point on a parked car moves to a spot clear of it") {
+        for (const bool city : {false, true}) {
+            CAPTURE(city);
+            // World cannot be copied or moved, so build it in place.
+            std::optional<World> maybeWorld;
+            if (city) {
+                maybeWorld.emplace(sampleMap());
+            } else {
+                maybeWorld.emplace();
+            }
+            World& world = *maybeWorld;
+            REQUIRE(world.carCount() > 0);
+            // The middle of the car: free of walls, but not of the car.
+            const Vec2 onCar = world.carPosition(0);
+            REQUIRE_FALSE(world.touchesSolid(onCar, kSpawnClearance));
+            const std::optional<Vec2> moved = placeStartPlayer(world, onCar);
+            REQUIRE(moved);
+            CHECK_FALSE(world.touchesCar(*moved, kSpawnClearance));
+            CHECK_FALSE(world.touchesSolid(*moved, kSpawnClearance));
+            // The closest free spot is just past the car's side.
+            const float distance = std::hypot(moved->x - onCar.x, moved->y - onCar.y);
+            CHECK(distance <= kCarHalfSize.y + kSpawnClearance + kFreeSpotStep + 0.001F);
+            CHECK(world.checkInvariants().empty());
+        }
     }
 }

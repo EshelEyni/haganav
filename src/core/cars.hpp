@@ -1,0 +1,134 @@
+#pragma once
+
+// The cars in the world. Each car is a Box2D body, plus a few numbers the
+// game keeps between steps: its look, and where it is now and one step ago.
+// Today every car is parked. A later issue lets the player get in and drive.
+//
+// The PhysicsWorld owns the bodies. This class keeps only their ids, so it
+// gets the PhysicsWorld as a parameter whenever it reads or moves a body.
+//
+// This is pure logic with no raylib.
+
+#include "core/map/parked_cars.hpp"
+#include "core/math.hpp"
+#include "core/physics_world.hpp"
+#include "core/player.hpp"
+
+#include <box2d/box2d.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <unordered_map>
+#include <vector>
+
+namespace haganav::core {
+
+// When Box2D sweeps a car's body along its path, so it stops at a wall
+// instead of sinking into it. kPlayerSafetyFactor in player.hpp explains the
+// idea. Box2D sweeps a body that moves more than this factor times its
+// smallest half size in one step. A car's smallest half size is its half
+// width, 0.9 m. So 0.02 sweeps a car that moves more than 1.8 cm in one step
+// (1.1 m/s). A slower car needs no sweep: Box2D's contacts look 2 cm ahead.
+// Measured with a car thrown at a wall at 0.5 to 30 m/s, the car never got
+// past the wall's face: it stopped 0 to 5 mm short (tests/test_cars.cpp).
+// The sweep only works with Box2D's contact recycling off (see the
+// PhysicsWorld constructor).
+// At 0.05, a car at 2 m/s moved 3.3 cm a step without a sweep and sank 9 mm.
+inline constexpr float kCarSafetyFactor = 0.02F;
+
+// How much faster than kCarTopSpeed a car may move in one step before
+// World::checkInvariants() complains, in meters per second.
+// Box2D pushes a body out of a wall by moving it, at up to 3 m/s (its
+// default "contact speed"). That move comes on top of the car's own speed.
+// The rest is room for rounding.
+inline constexpr float kCarSpeedTolerance = 3.5F;
+
+// True if a car that went from `from` to `to` in one simulation step moved
+// faster than kCarTopSpeed plus kCarSpeedTolerance. A point that is not
+// finite counts as too fast, so a broken value is never fine.
+[[nodiscard]] bool carFasterThanTopSpeed(Vec2 from, Vec2 to);
+
+// Every car in the world.
+class Cars {
+public:
+    // Adds one body for each car to `physics`. The bodies start asleep, so
+    // they cost almost no time until something touches them. Call it after
+    // every static shape (see PhysicsWorld::addStaticBody()).
+    void add(PhysicsWorld& physics, std::span<const ParkedCar> parked);
+
+    [[nodiscard]] std::size_t count() const { return cars_.size(); }
+
+    // Each car now and one step ago, so the renderer can interpolate.
+    // `i` must be below count(). The functions use .at(), so a bigger index
+    // throws std::out_of_range instead of reading memory it should not.
+    [[nodiscard]] Vec2 position(std::size_t i) const { return cars_.at(i).position; }
+    [[nodiscard]] Vec2 previousPosition(std::size_t i) const {
+        return cars_.at(i).previousPosition;
+    }
+    [[nodiscard]] float heading(std::size_t i) const { return cars_.at(i).heading; }
+    [[nodiscard]] float previousHeading(std::size_t i) const { return cars_.at(i).previousHeading; }
+    // A random number that picks the car's color (see ParkedCar::look).
+    [[nodiscard]] std::uint32_t look(std::size_t i) const { return cars_.at(i).look; }
+
+    // True if the car moved or turned in the last step, or place() moved it
+    // since then. A car that did not move cannot have moved into a wall.
+    [[nodiscard]] bool moved(std::size_t i) const;
+
+    // Call it just before the physics step. It remembers where each car is.
+    // Then each awake car gets its velocity and turn rate from
+    // stepCarMotion() with no driver, so its parking brake slows any push.
+    // A sleeping car needs nothing: Box2D does not move it.
+    void beforeStep(PhysicsWorld& physics, float dt);
+
+    // Call it just after the physics step. It reads where each car went.
+    // Box2D lists the bodies it moved (PhysicsWorld::movedBodies()), so
+    // this only looks at the few awake cars, not at all of them.
+    void afterStep(const PhysicsWorld& physics);
+
+    // Moves car `i` at once to `at`, turned to `heading`, with `velocity`.
+    // The previous state is set too, so the renderer does not glide from the
+    // old place. Like World::placePlayer(), it does not check for solids.
+    void place(PhysicsWorld& physics, std::size_t i, Vec2 at, float heading, Vec2 velocity);
+
+    // Adds every awake car to `bodies`, as a body that can push the player.
+    // A sleeping car does not move, so it cannot push anyone.
+    void addPushers(const PhysicsWorld& physics, std::vector<MovingBody>& bodies) const;
+
+    // True if a circle touches a car. Just touching counts.
+    [[nodiscard]] bool touches(Vec2 center, float radius) const;
+
+    // A person cannot push a car. This makes sure of it: it takes a circle
+    // that will move at `velocity` for `dt` seconds, and slows the part of
+    // the velocity that heads into a car. The circle then stops at the car's
+    // side, the way it stops at a wall. Velocity along the car's side stays,
+    // so the circle slides past. A circle already touching a car gets no
+    // speed into it at all.
+    [[nodiscard]] Vec2 limitApproach(Vec2 center, float radius, Vec2 velocity, float dt) const;
+
+private:
+    struct Car {
+        // The PhysicsWorld owns the body. This is only its id.
+        b2BodyId body{};
+        std::uint32_t look = 0;
+        Vec2 position;
+        Vec2 previousPosition;
+        float heading = 0.0F;
+        float previousHeading = 0.0F;
+        bool placed = false; // place() moved it since the last step
+    };
+
+    // The car with this body, or nullopt for another body (the player).
+    [[nodiscard]] std::optional<std::size_t> indexOf(b2BodyId body) const;
+
+    std::vector<Car> cars_;
+    // The cars that Box2D moves in each step, by index. Most cars sleep, so
+    // this list is short, and the work for each step stays small.
+    std::vector<std::size_t> awake_;
+    // Finds a car from its body. Box2D numbers its bodies, and the map goes
+    // from that number (b2BodyId::index1) to the car's index in cars_.
+    std::unordered_map<std::int32_t, std::size_t> byBody_;
+};
+
+} // namespace haganav::core

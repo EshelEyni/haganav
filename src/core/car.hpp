@@ -29,6 +29,12 @@ inline constexpr Vec2 kCarHalfSize{2.2F, 0.9F}; // meters
 inline constexpr float kCarHeight = 1.45F;      // meters, only for drawing
 inline constexpr float kCarMass = 1200.0F;      // kilograms
 
+// Box2D wants a density, not a mass. The mass is the density times the
+// box's area, and the area is the full length times the full width. So a
+// change to the size or the mass keeps the other one right.
+inline constexpr float kCarDensity =
+    kCarMass / (2.0F * kCarHalfSize.x * 2.0F * kCarHalfSize.y); // kg per square meter
+
 // The distance between the front and the rear axle. A longer wheelbase turns
 // in a wider circle for the same wheel angle.
 inline constexpr float kCarWheelbase = 2.6F; // meters
@@ -91,10 +97,20 @@ inline constexpr float kCarSlideRecovery = 0.4F; // radians per second per (m/s)
 // So a car that stands still and gets pushed sideways does not spin.
 inline constexpr float kCarSlideRecoverySpeed = 5.0F; // meters per second
 
+// How fast the tires can change the car's turn rate. A car that a crash set
+// spinning keeps some of that spin for a moment, and the tires slow it down
+// at this rate. The same limit makes the wheel's own turn build up over a
+// few steps instead of at once. At top speed a full-lock turn is about
+// 1.5 rad/s, which this reaches in about 0.2 s.
+inline constexpr float kCarYawGrip = 8.0F; // radians per second, every second
+
 // --- Parked car ---------------------------------------------------------------
 
-// A car with no driver has its parking brake on. It resists any push with up
-// to this much. So a person on foot cannot push a parked car.
+// A car with no driver has its parking brake on. It slows any push by up to
+// this much, so a car that another car shoved slides to a stop. (A person
+// on foot cannot push a car at all. Cars::limitApproach() stops the player
+// at a car's side, because the player's controls push far harder than any
+// brake could hold.)
 inline constexpr float kCarParkingBrake = 10.0F; // m/s per second
 
 // How fast the parking brake stops a parked car from spinning. It is the
@@ -138,7 +154,11 @@ struct CarMotion {
 //   clockwise. In reverse the car turns the other way, as in a real car.
 // - With no driver, the pedals and the wheel do nothing, and the parking
 //   brake slows any push.
-// - A motion or input with NaN gives a stopped car, never NaN.
+// - The turn rate moves toward the one the wheel asks for, by at most
+//   kCarYawGrip per second. So a spin from a crash fades over a few steps.
+// - A motion with NaN gives a stopped car. An input field with NaN counts as
+//   a released pedal or a straight wheel (see clampDrive()). The result is
+//   never NaN.
 [[nodiscard]] CarMotion stepCarMotion(const CarMotion& now, DriveInput input, bool hasDriver,
                                       float dt);
 

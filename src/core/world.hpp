@@ -1,16 +1,19 @@
 #pragma once
 
 #include "core/camera_rig.hpp"
+#include "core/cars.hpp"
 #include "core/collision_map.hpp"
 #include "core/fixed_timestep.hpp"
 #include "core/input.hpp"
 #include "core/map/city_map.hpp"
 #include "core/map/city_props.hpp"
+#include "core/map/parked_cars.hpp"
 #include "core/math.hpp"
 #include "core/physics_world.hpp"
 #include "core/player.hpp"
 #include "core/walk_cycle.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -46,11 +49,15 @@ inline constexpr Vec2 kTestPlayerStart{0.0F, 0.0F};
 // 5 cm leaves room for odd corners in a city. Before the sweep, a runner
 // sank up to about 10 cm. Anything deeper than 5 cm means the player really
 // got inside a solid.
+// Cars use the same tolerance: their box, made this much smaller on every
+// side, must not touch a solid (see World::checkInvariants()).
 inline constexpr float kSolidOverlapTolerance = 0.05F;
 
 // The whole game state. It runs in one of two modes:
-// - Test scene: some box buildings, walls, and one bouncing physics crate.
-// - City: a loaded city map. The player can walk the whole map.
+// - Test scene: some box buildings, walls, a few parked cars, and one
+//   bouncing physics crate.
+// - City: a loaded city map with its parked cars (placeParkedCars()). The
+//   player can walk the whole map.
 // In both, the player walks on foot and the camera follows the player.
 class World {
 public:
@@ -121,7 +128,43 @@ public:
     // True if a circle touches a solid: a building, a garden wall, a trunk,
     // a pole or the city edge in a city, a box or the walls in the test scene. Just touching
     // counts, and so does a center that is not finite (see CollisionMap::overlaps()).
+    // Cars do not count here. touchesCar() asks about them.
     [[nodiscard]] bool touchesSolid(Vec2 center, float radius) const;
+
+    // The same question for a turned box, such as a car: does it touch a
+    // solid? It uses CollisionMap::overlapsBox() in a city. Just touching
+    // counts, and so does a box with a value that is not finite.
+    [[nodiscard]] bool boxTouchesSolid(const TurnedBox& box) const;
+
+    // True if a circle touches a car. Just touching counts. Start spots and,
+    // later, the spot where the player gets out of a car must be clear of
+    // cars too.
+    [[nodiscard]] bool touchesCar(Vec2 center, float radius) const {
+        return cars_.touches(center, radius);
+    }
+
+    // The cars, now and one step ago, so the renderer can interpolate.
+    // Heading is in radians, like the player's facing: 0 points east, pi/2
+    // points north. `i` must be below carCount(). A bigger index throws
+    // std::out_of_range.
+    [[nodiscard]] std::size_t carCount() const { return cars_.count(); }
+    [[nodiscard]] Vec2 carPosition(std::size_t i) const { return cars_.position(i); }
+    [[nodiscard]] Vec2 previousCarPosition(std::size_t i) const {
+        return cars_.previousPosition(i);
+    }
+    [[nodiscard]] float carHeading(std::size_t i) const { return cars_.heading(i); }
+    [[nodiscard]] float previousCarHeading(std::size_t i) const { return cars_.previousHeading(i); }
+    // A random number that picks the car's color.
+    [[nodiscard]] std::uint32_t carLook(std::size_t i) const { return cars_.look(i); }
+
+    // The car the player sits in. Always empty for now: the player cannot
+    // get in yet. A later issue fills it, and the renderer already reads it.
+    [[nodiscard]] std::optional<std::size_t> playerCar() const { return playerCar_; }
+
+    // Moves car `i` at once to `at`, turned to `heading`, and gives it
+    // `velocity`. Like placePlayer(), it does not check for solids. Tests use
+    // it to put a car in a wall or to throw it.
+    void placeCar(std::size_t i, Vec2 at, float heading, Vec2 velocity = {});
 
     // How much faster than a run a recent push lets the player move, in
     // meters per second. 0 when nothing pushed the player in the last
@@ -153,9 +196,12 @@ private:
     // PhysicsWorld::addStaticBody() asks.
     void addPlayer(Vec2 start);
 
-    // Every body that moves and can push the player, now. Today that is
-    // only the test scene crate. The cars of milestone 4 join this list.
+    // Every body that moves and can push the player, now: the test scene
+    // crate and every awake car.
     [[nodiscard]] std::vector<MovingBody> movingBodies() const;
+
+    // Adds the car invariants to `broken` (see checkInvariants()).
+    void checkCars(std::vector<std::string>& broken) const;
 
     std::vector<Building> buildings_;
     PhysicsWorld physics_;
@@ -176,6 +222,8 @@ private:
     bool freeCamera_ = false;
     std::optional<CollisionMap> solids_;
     CityColliders colliders_;
+    Cars cars_;
+    std::optional<std::size_t> playerCar_; // nobody gets in yet
     Vec2 areaMin_{-kTestAreaHalfSize, -kTestAreaHalfSize};
     Vec2 areaMax_{kTestAreaHalfSize, kTestAreaHalfSize};
     std::uint64_t tick_ = 0;
@@ -202,6 +250,11 @@ StartCameraClamps placeStartCamera(World& world, std::optional<Vec2> lookAt,
 
 // The hand-made test scene for milestone 1.
 [[nodiscard]] std::vector<Building> makeTestScene();
+
+// The parked cars of the test scene, at fixed spots in its streets. The
+// first one stands a few meters from kTestPlayerStart, so tests can walk the
+// player into it.
+[[nodiscard]] std::vector<ParkedCar> makeTestCars();
 
 // Checks a loaded city map for data the game cannot use: missing credit
 // text, non-finite points, points outside the bounds, flat buildings.

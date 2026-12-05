@@ -4,15 +4,17 @@ add_executable(haganav_tests
     test_bidi.cpp
     test_building_shape.cpp
     test_camera_rig.cpp
-    test_car.cpp
     test_canopy_textures.cpp
+    test_car.cpp
     test_car_mesh.cpp
+    test_cars.cpp
     test_city_map.cpp
     test_city_mesh.cpp
     test_city_props.cpp
     test_collision_map.cpp
     test_color_grade.cpp
     test_drawn_height.cpp
+    test_file_io.cpp
     test_fixed_timestep.cpp
     test_frame_stats.cpp
     test_headless.cpp
@@ -23,18 +25,17 @@ add_executable(haganav_tests
     test_parked_cars.cpp
     test_person_mesh.cpp
     test_physics_world.cpp
+    test_plants.cpp
     test_player.cpp
     test_player_figure.cpp
-    test_plants.cpp
-    test_file_io.cpp
     test_rooftop_props.cpp
     test_spawn.cpp
     test_stop_word.cpp
     test_street_details.cpp
     test_street_index.cpp
     test_street_labels.cpp
-    test_surface_textures.cpp
     test_sun_shadow.cpp
+    test_surface_textures.cpp
     test_title_lines.cpp
     test_triangulate.cpp
     test_walk_cycle.cpp

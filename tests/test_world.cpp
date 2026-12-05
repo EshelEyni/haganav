@@ -1,4 +1,7 @@
+#include "core/car.hpp"
+#include "core/collision_map.hpp"
 #include "core/fixed_timestep.hpp"
+#include "core/map/parked_cars.hpp"
 #include "core/player.hpp"
 #include "core/walk_cycle.hpp"
 #include "core/world.hpp"
@@ -7,7 +10,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <filesystem>
+#include <numbers>
 #include <string>
 #include <vector>
 
@@ -465,4 +470,67 @@ TEST_CASE("a player teleported inside a solid is reported") {
         world.placePlayer({15.0F, 5.0F - kPlayerRadius + (2.0F * kSolidOverlapTolerance)});
         CHECK(reports(world.checkInvariants(), rule));
     }
+}
+
+TEST_CASE("a city world has the parked cars from placeParkedCars(), and they pass the invariants") {
+    const CityMap map = sampleMap();
+    const World world(map);
+    const std::vector<ParkedCar> expected =
+        placeParkedCars(map, makeCollisionMap(map, {}), kCarHalfSize, kParkedCarSeed);
+    REQUIRE_FALSE(expected.empty());
+    REQUIRE(world.carCount() == expected.size());
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        CAPTURE(i);
+        CHECK(world.carPosition(i).x == doctest::Approx(expected[i].center.x));
+        CHECK(world.carPosition(i).y == doctest::Approx(expected[i].center.y));
+        // Box2D gives back a heading from -pi to pi. Compare the direction.
+        CHECK(std::cos(world.carHeading(i)) == doctest::Approx(std::cos(expected[i].heading)));
+        CHECK(std::sin(world.carHeading(i)) == doctest::Approx(std::sin(expected[i].heading)));
+        CHECK(world.carLook(i) == expected[i].look);
+    }
+    CHECK_FALSE(world.touchesCar(world.playerPosition(), kPlayerRadius));
+    CHECK_FALSE(world.playerCar().has_value());
+    CHECK(world.checkInvariants().empty());
+}
+
+TEST_CASE("boxTouchesSolid finds buildings and walls, in the test scene and in a city") {
+    SUBCASE("test scene") {
+        const World world;
+        const Building& block = world.buildings()[0];
+        const float right = block.center.x + (block.size.x / 2.0F); // its east face
+        // In the street, and 1 mm into the east face.
+        CHECK_FALSE(world.boxTouchesSolid({{right + 3.0F, block.center.y}, kCarHalfSize, 0.0F}));
+        CHECK(world.boxTouchesSolid(
+            {{right + kCarHalfSize.x - 0.001F, block.center.y}, kCarHalfSize, 0.0F}));
+        // Turned 45 degrees, a back corner reaches out to the west by
+        // (2.2 + 0.9) * cos(45 degrees), about 2.19 m from the center.
+        const float corner =
+            (kCarHalfSize.x + kCarHalfSize.y) * std::numbers::sqrt2_v<float> / 2.0F;
+        CHECK_FALSE(world.boxTouchesSolid({{right + corner + 0.01F, block.center.y},
+                                           kCarHalfSize,
+                                           std::numbers::pi_v<float> / 4.0F}));
+        CHECK(world.boxTouchesSolid({{right + corner - 0.01F, block.center.y},
+                                     kCarHalfSize,
+                                     std::numbers::pi_v<float> / 4.0F}));
+        // Inside the block, at the test area wall, and a broken box.
+        CHECK(world.boxTouchesSolid({block.center, kCarHalfSize, 0.0F}));
+        CHECK(world.boxTouchesSolid({{kTestAreaHalfSize - 1.0F, 0.0F}, kCarHalfSize, 0.0F}));
+        CHECK(world.boxTouchesSolid({{0.0F, 0.0F}, kCarHalfSize, std::nanf("")}));
+    }
+    SUBCASE("city") {
+        const World world(sampleMap());
+        // The square house is x 10..20, y 5..15.
+        CHECK(world.boxTouchesSolid({{15.0F, 10.0F}, kCarHalfSize, 0.0F}));
+        CHECK(world.boxTouchesSolid({{15.0F, 5.0F - kCarHalfSize.y}, kCarHalfSize, 0.0F}));
+        CHECK_FALSE(
+            world.boxTouchesSolid({{15.0F, 5.0F - kCarHalfSize.y - 0.1F}, kCarHalfSize, 0.0F}));
+    }
+}
+
+TEST_CASE("a car teleported into a city building is reported") {
+    World world(sampleMap());
+    REQUIRE(world.carCount() > 0);
+    world.placeCar(0, {15.0F, 10.0F}, 0.0F); // the middle of the square house
+    const std::vector<std::string> broken = world.checkInvariants();
+    CHECK(reports(broken, "car 0 is inside a solid"));
 }

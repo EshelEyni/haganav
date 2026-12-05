@@ -143,8 +143,10 @@ std::optional<Vec2> placeStartPlayer(World& world, std::optional<Vec2> playerAt)
     // point inside it instead.
     const Vec2 inside{std::clamp(playerAt->x, world.areaMin().x, world.areaMax().x),
                       std::clamp(playerAt->y, world.areaMin().y, world.areaMax().y)};
-    const std::optional<Vec2> spot =
-        findFreeSpot(inside, [&world](Vec2 p) { return world.touchesSolid(p, kSpawnClearance); });
+    // A parked car is as much in the way as a wall.
+    const std::optional<Vec2> spot = findFreeSpot(inside, [&world](Vec2 p) {
+        return world.touchesSolid(p, kSpawnClearance) || world.touchesCar(p, kSpawnClearance);
+    });
     if (!spot) {
         return world.playerPosition(); // nothing is free: keep the world's own start
     }

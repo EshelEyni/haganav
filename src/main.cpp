@@ -129,6 +129,7 @@ int run(int argc, char** argv) {
     std::optional<core::World> world;
     if (map) {
         world.emplace(*map, props);
+        std::cerr << "placed " << world->carCount() << " parked cars\n";
     } else {
         world.emplace();
     }

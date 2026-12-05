@@ -1,3 +1,4 @@
+#include "core/car.hpp"
 #include "core/collision_map.hpp"
 #include "core/map/city_map.hpp"
 #include "core/map/prop_geometry.hpp"
@@ -195,9 +196,6 @@ namespace {
 constexpr float kPi = std::numbers::pi_v<float>;
 constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
 constexpr float kInfinity = std::numeric_limits<float>::infinity();
-
-// A life-size car seen from above: 4.4 m long and 1.8 m wide.
-constexpr Vec2 kCarHalfSize{2.2F, 0.9F};
 
 // A car-sized box.
 TurnedBox car(Vec2 center, float heading) {
@@ -408,4 +406,27 @@ TEST_CASE("distanceToBox and circleTouchesBox inside, on the edge and outside") 
         CHECK(circleTouchesBox(box.center, -1.0F, box));
         CHECK_FALSE(circleTouchesBox(beside, -1.0F, box));
     }
+}
+
+TEST_CASE("nearestOnBox keeps a point inside and moves a point outside onto the edge") {
+    for (const float heading : {0.0F, 0.5F, kPi / 2.0F, 2.0F, -1.0F}) {
+        CAPTURE(heading);
+        const TurnedBox box = car({3.0F, -2.0F}, heading);
+        const auto near = [](Vec2 a, Vec2 b) {
+            return std::hypot(a.x - b.x, a.y - b.y) < 1e-4F; // 0.1 mm of float error
+        };
+        // Inside: the point itself.
+        const Vec2 inside = pointOnBox(box, 1.0F, -0.3F);
+        CHECK(near(nearestOnBox(inside, box), inside));
+        // Past the front: straight back onto the front edge.
+        CHECK(near(nearestOnBox(pointOnBox(box, 3.7F, 0.2F), box), pointOnBox(box, 2.2F, 0.2F)));
+        // Past the left side.
+        CHECK(near(nearestOnBox(pointOnBox(box, -1.0F, 2.0F), box), pointOnBox(box, -1.0F, 0.9F)));
+        // Past a corner: the corner itself.
+        CHECK(
+            near(nearestOnBox(pointOnBox(box, -5.0F, -4.0F), box), pointOnBox(box, -2.2F, -0.9F)));
+    }
+    const Vec2 broken = nearestOnBox({kNaN, 0.0F}, car({0.0F, 0.0F}, 0.0F));
+    CHECK_FALSE(isFinite(broken));
+    CHECK_FALSE(isFinite(nearestOnBox({1.0F, 1.0F}, car({0.0F, 0.0F}, kInfinity))));
 }

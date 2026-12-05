@@ -132,8 +132,12 @@ CarMotion stepCarMotion(const CarMotion& now, DriveInput input, bool hasDriver, 
             nextForwardSpeed(forwardSpeed(now.velocity, now.heading), drive, step);
         const float sideways =
             moveToward(sidewaysSpeed(now.velocity, now.heading), 0.0F, kCarGrip * step);
-        next.turnRate =
+        // The tires turn the car toward the rate the wheel asks for, but only
+        // so fast. So a spin that Box2D gave the car in a crash is not thrown
+        // away in one step. It fades at the yaw grip rate.
+        const float wheelRate =
             wheelTurnRate(forward, drive.steer) + slideRecoveryTurnRate(forward, sideways);
+        next.turnRate = moveToward(now.turnRate, wheelRate, kCarYawGrip * step);
 
         // Put the two parts back together as a ground vector.
         const float cosine = std::cos(now.heading);

@@ -67,8 +67,9 @@ using SpotBlocked = std::function<bool(Vec2)>;
 [[nodiscard]] std::optional<Vec2> findFreeSpot(Vec2 near, const SpotBlocked& blocked);
 
 // Applies --player-at to a new world, before the first step. The player
-// moves to the free spot closest to `playerAt` (see findFreeSpot()). If no
-// spot is free, the player keeps the world's own start.
+// moves to the free spot closest to `playerAt` (see findFreeSpot()). Here a
+// spot must be clear of cars too. If no spot is free, the player keeps the
+// world's own start.
 //
 // Returns where the player really starts, but only if that is not the asked
 // point. main() then prints a note, so the user knows why.

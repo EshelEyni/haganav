@@ -98,6 +98,11 @@ private:
 // box has a value that is not finite, the result is NaN.
 [[nodiscard]] float distanceToBox(Vec2 point, const TurnedBox& box);
 
+// The point of the box closest to `point`. A point inside the box or on
+// its edge is its own answer (up to rounding). If the point or the box has
+// a value that is not finite, the result is NaN.
+[[nodiscard]] Vec2 nearestOnBox(Vec2 point, const TurnedBox& box);
+
 // True if a circle touches the box: they overlap, or their edges just touch.
 // A negative radius counts as 0. A value that is not finite (in the center,
 // the radius or the box) counts as touching.

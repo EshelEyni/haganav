@@ -10,7 +10,7 @@ namespace haganav::core {
 // for "a little" later. The keyboard only gives 0 or 1 (or -1).
 struct DriveInput {
     float throttle = 0.0F; // gas pedal: 0 (off) to 1 (floored)
-    float brake = 0.0F;    // brake pedal: 0 to 1. Later it also reverses a stopped car.
+    float brake = 0.0F;    // brake pedal: 0 to 1. On a stopped car it drives backward.
     float steer = 0.0F;    // -1 is full left, +1 is full right, 0 is straight
 };
 

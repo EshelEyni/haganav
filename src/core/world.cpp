@@ -1,12 +1,16 @@
 #include "core/world.hpp"
 
 #include "core/camera_rig.hpp"
+#include "core/car.hpp"
 #include "core/fixed_timestep.hpp"
 #include "core/player.hpp"
 #include "core/spawn.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <limits>
+#include <numbers>
 #include <string_view>
 
 namespace haganav::core {
@@ -53,7 +57,87 @@ bool touchesTestScene(std::span<const Building> buildings, Vec2 center, float ra
     });
 }
 
+// How far a box reaches along a direction: the smallest and the largest
+// "shadow" its corners cast on that direction.
+struct Shadow {
+    float min = 0.0F;
+    float max = 0.0F;
+};
+
+Shadow shadowAlong(const std::array<Vec2, 4>& corners, Vec2 direction) {
+    constexpr float kInf = std::numeric_limits<float>::infinity();
+    Shadow shadow{.min = kInf, .max = -kInf};
+    for (const Vec2 c : corners) {
+        const float along = (c.x * direction.x) + (c.y * direction.y);
+        shadow.min = std::min(shadow.min, along);
+        shadow.max = std::max(shadow.max, along);
+    }
+    return shadow;
+}
+
+// True if two turned boxes touch. Two boxes miss each other exactly when
+// their shadows on some direction leave a gap (the "separating axis test").
+// For two boxes, only four directions can show such a gap: along and across
+// each box. So the test looks at those four. Just touching counts.
+bool boxesTouch(const TurnedBox& a, const TurnedBox& b) {
+    const std::array<Vec2, 4> cornersA = boxCorners(a);
+    const std::array<Vec2, 4> cornersB = boxCorners(b);
+    const std::array<Vec2, 4> directions{{
+        {std::cos(a.heading), std::sin(a.heading)},
+        {-std::sin(a.heading), std::cos(a.heading)},
+        {std::cos(b.heading), std::sin(b.heading)},
+        {-std::sin(b.heading), std::cos(b.heading)},
+    }};
+    return std::ranges::none_of(directions, [&](Vec2 direction) {
+        const Shadow shadowA = shadowAlong(cornersA, direction);
+        const Shadow shadowB = shadowAlong(cornersB, direction);
+        // A gap on this direction. Every compare with NaN is false, so a
+        // broken box never shows a gap and counts as touching.
+        return shadowA.max < shadowB.min || shadowB.max < shadowA.min;
+    });
+}
+
+// The test scene's version of CollisionMap::overlapsBox(): true if a turned
+// box touches a building box, or reaches the walls at the edge of the test
+// area.
+bool boxTouchesTestScene(std::span<const Building> buildings, const TurnedBox& box) {
+    const std::array<Vec2, 4> corners = boxCorners(box);
+    // A box reaches farthest out at a corner, so it stays off the walls when
+    // every corner does. Every compare with NaN is false, so a NaN corner is
+    // never inside.
+    const bool inside = std::ranges::all_of(corners, [](Vec2 c) {
+        return std::abs(c.x) < kTestAreaHalfSize && std::abs(c.y) < kTestAreaHalfSize;
+    });
+    if (!inside) {
+        return true;
+    }
+    return std::ranges::any_of(buildings, [&box](const Building& b) {
+        return boxesTouch(box, TurnedBox{.center = b.center,
+                                         .halfSize = {b.size.x / 2.0F, b.size.y / 2.0F},
+                                         .heading = 0.0F});
+    });
+}
+
 } // namespace
+
+std::vector<ParkedCar> makeTestCars() {
+    constexpr float kNorth = std::numbers::pi_v<float> / 2.0F;
+    constexpr float kWest = std::numbers::pi_v<float>;
+    // Each car stands at the side of a street, its nose the way traffic
+    // goes on that side. Israel drives on the right, so on the west side of
+    // a north-south street the cars face south. A test proves that each car
+    // is clear of every box.
+    return {
+        // West side of the middle street, about 7 m south-west of the start.
+        ParkedCar{.center = {-5.5F, -5.0F}, .heading = -kNorth, .look = 1},
+        // North side of the middle east-west street, facing west.
+        ParkedCar{.center = {40.0F, 8.0F}, .heading = kWest, .look = 2},
+        // South side of the same street, facing east.
+        ParkedCar{.center = {-45.0F, -7.5F}, .heading = 0.0F, .look = 3},
+        // East side of the middle street, facing north.
+        ParkedCar{.center = {5.5F, 45.0F}, .heading = kNorth, .look = 4},
+    };
+}
 
 std::vector<Building> makeTestScene() {
     // A small grid of blocks with streets between them. Sizes and heights
@@ -96,6 +180,7 @@ World::World() : buildings_(makeTestScene()) {
     crate_ = physics_.addDynamicBox({-45.0F, -90.0F}, crateHalfSize(), {9.0F, 13.0F}, 1.0F);
     previousCratePosition_ = cratePosition().value_or(Vec2{});
 
+    cars_.add(physics_, makeTestCars());
     addPlayer(kTestPlayerStart);
 }
 
@@ -109,13 +194,20 @@ World::World(const CityMap& map, const CityProps& props)
     solids_ = makeCollisionMap(map, props);
     colliders_ = addCityColliders(physics_, *solids_);
 
+    // The parked cars stand along the curbs. They are the first bodies that
+    // can move, so they come after every static shape.
+    cars_.add(physics_, placeParkedCars(map, *solids_, kCarHalfSize, kParkedCarSeed));
+
     // The player starts on the sidewalk closest to the city center (the map
-    // origin, or as close as the bounds allow). A map with no sidewalk
-    // nearby falls back to the free spot closest to the center.
+    // origin, or as close as the bounds allow). Cars park in the road, not
+    // on the sidewalk, but check anyway. With no free sidewalk spot nearby,
+    // the player starts at the free spot closest to the center.
     const Vec2 center = clampToBox({0.0F, 0.0F}, areaMin_, areaMax_);
     std::optional<Vec2> start = findSpawnPoint(map, *solids_, center);
-    if (!start) {
-        start = findFreeSpot(center, [this](Vec2 p) { return touchesSolid(p, kSpawnClearance); });
+    if (!start || touchesCar(*start, kSpawnClearance)) {
+        start = findFreeSpot(center, [this](Vec2 p) {
+            return touchesSolid(p, kSpawnClearance) || touchesCar(p, kSpawnClearance);
+        });
     }
     addPlayer(start.value_or(center));
 }
@@ -139,6 +231,17 @@ bool World::touchesSolid(Vec2 center, float radius) const {
         return solids_->overlaps(center, radius);
     }
     return touchesTestScene(buildings_, center, radius);
+}
+
+bool World::boxTouchesSolid(const TurnedBox& box) const {
+    if (solids_) {
+        return solids_->overlapsBox(box);
+    }
+    return boxTouchesTestScene(buildings_, box);
+}
+
+void World::placeCar(std::size_t i, Vec2 at, float heading, Vec2 velocity) {
+    cars_.place(physics_, i, at, heading, velocity);
 }
 
 // The sweep must start below walking speed, or a walker could still sink
@@ -179,16 +282,27 @@ void World::update(const InputState& input) {
     // When a wall stops the player, Box2D removes the speed into the wall,
     // so the player does not keep pressing on it at full speed.
     const Vec2 wanted = targetVelocity(walk, input.run);
-    const Vec2 control = approachVelocity(physics_.velocity(player_), wanted, kStep);
+    // A person cannot push a car, so the player stops at a car's side as at
+    // a wall. Box2D alone would let the player shove it. The controls change
+    // the player's speed so fast that they push with about 22 kN, and the
+    // parking brake holds about 12 kN (1200 kg at 10 m/s per second). In a
+    // test without this, the player walked a parked car 14 m in 3 s.
+    const Vec2 control =
+        cars_.limitApproach(playerPosition_, kPlayerRadius,
+                            approachVelocity(physics_.velocity(player_), wanted, kStep), kStep);
     physics_.setVelocity(player_, control);
     playerControlSpeed_ = speedOf(control);
     playerFacing_ = turnToward(playerFacing_, walk, kStep);
+
+    // No car has a driver yet. Each awake car gets its parking brake.
+    cars_.beforeStep(physics_, kStep);
 
     // A body may push the player at any moment in the step. So look for
     // pushers both before and after the step, each with its own speeds.
     const float pushBefore =
         fastestPusher(previousPlayerPosition_, playerControlSpeed_, movingBodies());
     physics_.step(kStep);
+    cars_.afterStep(physics_);
     playerPosition_ = physics_.position(player_);
     const float pushAfter =
         fastestPusher(playerPosition_, speedOf(physics_.velocity(player_)), movingBodies());
@@ -275,7 +389,44 @@ std::vector<MovingBody> World::movingBodies() const {
         bodies.push_back(MovingBody{physics_.position(*crate_), std::hypot(half.x, half.y),
                                     speedOf(physics_.velocity(*crate_))});
     }
+    cars_.addPushers(physics_, bodies);
     return bodies;
+}
+
+void World::checkCars(std::vector<std::string>& broken) const {
+    // NaN fails every comparison, so a broken point is never "inside".
+    const auto insideArea = [this](Vec2 p) {
+        return p.x >= areaMin_.x && p.x <= areaMax_.x && p.y >= areaMin_.y && p.y <= areaMax_.y;
+    };
+    // The car's box made smaller on every side. Box2D lets a car rest a
+    // little into a wall, as it does the player. Any deeper means the car
+    // got inside a solid.
+    constexpr Vec2 kInnerHalfSize{kCarHalfSize.x - kSolidOverlapTolerance,
+                                  kCarHalfSize.y - kSolidOverlapTolerance};
+    // The message names the car. It is built only for a broken rule: a
+    // string costs a memory allocation, and there are thousands of cars.
+    const auto report = [&broken](std::size_t i, std::string_view rule) {
+        broken.push_back("car " + std::to_string(i) + " " + std::string(rule));
+    };
+    for (std::size_t i = 0; i < cars_.count(); ++i) {
+        if (!insideArea(cars_.position(i)) || !std::isfinite(cars_.heading(i))) {
+            report(i, "is outside the area or not finite");
+            continue;
+        }
+        // A city has thousands of cars, and most of them sleep. A car that
+        // did not move cannot have moved into a wall or gone too fast. Its
+        // last check still holds, so skip the slower tests.
+        if (!cars_.moved(i)) {
+            continue;
+        }
+        if (boxTouchesSolid({cars_.position(i), kInnerHalfSize, cars_.heading(i)})) {
+            report(i, "is inside a solid");
+        }
+        // As for the player, the speed comes from the distance moved.
+        if (carFasterThanTopSpeed(cars_.previousPosition(i), cars_.position(i))) {
+            report(i, "moves faster than top speed");
+        }
+    }
 }
 
 std::vector<std::string> World::checkInvariants() const {
@@ -329,24 +480,26 @@ std::vector<std::string> World::checkInvariants() const {
             broken.emplace_back("crate escaped the test area or is not finite");
         }
     }
+    checkCars(broken);
     // Test scene: every building plus four walls plus the crate.
     // City: one static body holds every solid shape.
-    // Both: one more body for the player.
+    // Both: one more body for the player, and one for each car.
     constexpr int kPlayerBodies = 1;
     const int sceneBodies = solids_ ? 1 : static_cast<int>(buildings_.size()) + 4 + 1;
-    const int expectedBodies = sceneBodies + kPlayerBodies;
+    const int carBodies = static_cast<int>(cars_.count());
+    const int expectedBodies = sceneBodies + kPlayerBodies + carBodies;
     if (physics_.bodyCount() != expectedBodies) {
         broken.emplace_back("physics body count does not match the scene");
     }
-    // The test scene has one shape per body. In the city, ask Box2D itself
-    // how many shapes the static body holds: one per polygon triangle, one
-    // per circle, plus the edge boxes. That also catches a shape Box2D did
-    // not make.
-    const int shapes = solids_ ? physics_.shapesOn(colliders_.body) : physics_.shapeCount();
-    const int expectedShapes =
-        solids_ ? colliders_.triangleShapes + colliders_.circleShapes + kCityEdgeBoxes
-                : expectedBodies;
-    if (shapes != expectedShapes) {
+    // Every body has one shape, except the city's static body. For that one,
+    // ask Box2D itself how many shapes it holds: one per polygon triangle,
+    // one per circle, plus the edge boxes. That also catches a shape Box2D
+    // did not make.
+    const int cityShapes =
+        solids_ ? colliders_.triangleShapes + colliders_.circleShapes + kCityEdgeBoxes : 0;
+    const bool cityShapesOk = !solids_ || physics_.shapesOn(colliders_.body) == cityShapes;
+    const int expectedShapes = solids_ ? cityShapes + kPlayerBodies + carBodies : expectedBodies;
+    if (!cityShapesOk || physics_.shapeCount() != expectedShapes) {
         broken.emplace_back("physics shape count does not match the scene");
     }
     return broken;
