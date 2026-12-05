@@ -206,6 +206,14 @@ public:
     // finite is skipped here. World::checkInvariants() reports that car.
     [[nodiscard]] float overlapDepth(Vec2 center, float radius) const;
 
+    // overlapDepth() for many circles of the same radius at once: entry k
+    // of the result is overlapDepth(centers[k], radius). It makes one pass
+    // over the cars, not one pass for each circle. A car far from all the
+    // circles is skipped with one cheap test. The world checks all its
+    // pedestrians with it.
+    [[nodiscard]] std::vector<float> overlapDepths(std::span<const Vec2> centers,
+                                                   float radius) const;
+
     // Which cars nearest() may find. It never finds an inactive car.
     enum class Find : std::uint8_t {
         AnyCar,     // every active car

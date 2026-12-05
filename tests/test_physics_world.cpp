@@ -135,6 +135,31 @@ TEST_CASE("a car body made with BodyStart::Off starts turned off, and turns on l
     CHECK(physics.position(twin).x == 0.0F);
 }
 
+TEST_CASE("a circle made with BodyStart::Off starts turned off, and turns on later") {
+    PhysicsWorld physics;
+    // Two people on the very same spot, both off: they do not touch.
+    const b2BodyId off = physics.addDynamicCircle({0.0F, 0.0F}, 0.3F, 250.0F, BodyStart::Off);
+    const b2BodyId twin = physics.addDynamicCircle({0.0F, 0.0F}, 0.3F, 250.0F, BodyStart::Off);
+    CHECK(physics.bodyCount() == 2);
+    CHECK(physics.shapeCount() == 2);
+    CHECK_FALSE(physics.enabled(off));
+    CHECK_FALSE(physics.enabled(twin));
+    physics.step(kStep);
+    CHECK(physics.movedBodies().empty());
+    CHECK(physics.position(off).x == 0.0F);
+    CHECK(physics.position(twin).x == 0.0F);
+
+    // Turned on somewhere else, it moves as a normal circle.
+    physics.teleport(off, {10.0F, 0.0F});
+    physics.setEnabled(off, true);
+    CHECK(physics.enabled(off));
+    physics.setVelocity(off, {1.5F, 0.0F});
+    physics.step(kStep);
+    CHECK(physics.position(off).x > 10.0F);
+    CHECK(physics.position(twin).x == 0.0F);
+    CHECK_FALSE(physics.enabled(twin));
+}
+
 TEST_CASE("a car body turns by its angular velocity in one step") {
     PhysicsWorld physics;
     const b2BodyId car = physics.addCarBody({0.0F, 0.0F}, 0.0F, kCarHalfSize, kCarDensity, true);

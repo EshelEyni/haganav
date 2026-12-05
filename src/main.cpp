@@ -160,6 +160,11 @@ int run(int argc, char** argv) {
                 std::cerr << "note: the player never drove from this --player-at start, so "
                              "the run did not test the cars\n";
             }
+            if (!requireContactAndDrive && fullCycle && world->hasSidewalks() &&
+                report.peakPedestrians == 0) {
+                std::cerr << "note: no pedestrian appeared near this --player-at start, so "
+                             "the run did not test the pedestrians\n";
+            }
         }
         std::cout << "HEADLESS_RESULT " << core::toJson(report) << '\n';
         return report.ok ? kExitOk : kExitInvariantBroken;
