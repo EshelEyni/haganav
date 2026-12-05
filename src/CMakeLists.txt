@@ -36,6 +36,7 @@ add_library(haganav_core STATIC
     core/options.cpp
     core/people/pedestrian_figures.cpp
     core/people/walk_network.cpp
+    core/people/walker.cpp
     core/physics_world.cpp
     core/file_io.cpp
     core/player.cpp
