@@ -67,10 +67,29 @@ MeshData buildPedestrianFigure(const PedestrianPose& pose) {
 
 MeshData buildPedestrianFigures(std::span<const PedestrianPose> poses) {
     MeshData all;
-    for (const PedestrianPose& pose : poses) {
-        append(all, buildPedestrianFigure(pose));
-    }
+    buildPedestrianFigures(poses, all);
     return all;
+}
+
+void buildPedestrianFigures(std::span<const PedestrianPose> poses, MeshData& mesh) {
+    // clear() empties a vector but keeps its memory.
+    mesh.positions.clear();
+    mesh.uvs.clear();
+    mesh.colors.clear();
+    for (const PedestrianPose& pose : poses) {
+        const MeshData figure = buildPedestrianFigure(pose);
+        if (mesh.positions.empty()) {
+            // Every figure is built from the same parts. So the first one
+            // tells how much room they all need. reserve() asks for it once,
+            // instead of letting each vector grow step by step. It does
+            // nothing when the vector already holds that much.
+            const std::size_t corners = figure.positions.size() * poses.size();
+            mesh.positions.reserve(corners);
+            mesh.uvs.reserve(corners);
+            mesh.colors.reserve(corners);
+        }
+        append(mesh, figure);
+    }
 }
 
 } // namespace haganav::core

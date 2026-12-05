@@ -85,4 +85,9 @@ struct PedestrianPose {
 // call. It holds the figures in the order of `poses`.
 [[nodiscard]] MeshData buildPedestrianFigures(std::span<const PedestrianPose> poses);
 
+// The same, written into `mesh`. It empties `mesh` first, but the vectors
+// keep the memory they already hold. So a renderer that keeps one mesh from
+// frame to frame does not ask for new memory once it has enough.
+void buildPedestrianFigures(std::span<const PedestrianPose> poses, MeshData& mesh);
+
 } // namespace haganav::core

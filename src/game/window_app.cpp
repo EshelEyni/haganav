@@ -7,6 +7,8 @@
 #include "core/hud/title_lines.hpp"
 #include "core/input.hpp"
 #include "core/map/city_mesh.hpp"
+#include "core/people/pedestrian_figures.hpp"
+#include "core/people/pedestrians_in_view.hpp"
 #include "core/player.hpp"
 #include "core/player_figure.hpp"
 #include "game/asset_finder.hpp"
@@ -248,6 +250,9 @@ int runWindowed(core::World& world, const core::CityMap* map, const core::CityPr
     core::FixedTimestep timestep;
     // Keeps the parked cars' meshes from one frame to the next.
     core::CarFigureBuilder carFigures;
+    // The pedestrians of one frame, in one mesh. It lives outside the loop,
+    // so each frame refills the same memory instead of asking for new.
+    core::MeshData pedestrians;
     float pendingZoom = 0.0F;
     // An F3 press waits here for the next sim step, like the wheel. A frame
     // may run no step at all, and then the press would be lost.
@@ -312,18 +317,23 @@ int runWindowed(core::World& world, const core::CityMap* map, const core::CityPr
         camera.projection = CAMERA_PERSPECTIVE;
 
         const core::MeshData figure = core::buildPlayerFigure(world, alpha);
-        const core::CarFigures& cars = carFigures.build(world, alpha, groundInView(camera));
+        const core::GroundBox view = groundInView(camera);
+        const core::CarFigures& cars = carFigures.build(world, alpha, view);
+        core::buildPedestrianFigures(core::pedestriansInView(world, alpha, view), pedestrians);
 
         BeginDrawing();
         ClearBackground(kSky);
         if (city) {
             // The city runs its own 3D passes, with its shadow mask. The car
-            // shadows go into that mask too. The cars and the player are
-            // drawn after it, so no shadow falls on them. The player casts no
-            // shadow.
+            // shadows go into that mask too. The cars, the pedestrians and
+            // the player are drawn after it, so no shadow falls on them.
+            // The player and the pedestrians cast no shadow.
+            // A tree canopy hides a pedestrian, as it hides a parked car.
+            // Only the player and the player's car get a faint copy.
             city->draw(camera, cars.shadows);
             BeginMode3D(camera);
             drawTriangles(cars.parked);
+            drawTriangles(pedestrians);
             drawTriangles(cars.playerCar);
             drawHiddenPlayer(figure);
             drawTriangles(figure);
@@ -337,6 +347,7 @@ int runWindowed(core::World& world, const core::CityMap* map, const core::CityPr
             BeginMode3D(camera);
             drawWorld(world, alpha);
             drawTriangles(cars.parked);
+            drawTriangles(pedestrians); // empty: the test scene has none
             drawTriangles(cars.playerCar);
             drawTriangles(figure);
             EndMode3D();

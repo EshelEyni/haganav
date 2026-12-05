@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <set>
+#include <span>
 #include <tuple>
 #include <vector>
 
@@ -243,4 +244,35 @@ TEST_CASE("buildPedestrianFigures puts every figure in one mesh") {
                        all.colors.begin() + static_cast<std::ptrdiff_t>(first.colors.size()));
     CHECK(sameMesh(head, first));
     CHECK(buildPedestrianFigures({}).positions.empty());
+}
+
+TEST_CASE("buildPedestrianFigures can refill one mesh without new memory") {
+    std::vector<PedestrianPose> poses(5);
+    for (std::size_t i = 0; i < poses.size(); ++i) {
+        poses[i].position = {static_cast<float>(i) * 2.0F, 1.0F};
+        poses[i].walk = {.phase = 0.2F * static_cast<float>(i), .stride = 1.0F};
+        poses[i].look = static_cast<std::uint32_t>(i);
+    }
+    MeshData mesh;
+    buildPedestrianFigures(poses, mesh);
+    CHECK(sameMesh(mesh, buildPedestrianFigures(poses)));
+
+    // The next frame: the people walked on. The same memory holds them.
+    const Vec3* const memory = mesh.positions.data();
+    for (PedestrianPose& pose : poses) {
+        pose.position.x += 0.1F;
+        pose.walk.phase += 0.05F;
+    }
+    buildPedestrianFigures(poses, mesh);
+    CHECK(mesh.positions.data() == memory);
+    CHECK(sameMesh(mesh, buildPedestrianFigures(poses)));
+
+    // Fewer people: the old figures are gone, and the memory stays.
+    buildPedestrianFigures(std::span(poses).first(2), mesh);
+    CHECK(mesh.positions.data() == memory);
+    CHECK(sameMesh(mesh, buildPedestrianFigures(std::span(poses).first(2))));
+    buildPedestrianFigures({}, mesh);
+    CHECK(mesh.positions.empty());
+    CHECK(mesh.colors.empty());
+    CHECK(mesh.uvs.empty());
 }
