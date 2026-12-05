@@ -497,37 +497,37 @@ TEST_CASE("a city world has the parked cars from placeParkedCars(), and they pas
     CHECK(world.checkInvariants().empty());
 }
 
-TEST_CASE("boxTouchesSolid finds buildings and walls, in the test scene and in a city") {
+TEST_CASE("carTouchesSolid finds buildings and walls, in the test scene and in a city") {
     SUBCASE("test scene") {
         const World world;
         const Building& block = world.buildings()[0];
         const float right = block.center.x + (block.size.x / 2.0F); // its east face
         // In the street, and 1 mm into the east face.
-        CHECK_FALSE(world.boxTouchesSolid({{right + 3.0F, block.center.y}, kCarHalfSize, 0.0F}));
-        CHECK(world.boxTouchesSolid(
+        CHECK_FALSE(world.carTouchesSolid({{right + 3.0F, block.center.y}, kCarHalfSize, 0.0F}));
+        CHECK(world.carTouchesSolid(
             {{right + kCarHalfSize.x - 0.001F, block.center.y}, kCarHalfSize, 0.0F}));
         // Turned 45 degrees, a back corner reaches out to the west by
         // (2.2 + 0.9) * cos(45 degrees), about 2.19 m from the center.
         const float corner =
             (kCarHalfSize.x + kCarHalfSize.y) * std::numbers::sqrt2_v<float> / 2.0F;
-        CHECK_FALSE(world.boxTouchesSolid({{right + corner + 0.01F, block.center.y},
+        CHECK_FALSE(world.carTouchesSolid({{right + corner + 0.01F, block.center.y},
                                            kCarHalfSize,
                                            std::numbers::pi_v<float> / 4.0F}));
-        CHECK(world.boxTouchesSolid({{right + corner - 0.01F, block.center.y},
+        CHECK(world.carTouchesSolid({{right + corner - 0.01F, block.center.y},
                                      kCarHalfSize,
                                      std::numbers::pi_v<float> / 4.0F}));
         // Inside the block, at the test area wall, and a broken box.
-        CHECK(world.boxTouchesSolid({block.center, kCarHalfSize, 0.0F}));
-        CHECK(world.boxTouchesSolid({{kTestAreaHalfSize - 1.0F, 0.0F}, kCarHalfSize, 0.0F}));
-        CHECK(world.boxTouchesSolid({{0.0F, 0.0F}, kCarHalfSize, std::nanf("")}));
+        CHECK(world.carTouchesSolid({block.center, kCarHalfSize, 0.0F}));
+        CHECK(world.carTouchesSolid({{kTestAreaHalfSize - 1.0F, 0.0F}, kCarHalfSize, 0.0F}));
+        CHECK(world.carTouchesSolid({{0.0F, 0.0F}, kCarHalfSize, std::nanf("")}));
     }
     SUBCASE("city") {
         const World world(sampleMap());
         // The square house is x 10..20, y 5..15.
-        CHECK(world.boxTouchesSolid({{15.0F, 10.0F}, kCarHalfSize, 0.0F}));
-        CHECK(world.boxTouchesSolid({{15.0F, 5.0F - kCarHalfSize.y}, kCarHalfSize, 0.0F}));
+        CHECK(world.carTouchesSolid({{15.0F, 10.0F}, kCarHalfSize, 0.0F}));
+        CHECK(world.carTouchesSolid({{15.0F, 5.0F - kCarHalfSize.y}, kCarHalfSize, 0.0F}));
         CHECK_FALSE(
-            world.boxTouchesSolid({{15.0F, 5.0F - kCarHalfSize.y - 0.1F}, kCarHalfSize, 0.0F}));
+            world.carTouchesSolid({{15.0F, 5.0F - kCarHalfSize.y - 0.1F}, kCarHalfSize, 0.0F}));
     }
 }
 

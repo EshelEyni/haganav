@@ -1,3 +1,5 @@
+#include "core/car.hpp"
+#include "core/cars.hpp"
 #include "core/collision_map.hpp"
 #include "core/fixed_timestep.hpp"
 #include "core/input.hpp"
@@ -9,15 +11,20 @@
 #include "core/math.hpp"
 #include "core/physics_world.hpp"
 #include "core/player.hpp"
+#include "core/spawn.hpp"
 #include "core/world.hpp"
 
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <filesystem>
 #include <limits>
 #include <numbers>
+#include <string>
+#include <utility>
 #include <vector>
 
 using namespace haganav::core;
@@ -354,5 +361,190 @@ TEST_CASE("the player slides along a garden wall made of many runs") {
     const float slid = world.playerPosition().x - startX;
     CHECK(slid > 0.99F * freeStep * static_cast<float>(slideSteps));
     CHECK(world.playerPosition().x > 36.0F);
+    CHECK(world.checkInvariants().empty());
+}
+
+// --- Cars and props ----------------------------------------------------------
+// A car drives through trunks and poles. Buildings and garden walls still
+// stop it. A person still stops at all of them.
+
+namespace {
+
+constexpr float kEast = 0.0F;
+constexpr float kWest = std::numbers::pi_v<float>;
+
+// The sample town (tests/data/sample_map.json). Unlike openCity(), it has
+// streets, so it has parked cars. South of y = -10 it is open ground, with
+// no building and no street. The tests below use the line y = kLane there.
+constexpr float kLane = -40.0F;
+
+CityMap sampleTown() {
+    MapLoadResult loaded = loadCityMap(kDataDir / "sample_map.json");
+    REQUIRE(loaded.map.has_value());
+    return std::move(*loaded.map);
+}
+
+InputState pressE() {
+    InputState input;
+    input.enterExit = true;
+    return input;
+}
+
+InputState gas() {
+    InputState input;
+    input.drive.throttle = 1.0F;
+    return input;
+}
+
+// Gets the player into car 0, then moves the car to `at`, turned to
+// `heading` and moving at `velocity`.
+void takeCar(World& world, Vec2 at, float heading, Vec2 velocity = {}) {
+    REQUIRE(world.carCount() > 0);
+    // The spot beside the driver's door is close enough to get in.
+    const TurnedBox parked{world.carPosition(0), kCarHalfSize, world.carHeading(0)};
+    world.placePlayer(exitSpots(parked, kSpawnClearance)[0]);
+    world.update(pressE());
+    REQUIRE(world.playerCar() == 0);
+    world.placeCar(0, at, heading, velocity);
+}
+
+// How fast car 0 moved in the last step, in meters per second.
+float carSpeed(const World& world) {
+    const Vec2 from = world.previousCarPosition(0);
+    const Vec2 to = world.carPosition(0);
+    return std::hypot(to.x - from.x, to.y - from.y) / kStep;
+}
+
+// One drive east along y = kLane.
+struct EastDrive {
+    std::vector<float> speeds; // the car's speed after each step
+    float endX = 0.0F;         // where the car's center ended up
+};
+
+// Puts car 0 at x = -20 on the lane, facing east at 20 m/s, and holds the
+// gas for 1.5 s. Every step must keep every rule.
+EastDrive driveEast(const CityProps& props) {
+    World world(sampleTown(), props);
+    takeCar(world, {-20.0F, kLane}, kEast, {20.0F, 0.0F});
+    EastDrive drive;
+    for (int i = 0; i < 3 * kStepsPerSecond / 2; ++i) {
+        world.update(gas());
+        CHECK(world.checkInvariants().empty());
+        drive.speeds.push_back(carSpeed(world));
+    }
+    drive.endX = world.carPosition(0).x;
+    return drive;
+}
+
+} // namespace
+
+TEST_CASE("a car at 20 m/s drives through a tree, a palm or a lamp pole and keeps its speed") {
+    CityProps props;
+    SUBCASE("a tree trunk") {
+        props.plants.push_back(plantAt(PlantKind::Tree, {0.0F, kLane}));
+    }
+    SUBCASE("a palm trunk") {
+        props.plants.push_back(plantAt(PlantKind::Palm, {0.0F, kLane}));
+    }
+    SUBCASE("a lamp pole") {
+        props.lamps.push_back(lampAt({0.0F, kLane}));
+    }
+    // The prop stands right in the car's path, and it is solid.
+    REQUIRE(makeCollisionMap(sampleTown(), props).overlaps({0.0F, kLane}, 0.0F));
+
+    // The same drive with no prop is the yardstick. A hit would make the
+    // car slower than that in at least one step.
+    const EastDrive open = driveEast({});
+    const EastDrive through = driveEast(props);
+    REQUIRE(through.speeds.size() == open.speeds.size());
+    for (std::size_t i = 0; i < open.speeds.size(); ++i) {
+        CAPTURE(i);
+        CHECK(through.speeds[i] == doctest::Approx(open.speeds[i]));
+    }
+    // The car's back ended well past the prop at x = 0.
+    CHECK(through.endX - kCarHalfSize.x > 10.0F);
+}
+
+TEST_CASE("a car at 20 m/s still stops at a garden wall or a building, and does not sink in") {
+    CityProps props;
+    Vec2 start;
+    float heading = kEast;
+    float face = 0.0F; // the x of the face the car drives at
+    SUBCASE("a garden wall") {
+        // A wall across the lane, along x = 0. The car comes from the west.
+        props.walls.push_back(wallFrom({0.0F, kLane - 5.0F}, {0.0F, kLane + 5.0F}));
+        start = {-6.0F, kLane};
+        face = -kHalfWall;
+    }
+    SUBCASE("a building") {
+        // The sample town's square house spans x 10..20 and y 5..15. The car
+        // comes from the east along y = 10, at its east face.
+        start = {26.0F, 10.0F};
+        heading = kWest;
+        face = 20.0F;
+    }
+    World world(sampleTown(), props);
+    const float forward = std::cos(heading); // 1 for east, -1 for west
+    takeCar(world, start, heading, {20.0F * forward, 0.0F});
+    // How far the car's nose is past the face. It is below 0 while the car
+    // is short of the face.
+    const auto sink = [&world, forward, face] {
+        return (forward * (world.carPosition(0).x - face)) + kCarHalfSize.x;
+    };
+    REQUIRE(sink() < -1.0F);
+    float deepest = sink();
+    for (int i = 0; i < kStepsPerSecond; ++i) {
+        world.update(gas());
+        CHECK(world.checkInvariants().empty());
+        deepest = std::max(deepest, sink());
+    }
+    CHECK(deepest < kSolidOverlapTolerance); // never got inside
+    CHECK(sink() > -kSkin);                  // it rests against the face
+    CHECK(carSpeed(world) < 0.5F);           // stopped, though the gas is held
+}
+
+TEST_CASE("a car over a trunk or a pole breaks no rule, but a car in a building still does") {
+    CityProps props;
+    props.plants.push_back(plantAt(PlantKind::Tree, {0.0F, kLane}));
+    props.lamps.push_back(lampAt({10.0F, kLane}));
+    World world(sampleTown(), props);
+    REQUIRE(world.carCount() >= 2);
+    world.placeCar(0, {0.0F, kLane}, kEast);
+    world.placeCar(1, {10.0F, kLane}, kWest);
+    CHECK(world.checkInvariants().empty());
+
+    // Box2D makes no contact between a car and a trunk or a pole. So
+    // nothing pushes the cars away, and they stay put.
+    hold(world, InputState{}, 1.0F);
+    CHECK(world.checkInvariants().empty());
+    CHECK(world.carPosition(0).x == doctest::Approx(0.0F));
+    CHECK(world.carPosition(1).x == doctest::Approx(10.0F));
+
+    // A building still counts. The square house spans x 10..20, y 5..15.
+    world.placeCar(0, {15.0F, 10.0F}, kEast);
+    const std::vector<std::string> broken = world.checkInvariants();
+    CHECK(std::ranges::find(broken, "car 0 is inside a solid") != broken.end());
+}
+
+TEST_CASE("getting out of a car parked over a tree never puts the player in a trunk") {
+    // The car stands over one tree, facing east. A second tree stands right
+    // on the spot beside the driver's door.
+    const TurnedBox car{{0.0F, kLane}, kCarHalfSize, kEast};
+    const std::array<Vec2, 2> doors = exitSpots(car, kSpawnClearance);
+    CityProps props;
+    props.plants.push_back(plantAt(PlantKind::Tree, car.center));
+    props.plants.push_back(plantAt(PlantKind::Tree, doors[0]));
+    World world(sampleTown(), props);
+    takeCar(world, car.center, car.heading);
+    REQUIRE(world.touchesSolid(doors[0], kSpawnClearance));
+
+    world.update(pressE());
+    REQUIRE_FALSE(world.playerCar().has_value());
+    // The trunk blocks the driver's side, so the player got out on the
+    // other side. The person's test counts trunks, and the player is clear
+    // of both.
+    const Vec2 at = world.playerPosition();
+    CHECK(std::hypot(at.x - doors[1].x, at.y - doors[1].y) < 0.01F);
+    CHECK_FALSE(world.touchesSolid(at, kPlayerRadius));
     CHECK(world.checkInvariants().empty());
 }

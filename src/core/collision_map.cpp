@@ -240,7 +240,7 @@ bool CollisionMap::overlaps(Vec2 center, float radius) const {
     return hit;
 }
 
-bool CollisionMap::overlapsBox(const TurnedBox& box) const {
+bool CollisionMap::overlapsBox(const TurnedBox& box, SolidFilter filter) const {
     if (!isFiniteBox(box)) {
         return true;
     }
@@ -257,6 +257,8 @@ bool CollisionMap::overlapsBox(const TurnedBox& box) const {
     // Like overlaps(): check only the solids listed in the cells that the
     // box's bounds touch.
     const BoxFrame frame(box);
+    // Every circle is a trunk or a pole, and those do not stop a car.
+    const bool withCircles = filter == SolidFilter::All;
     bool hit = false;
     grid_.forCells(bounds, [&](const Cell& cell) {
         if (hit) {
@@ -265,11 +267,13 @@ bool CollisionMap::overlapsBox(const TurnedBox& box) const {
         hit = std::ranges::any_of(cell.polygons, [&](std::size_t i) {
             return touchesBox(polygons_[i], frame, corners, bounds);
         });
-        hit = hit || std::ranges::any_of(cell.circles, [&](std::size_t i) {
-                  const SolidCircle& circle = circles_[i];
-                  return boxOf(circle).overlaps(bounds) &&
-                         frame.distance(circle.center) <= circle.radius;
-              });
+        if (!hit && withCircles) {
+            hit = std::ranges::any_of(cell.circles, [&](std::size_t i) {
+                const SolidCircle& circle = circles_[i];
+                return boxOf(circle).overlaps(bounds) &&
+                       frame.distance(circle.center) <= circle.radius;
+            });
+        }
     });
     return hit;
 }
@@ -314,7 +318,8 @@ CityColliders addCityColliders(PhysicsWorld& physics, const CollisionMap& solids
     }
     for (const SolidCircle& circle : solids.circles()) {
         // addCircle() already checked the radius, so this always succeeds.
-        if (physics.addCircleShape(result.body, circle.center, circle.radius)) {
+        // Every circle is a trunk or a pole, so cars drive through it.
+        if (physics.addCircleShape(result.body, circle.center, circle.radius, kPropCategory)) {
             ++result.circleShapes;
         }
     }

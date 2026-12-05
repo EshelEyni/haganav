@@ -4,10 +4,26 @@
 
 #include <box2d/box2d.h>
 
+#include <cstdint>
 #include <span>
 #include <vector>
 
 namespace haganav::core {
+
+// Collision filtering. Box2D gives every shape "category" bits, which say
+// what it is, and "mask" bits, which say what it hits. Two shapes collide
+// only if each one's category shares a bit with the other one's mask.
+//
+// Most shapes keep Box2D's defaults: the kSolidCategory bit, and a mask with
+// every bit set, so they hit everything. Two kinds of shape differ:
+// - A tree trunk or a lamp pole is in kPropCategory (see addCircleShape()).
+// - A car's mask, kCarMask, leaves out kPropCategory. So a car drives
+//   through trunks and poles. Box2D does not even make a contact for them.
+// The player keeps the full mask, so a person still bumps into them.
+inline constexpr std::uint64_t kSolidCategory = B2_DEFAULT_CATEGORY_BITS;
+inline constexpr std::uint64_t kPropCategory = 0b10;
+// ~ flips every bit: every bit is set except the kPropCategory bit.
+inline constexpr std::uint64_t kCarMask = ~kPropCategory;
 
 // A body that Box2D moved in the last step, and where it ended up.
 struct BodyMove {
@@ -66,9 +82,12 @@ public:
     bool addBoxShape(b2BodyId body, Vec2 center, Vec2 halfSize);
 
     // Adds a circle with its center at `center` (relative to the body) to
-    // `body`, such as a tree trunk. Returns false, and adds nothing, if
-    // `body` is not in this world or the radius is not above 0.
-    bool addCircleShape(b2BodyId body, Vec2 center, float radius);
+    // `body`, such as a tree trunk. `category` says what kind of solid it is
+    // (see kSolidCategory). A trunk or a pole passes kPropCategory, so cars
+    // drive through it. Returns false, and adds nothing, if `body` is not in
+    // this world or the radius is not above 0.
+    bool addCircleShape(b2BodyId body, Vec2 center, float radius,
+                        std::uint64_t category = kSolidCategory);
 
     // Adds a round body that moves, such as the player. It does not bounce
     // and has no friction, so it slides along walls. It never spins: a
@@ -81,7 +100,7 @@ public:
     // car's length (along the heading) and halfSize.y is half its width.
     // density is in kg per square meter: a 4.4 x 1.8 m car of about 1200 kg
     // has a density near 150. The car does not bounce, and it has a little
-    // friction.
+    // friction. Its mask is kCarMask, so it drives through trunks and poles.
     //
     // awake = false starts the car asleep, like a parked car. Box2D skips a
     // sleeping body in every step, so it costs almost no time. It stays put

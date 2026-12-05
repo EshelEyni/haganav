@@ -88,7 +88,7 @@ TEST_CASE("the test scene has its parked cars, clear of every solid") {
         CHECK(world.previousCarPosition(i).x == world.carPosition(i).x);
         CHECK(world.previousCarHeading(i) == world.carHeading(i));
         CHECK_FALSE(
-            world.boxTouchesSolid({world.carPosition(i), kCarHalfSize, world.carHeading(i)}));
+            world.carTouchesSolid({world.carPosition(i), kCarHalfSize, world.carHeading(i)}));
     }
     // The first car is close to the start, but the player does not touch it.
     CHECK(distanceBetween(world.carPosition(kNearCar), kTestPlayerStart) < 10.0F);

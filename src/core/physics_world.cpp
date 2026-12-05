@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <span>
 #include <vector>
@@ -173,13 +174,15 @@ bool PhysicsWorld::addBoxShape(b2BodyId body, Vec2 center, Vec2 halfSize) {
     return true;
 }
 
-bool PhysicsWorld::addCircleShape(b2BodyId body, Vec2 center, float radius) {
+bool PhysicsWorld::addCircleShape(b2BodyId body, Vec2 center, float radius,
+                                  std::uint64_t category) {
     // "not above 0" also catches NaN, because every compare with NaN is false.
     if (!owns(body) || !(radius > 0.0F)) {
         return false;
     }
     const b2Circle circle{toB2(center), radius};
-    const b2ShapeDef shapeDef = staticShapeDef();
+    b2ShapeDef shapeDef = staticShapeDef();
+    shapeDef.filter.categoryBits = category;
     b2CreateCircleShape(body, &shapeDef, &circle);
     ++shapeCount_;
     return true;
@@ -224,6 +227,8 @@ b2BodyId PhysicsWorld::addCarBody(Vec2 center, float heading, Vec2 halfSize, flo
     shapeDef.density = density;
     shapeDef.material.restitution = 0.0F; // a crash does not bounce the car back
     shapeDef.material.friction = kCarFriction;
+    // A car hits everything except trunks and poles (see kCarMask).
+    shapeDef.filter.maskBits = kCarMask;
     b2CreatePolygonShape(body, &shapeDef, &box);
     ++bodyCount_;
     ++shapeCount_;
