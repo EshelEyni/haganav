@@ -46,6 +46,7 @@ add_executable(haganav_tests
     test_traffic_routes.cpp
     test_triangulate.cpp
     test_walk_cycle.cpp
+    test_walk_network.cpp
     test_walls_and_lamps.cpp
     test_world.cpp
 )

@@ -718,3 +718,39 @@ TEST_CASE("a roundabout ring: every arm gets its crossing, and red carries past 
     }
     CHECK(beforeSeam > 0);
 }
+
+TEST_CASE("edgeCenterLines gives the road points of each asked edge") {
+    // The main road of tJunction has 3 points, and a graph node on each.
+    // The side street is split into two ways 40 m north of the junction.
+    CityMap map = tJunction();
+    splitSideRoad(map, 40.0F);
+    // Find the edges by their nodes, so the test does not count on edge order.
+    const auto edgeOf = [&](std::size_t from, std::size_t to) {
+        const auto found = std::ranges::find_if(map.graph.edges, [&](const RoadEdge& edge) {
+            return edge.from == from && edge.to == to;
+        });
+        REQUIRE(found != map.graph.edges.end());
+        return static_cast<std::size_t>(found - map.graph.edges.begin());
+    };
+    const std::size_t split = map.graph.nodes.size() - 1;
+    const std::vector<std::size_t> asked{edgeOf(0, 1), edgeOf(1, 0), edgeOf(1, split),
+                                         edgeOf(split, 3), map.graph.edges.size()};
+    const std::vector<std::vector<Vec2>> lines = edgeCenterLines(map, asked);
+    REQUIRE(lines.size() == asked.size());
+
+    // West end to the junction, then back: the same points, reversed.
+    REQUIRE(lines[0].size() == 2);
+    CHECK(lines[0][0].x == doctest::Approx(-100.0F));
+    CHECK(lines[0][1].x == doctest::Approx(0.0F));
+    REQUIRE(lines[1].size() == 2);
+    CHECK(lines[1][0].x == doctest::Approx(0.0F));
+    CHECK(lines[1][1].x == doctest::Approx(-100.0F));
+    // The two ways of the split side street each give their own stretch.
+    REQUIRE(lines[2].size() == 2);
+    CHECK(lines[2][1].y == doctest::Approx(40.0F));
+    REQUIRE(lines[3].size() == 2);
+    CHECK(lines[3][0].y == doctest::Approx(40.0F));
+    CHECK(lines[3][1].y == doctest::Approx(100.0F));
+    // An index past the last edge gives an empty line.
+    CHECK(lines[4].empty());
+}
