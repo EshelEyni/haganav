@@ -96,6 +96,52 @@ TEST_CASE("closestOnPath goes on straight past the path's ends") {
     CHECK(before->maxSpeed == doctest::Approx(10.0F));
 }
 
+TEST_CASE("closestOnPath with a range looks only in that stretch of the path") {
+    // A hairpin: 10 m east, 2 m north, and 10 m back west.
+    const std::vector<PathPoint> hairpin{
+        {.point = {0.0F, 0.0F}, .maxSpeed = 5.0F},
+        {.point = {10.0F, 0.0F}, .maxSpeed = 5.0F},
+        {.point = {10.0F, 2.0F}, .maxSpeed = 5.0F},
+        {.point = {0.0F, 2.0F}, .maxSpeed = 5.0F},
+    };
+    // 1.2 m north of the first leg is 0.8 m south of the way back. The
+    // whole path puts it on the way back, 17 m along.
+    const Vec2 position{5.0F, 1.2F};
+    const std::optional<PathProjection> whole = closestOnPath(hairpin, position);
+    REQUIRE(whole);
+    CHECK(whole->distance == doctest::Approx(17.0F));
+    // A search from 3 to 8 m keeps it on the first leg, 1.2 m to the left.
+    const std::optional<PathProjection> local =
+        closestOnPath(hairpin, position, {.from = 3.0F, .to = 8.0F});
+    REQUIRE(local);
+    checkPoint(local->point, {5.0F, 0.0F});
+    CHECK(local->distance == doctest::Approx(5.0F));
+    CHECK(local->lateralError == doctest::Approx(1.2F));
+
+    // The closest point stays inside the range, even when the position is
+    // beyond it.
+    const std::optional<PathProjection> clamped =
+        closestOnPath(hairpin, position, {.from = 0.0F, .to = 2.0F});
+    REQUIRE(clamped);
+    checkPoint(clamped->point, {2.0F, 0.0F});
+    CHECK(clamped->distance == doctest::Approx(2.0F));
+
+    // A range past an end takes in the straight line past that end.
+    const std::optional<PathProjection> past =
+        closestOnPath(kElbow, {9.0F, 8.0F}, {.from = 16.0F, .to = 20.0F});
+    REQUIRE(past);
+    CHECK(past->distance == doctest::Approx(18.0F));
+    const std::optional<PathProjection> before =
+        closestOnPath(kElbow, {-2.0F, 0.0F}, {.from = -5.0F, .to = -1.0F});
+    REQUIRE(before);
+    CHECK(before->distance == doctest::Approx(-2.0F));
+
+    // An empty range, or one with a NaN end, finds nothing.
+    CHECK_FALSE(closestOnPath(kElbow, {4.0F, 1.0F}, {.from = 5.0F, .to = 4.0F}));
+    CHECK_FALSE(closestOnPath(kElbow, {4.0F, 1.0F}, {.from = kNaN, .to = 4.0F}));
+    CHECK_FALSE(closestOnPath(kElbow, {4.0F, 1.0F}, {.from = 0.0F, .to = kNaN}));
+}
+
 TEST_CASE("closestOnPath gives nothing for a path with no direction or a NaN") {
     CHECK_FALSE(closestOnPath(std::span<const PathPoint>{}, {0.0F, 0.0F}));
     const std::vector<PathPoint> one{{.point = {2.0F, 3.0F}, .maxSpeed = 5.0F}};

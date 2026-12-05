@@ -12,6 +12,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -231,8 +232,8 @@ TEST_CASE("an AI car drives a grid city for 180 s: through junctions, on its lan
     CHECK(record.bends >= 1);
     CHECK(record.badMoves == 0);
     CHECK_FALSE(record.stranded);
-    CHECK(record.worstStraightError < 0.3F);
-    CHECK(record.worstError < 1.5F);
+    CHECK(record.worstStraightError < 0.2F);
+    CHECK(record.worstError < 0.8F);
     CHECK(record.worstOverCap <= 0.5F);
     CHECK(record.widestGap <= 1.05F);
     CHECK(record.shortestAhead >= kMinWindowAhead);
@@ -345,6 +346,69 @@ TEST_CASE("on a single road with no way on, the car stops before its end and is 
     checkHeldStop(input);
 }
 
+TEST_CASE("a window that loops back past the car does not pull the car's spot a lap ahead") {
+    // A one-way street from the west into J, and a small one-way block
+    // after it: J, K, L, M, and back to J. Every node has just one way on,
+    // so the route goes round and round the block. Its 16 m sides leave
+    // 3 m lanes between the 6.5 m setbacks.
+    CityMap map;
+    map.graph.nodes = {{-100.0F, 0.0F}, {0.0F, 0.0F}, {16.0F, 0.0F}, {16.0F, 16.0F}, {0.0F, 16.0F}};
+    constexpr std::size_t kW = 0;
+    constexpr std::size_t kJ = 1;
+    constexpr std::size_t kK = 2;
+    constexpr std::size_t kL = 3;
+    constexpr std::size_t kM = 4;
+    const std::array<std::pair<std::size_t, std::size_t>, 5> streets{
+        {{kW, kJ}, {kJ, kK}, {kK, kL}, {kL, kM}, {kM, kJ}}};
+    for (const auto& [from, to] : streets) {
+        Road road;
+        road.kind = "residential";
+        road.drivable = true;
+        road.oneway = true; // its lane runs down the middle
+        road.width = kStreetWidth;
+        road.points = {map.graph.nodes[from], map.graph.nodes[to]};
+        map.graph.edges.push_back(
+            {from, to, lengthOf(sub(road.points[1], road.points[0])), map.roads.size()});
+        map.roads.push_back(std::move(road));
+    }
+    const Routes routes = routesFor(map);
+    REQUIRE(routes.setback(kJ) == doctest::Approx(kMinJunctionSetback));
+    const std::size_t fromWest = edgeBetween(map, kW, kJ);
+    const std::size_t toK = edgeBetween(map, kJ, kK);
+
+    // The car starts at the end of its lane, 6.5 m before J, and drives
+    // east along y = 0 through J, to x = 4.9. The window runs a lap round
+    // the block and back into J. That later turn comes in from the north
+    // and meets the car's line where the lane to K starts, at (6.5, 0).
+    TrafficAgent agent = startAgent(routes, fromWest, 100.0F, 1);
+    CarMotion motion;
+    motion.velocity = {6.0F, 0.0F}; // east at 6 m/s: 0.1 m a step
+    for (int i = 1; i <= 114; ++i) {
+        const float x = -6.5F + (0.1F * static_cast<float>(i));
+        (void)stepAgent(agent, routes, motion, {x, 0.0F}, kInf);
+        REQUIRE_FALSE(agent.stranded);
+    }
+    REQUIRE(agent.edge == fromWest); // still on the straight turn through J
+    REQUIRE(agent.lanesAhead.size() >= 5);
+
+    // Now the car drifts a little to its left, onto a point of the later
+    // turn, 1.5 m before that turn ends. That point is 0.17 m from the
+    // car's own line, and right on the later pass.
+    const std::vector<PathPoint> later = turnPath(routes, edgeBetween(map, kM, kJ), toK);
+    const Vec2 onLater = pointAlongPath(later, pathLength(later) - 1.5F);
+    (void)stepAgent(agent, routes, motion, onLater, kInf);
+    MESSAGE("the car is " << agent.lateralError << " m left of its line");
+
+    // The car is still on its own pass, a little to the left.
+    CHECK_FALSE(agent.stranded);
+    CHECK(agent.edge == fromWest);
+    CHECK(agent.lanesAhead.front().edge == toK);
+    CHECK(agent.lateralError == doctest::Approx(onLater.y).epsilon(0.01));
+    const Vec2 spot = pointAlongPath(agent.path, agent.along);
+    CHECK(spot.x == doctest::Approx(onLater.x).epsilon(0.01));
+    CHECK(spot.y == doctest::Approx(0.0F).epsilon(0.01));
+}
+
 TEST_CASE("an edge with no lane, or a car that is not a number, gives a stranded agent") {
     const CityMap map = gridCity();
     const Routes routes = routesFor(map);
@@ -390,7 +454,7 @@ TEST_CASE("an AI car drives the grid for 180 s with 30 seeds" * doctest::skip())
     CHECK(worst.junctions >= 10);
     CHECK(worst.badMoves == 0);
     CHECK_FALSE(worst.stranded);
-    CHECK(worst.worstStraightError < 0.3F);
-    CHECK(worst.worstError < 1.5F);
+    CHECK(worst.worstStraightError < 0.2F);
+    CHECK(worst.worstError < 0.8F);
     CHECK(worst.worstOverCap <= 0.5F);
 }

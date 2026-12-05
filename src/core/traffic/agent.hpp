@@ -40,11 +40,23 @@ inline constexpr float kMinWindowAhead = 60.0F;     // meters
 inline constexpr float kWindowAheadBase = 20.0F;    // meters
 inline constexpr float kWindowAheadPerSpeed = 4.0F; // meters per (m/s), so seconds
 
+// --- The car's spot on the path -----------------------------------------------
+// Each step, the agent looks for the car on the path only near its spot from
+// the step before: from kSearchBehind behind it to kSearchAhead ahead of it.
+// On a small block, the window can loop back through the junction the car
+// is on. A search of the whole window could then put the car on the later
+// pass, a lap ahead, and the agent would drop the lap in between. A car at
+// top speed moves about 0.5 m in a step, so the search has room to spare.
+inline constexpr float kSearchBehind = 2.0F; // meters
+inline constexpr float kSearchAhead = 5.0F;  // meters
+
 // --- Stranded -----------------------------------------------------------------
-// A car is stranded when its sideways error is more than kStrandedOffset, or
-// its nose points more than kStrandedHeadingDegrees away from the path's
-// direction. A car that stopped with its front bumper less than
-// kStrandedEndGap from the end of a path with no way on is stranded too.
+// A car is stranded when it is more than kStrandedOffset from its spot on the
+// path, or its nose points more than kStrandedHeadingDegrees away from the
+// path's direction. Most of the time that offset is the sideways error. It
+// is more when something moved the car past the search in one step. A car
+// that stopped with its front bumper less than kStrandedEndGap from the end
+// of a path with no way on is stranded too.
 inline constexpr float kStrandedOffset = 2.0F; // meters
 inline constexpr float kStrandedHeadingDegrees = 60.0F;
 inline constexpr float kStrandedEndGap = 2.0F; // meters
@@ -63,6 +75,9 @@ struct TrafficAgent {
     // The path window around and ahead of the car. It joins lane paths and
     // turn paths end to start, so its points are at most kPathStep apart.
     std::vector<PathPoint> path;
+    // The car's spot on the path after the last step, in meters along it.
+    // The next step searches around it (see kSearchAhead).
+    float along = 0.0F;
     // The lanes in the window after `edge`, in driving order.
     std::vector<WindowLane> lanesAhead;
     Mulberry32 rng{0};         // this car's own choices. startAgent() seeds it.
@@ -93,6 +108,8 @@ struct TrafficAgent {
 // far ahead along the path the front bumper must stop. Infinity means "no
 // stop".
 //
+// - It finds the car's spot on the path near its last spot (see
+//   kSearchAhead).
 // - It moves `edge` on to the lane the car has reached, drops the path more
 //   than kWindowBehind behind the car, and adds turns and lanes ahead until
 //   the window is long enough (see kMinWindowAhead).

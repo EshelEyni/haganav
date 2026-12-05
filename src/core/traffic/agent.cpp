@@ -129,6 +129,12 @@ float dropBehind(TrafficAgent& agent, std::span<const float> stations, float alo
     return stations[dropped];
 }
 
+// The stretch of the path where the car can be, a step after it was at
+// `along`. See kSearchAhead.
+PathRange searchAround(float along) {
+    return {.from = along - kSearchBehind, .to = along + kSearchAhead};
+}
+
 // How far the car's nose turns away from the path's direction at `along`,
 // in radians: 0 when it points along the path, pi when it points back.
 float headingError(std::span<const PathPoint> path, float along, float heading) {
@@ -156,7 +162,8 @@ TrafficAgent startAgent(const Routes& routes, std::size_t edge, float station, s
     const float along =
         std::isfinite(station) ? std::clamp(station - trim->start, 0.0F, laneLength) : 0.0F;
     const float moved = dropBehind(agent, stationsOf(agent.path), along);
-    extendWindow(agent, routes, along - moved, kMinWindowAhead);
+    agent.along = along - moved;
+    extendWindow(agent, routes, agent.along, kMinWindowAhead);
     return agent;
 }
 
@@ -165,9 +172,11 @@ DriveInput stepAgent(TrafficAgent& agent, const Routes& routes, const CarMotion&
     if (agent.stranded) {
         return kHoldStop;
     }
-    // closestOnPath() also gives std::nullopt for a position that is not
-    // finite, and for a path with no direction.
-    const std::optional<PathProjection> here = closestOnPath(agent.path, position);
+    // Look for the car only near its last spot. closestOnPath() also gives
+    // std::nullopt for a position that is not finite, and for a path with
+    // no direction.
+    const std::optional<PathProjection> here =
+        closestOnPath(agent.path, position, searchAround(agent.along));
     if (!here || !isFinite(now.velocity) || !std::isfinite(now.heading)) {
         agent.stranded = true; // nothing the car can follow
         return kHoldStop;
@@ -183,6 +192,7 @@ DriveInput stepAgent(TrafficAgent& agent, const Routes& routes, const CarMotion&
 
     // 2. Drop the path behind the car, and grow it ahead.
     const float along = here->distance - dropBehind(agent, stations, here->distance);
+    agent.along = along;
     const float speed = std::max(forwardSpeed(now.velocity, now.heading), 0.0F);
     const float wanted =
         std::max(kMinWindowAhead, kWindowAheadBase + (kWindowAheadPerSpeed * speed));
@@ -198,11 +208,15 @@ DriveInput stepAgent(TrafficAgent& agent, const Routes& routes, const CarMotion&
         // the driver then holds the car still.
         stop = std::min(stop, endGap);
     }
-    const DriverCommand command = drivePath(now, position, agent.path, stop);
+    // The driver looks for the car near the same spot, so it follows the
+    // same part of the path.
+    const DriverCommand command = drivePath(now, position, agent.path, stop, searchAround(along));
     agent.lateralError = command.lateralError;
 
     // 4. Give up when the car is off its lane, or stuck at the end of it.
-    const bool offLane = std::abs(command.lateralError) > kStrandedOffset;
+    // The distance to the car's spot is its sideways error. Or it is more,
+    // when the car moved past the search: then the spot is the search's end.
+    const bool offLane = lengthOf(sub(position, here->point)) > kStrandedOffset;
     const bool turnedAway = headingError(agent.path, along, now.heading) > kStrandedHeading;
     const bool stoppedAtEnd = endGap <= stopDistance && endGap < kStrandedEndGap &&
                               lengthOf(now.velocity) <= kCarStopSpeed;
