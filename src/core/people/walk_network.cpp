@@ -380,7 +380,7 @@ struct CornerJoin {
     LineEnd b; // arm B's right side line
     Vec2 node;
     std::size_t road = 0;       // arm A's road: a Corner link gets it
-    float roadHalfWidth = 0.0F; // half the wider of the two roads
+    float roadHalfWidth = 0.0F; // half the narrower of the two roads
 };
 
 // Joins the side line at end `a` to the one at end `b` (see
@@ -417,9 +417,12 @@ void joinCorner(std::vector<SideLine>& sides, const CornerJoin& join, Parts& par
     }
     const std::optional<Meeting> meeting = firstSegmentsMeet(lineA, lineB);
     std::vector<Vec2> path = cornerPath(lineA, lineB, join.node, meeting);
-    // A Corner link must keep off the road. Near the node, the road is at
-    // least this wide. This rules out a straight link across a sharp fork,
-    // which would run through the middle of the junction.
+    // A Corner link must keep off the road at the node. Both roads cover the
+    // ground within half the narrower road's width of the node. This rules
+    // out a straight link across a sharp fork, which would run through the
+    // middle of the junction. (The wider road's half width would be too
+    // strict: where a narrow road meets a wide one, the narrow road's own
+    // line already ends closer to the node than that.)
     if (distanceToPath(path, join.node) >= join.roadHalfWidth) {
         const std::size_t from = parts.addNode(endA);
         const std::size_t to = parts.addNode(endB);
@@ -500,7 +503,7 @@ Parts buildLines(const CityMap& map, std::span<const Piece> pieces) {
             const Arm& b = nodeArms[(i + 1) % nodeArms.size()];
             const std::size_t roadA = pieces[a.piece].road;
             const std::size_t roadB = pieces[b.piece].road;
-            const float halfWidth = std::max(map.roads[roadA].width, map.roads[roadB].width) / 2.0F;
+            const float halfWidth = std::min(map.roads[roadA].width, map.roads[roadB].width) / 2.0F;
             joinCorner(sides, {a.left, b.right, map.graph.nodes[node], roadA, halfWidth}, parts,
                        corners);
         }

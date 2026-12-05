@@ -123,12 +123,13 @@ private:
 //   the crossing becomes one shared node.
 // - If their ends meet (a straight road split in two), the ends share a node.
 // - Otherwise, a Corner link joins their ends, if it keeps off the road at
-//   the node: no closer to the node than half the wider road's width. On the
-//   outer side of a bend, it goes round through the sidewalk's mitered corner.
-//   Its road is arm A's road.
-// - Otherwise the lines meet ahead of both ends, farther out than
-//   kCornerReach: a sharp fork. Both are cut where they really cross. If they
-//   never cross, both ends stay open.
+//   the node: no closer to the node than half the narrower road's width. On
+//   the outer side of a bend, it goes round through the sidewalk's mitered
+//   corner. Its road is arm A's road.
+// - Otherwise, if the lines meet ahead of both ends (a sharp fork), both are
+//   cut where they really cross, however far out. If they never cross, as
+//   when a piece ends at a nearby node first, both ends stay open.
+// - Otherwise both ends stay open.
 // A dead end (one arm) stays open.
 //
 // Solids: every link is tested every kWalkSampleStep meters. Where a circle
