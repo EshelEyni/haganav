@@ -20,6 +20,10 @@
 
 namespace haganav::game {
 
+// The ground that `camera` sees, in map meters. It fits the camera of
+// core::computeCameraPose(), which looks straight down.
+[[nodiscard]] core::GroundBox groundInView(const Camera3D& camera);
+
 // One surface texture in GPU memory. The constructor uploads it, and the
 // UniqueTexture member frees it (RAII). Models borrow its GPU id, and
 // CityRenderer hands out pointers to it. So it stays where it is made: its
@@ -105,7 +109,10 @@ public:
     // Draws the city seen from `camera`, with the sun shadows on the ground.
     // Call it between BeginDrawing() and EndDrawing(), outside BeginMode3D:
     // it runs its own 3D passes, with the shadow mask between them.
-    void draw(const Camera3D& camera);
+    // `moverShadows` are this frame's shadows of things that can move, such
+    // as cars, in core::kShadowCoverage. They go into the one mask with the
+    // rest, so where two shadows overlap the ground is not darker.
+    void draw(const Camera3D& camera, const core::MeshData& moverShadows);
 
 private:
     // The texture for `material`, uploaded on first use. Null for Plain.

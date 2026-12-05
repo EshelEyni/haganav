@@ -9,6 +9,7 @@
 #include "core/map/street_details.hpp"
 #include "core/map/sun_shadow.hpp"
 #include "core/map/walls_and_lamps.hpp"
+#include "game/triangle_drawing.hpp"
 
 #include <rlgl.h>
 
@@ -60,22 +61,6 @@ void drawModels(const std::vector<GpuModel>& models) {
     for (const GpuModel& model : models) {
         model.draw();
     }
-}
-
-// The ground the camera sees. The camera looks straight down
-// (core::kCameraPitchDegrees is 90), so it sits right above its target.
-//
-// Plant tiles are culled with this box. That is only safe for a camera that
-// looks straight down: then a tall thing leans outward on screen, so its
-// foot is in view whenever any part of it is. A tilted camera would make
-// trees pop in at the screen edge. This check stops the build if the pitch
-// ever changes, so the culling gets fixed at the same time.
-static_assert(core::kCameraPitchDegrees == 90.0F, "plant culling assumes a straight-down camera");
-core::GroundBox groundInView(const Camera3D& camera) {
-    const float aspect =
-        static_cast<float>(GetScreenWidth()) / static_cast<float>(std::max(GetScreenHeight(), 1));
-    return core::groundInView({camera.target.x, -camera.target.z},
-                              camera.position.y - camera.target.y, camera.fovy, aspect);
 }
 
 // Uploads `image` to the GPU and returns the raylib texture. If the upload
@@ -148,6 +133,22 @@ Texture2D uploadMipChain(std::span<const core::ImageRgba> levels) {
 }
 
 } // namespace
+
+// The ground the camera sees. The camera looks straight down
+// (core::kCameraPitchDegrees is 90), so it sits right above its target.
+//
+// Plant tiles and cars are culled with this box. That is only safe for a
+// camera that looks straight down: then a tall thing leans outward on
+// screen, so its foot is in view whenever any part of it is. A tilted camera
+// would make trees and cars pop in at the screen edge. This check stops the
+// build if the pitch ever changes, so the culling gets fixed at the same time.
+static_assert(core::kCameraPitchDegrees == 90.0F, "culling assumes a straight-down camera");
+core::GroundBox groundInView(const Camera3D& camera) {
+    const float aspect =
+        static_cast<float>(GetScreenWidth()) / static_cast<float>(std::max(GetScreenHeight(), 1));
+    return core::groundInView({camera.target.x, -camera.target.z},
+                              camera.position.y - camera.target.y, camera.fovy, aspect);
+}
 
 // The member initializer list builds texture_ from the uploaded texture.
 // So texture_ never needs an assignment. The old code assigned to it in the
@@ -376,7 +377,7 @@ void CityRenderer::addModel(std::vector<GpuModel>& models, const core::MeshData&
     }
 }
 
-void CityRenderer::draw(const Camera3D& camera) {
+void CityRenderer::draw(const Camera3D& camera, const core::MeshData& moverShadows) {
     // Roof props, plants, walls and lamps are drawn only for the tiles the
     // camera can see.
     const core::GroundBox view = groundInView(camera);
@@ -392,10 +393,10 @@ void CityRenderer::draw(const Camera3D& camera) {
         }
     };
 
-    // 1. Every building, plant, wall and lamp shadow goes into one mask, as
-    // plain coverage. With nothing that casts a shadow, skip the mask.
-    const bool hasShadows =
-        !shadowModels_.empty() || !plantTiles_.empty() || !wallLampTiles_.empty();
+    // 1. Every building, plant, wall, lamp and car shadow goes into one mask,
+    // as plain coverage. With nothing that casts a shadow, skip the mask.
+    const bool hasShadows = !shadowModels_.empty() || !plantTiles_.empty() ||
+                            !wallLampTiles_.empty() || !moverShadows.positions.empty();
     if (hasShadows) {
         shadowMask_.render(camera, [&] {
             drawModels(shadowModels_);
@@ -403,6 +404,7 @@ void CityRenderer::draw(const Camera3D& camera) {
                            [](const PlantTileModels& tile) { drawModels(tile.shadows); });
             forTilesInView(wallLampTiles_,
                            [](const WallLampTileModels& tile) { drawModels(tile.shadows); });
+            drawTriangles(moverShadows);
         });
     }
 
@@ -421,8 +423,8 @@ void CityRenderer::draw(const Camera3D& camera) {
     rlEnableDepthMask();
     EndMode3D();
 
-    // 3. The mask darkens the ground, once. Later things such as cars and
-    // people will be drawn after this, so the shade falls under them too.
+    // 3. The mask darkens the ground, once. The cars and the player are
+    // drawn after this, so the shade falls under them, never on them.
     if (hasShadows) {
         shadowMask_.blend();
     }

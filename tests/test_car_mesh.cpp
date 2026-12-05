@@ -402,6 +402,46 @@ TEST_CASE("a bad size or heading gives no car") {
     CHECK(buildCarMesh(kLifeSize, inf, carColors(0), true).positions.empty());
 }
 
+TEST_CASE("a far car is two small blocks in the car's colors") {
+    for (const float heading : {0.0F, 1.2F, kPi, 5.0F}) {
+        CAPTURE(heading);
+        const MeshData far = buildFarCarMesh(kLifeSize, heading, CarColors{kOffWhite});
+        CHECK(far.triangleCount() > 0);
+        CHECK(far.triangleCount() <= 24);
+        CHECK(far.positions.size() == far.colors.size());
+        CHECK(far.positions.size() == far.uvs.size());
+
+        // It fills the car's box, like the full car, but no more.
+        const Box3 box = boundsOf(far);
+        CHECK(box.min.x == doctest::Approx(-kLifeSize.x));
+        CHECK(box.max.x == doctest::Approx(kLifeSize.x));
+        CHECK(box.min.z == doctest::Approx(-kLifeSize.y));
+        CHECK(box.max.z == doctest::Approx(kLifeSize.y));
+        CHECK(box.min.y == doctest::Approx(0.0F));
+        CHECK(box.max.y == doctest::Approx(kCarBodyHeight));
+
+        // The body color on top, dark windows, and nothing else. No stripe.
+        bool top = false;
+        bool window = false;
+        for (const Rgba c : far.colors) {
+            CHECK((isShadeOf(c, kOffWhite) || isShadeOf(c, kWindow)));
+            top = top || c == kOffWhite;
+            window = window || isShadeOf(c, kWindow);
+        }
+        CHECK(top);
+        CHECK(window);
+
+        // Every face seen from above faces outward.
+        CHECK(signedVolume(far) > 4.5F);
+        const View fromAbove = lookAt(far, 1, 1.0F);
+        CHECK(fromAbove.rays > 100);
+        CHECK(fromAbove.backSeen == 0);
+    }
+    CHECK(buildFarCarMesh({0.0F, 0.9F}, 0.0F, carColors(0)).positions.empty());
+    CHECK(buildFarCarMesh(kLifeSize, std::numeric_limits<float>::quiet_NaN(), carColors(0))
+              .positions.empty());
+}
+
 TEST_CASE("the same inputs give the same car") {
     const MeshData a = buildCarMesh(kLifeSize, 0.7F, carColors(2), true);
     const MeshData b = buildCarMesh(kLifeSize, 0.7F, carColors(2), true);

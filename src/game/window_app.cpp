@@ -1,6 +1,7 @@
 #include "game/window_app.hpp"
 
 #include "core/camera_rig.hpp"
+#include "core/car_figures.hpp"
 #include "core/fixed_timestep.hpp"
 #include "core/frame_stats.hpp"
 #include "core/hud/title_lines.hpp"
@@ -13,11 +14,11 @@
 #include "game/grade_pass.hpp"
 #include "game/hud.hpp"
 #include "game/street_names.hpp"
+#include "game/triangle_drawing.hpp"
 
 #include <raylib.h>
 #include <rlgl.h>
 
-#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <iostream>
@@ -147,26 +148,8 @@ void waitForGpu() {
                                                                    &MemFree);
 }
 
-// Draws a small mesh that changes every frame, such as the posed player.
-// It goes through raylib's batch of shapes, so it needs no GPU buffer of its
-// own. Call it inside BeginMode3D(), or in a shadow mask pass.
-// `opacity` (0 to 1) scales the alpha of every vertex color.
-void drawTriangles(const core::MeshData& mesh, float opacity = 1.0F) {
-    const float alphaScale = std::clamp(opacity, 0.0F, 1.0F);
-    // Make room in the batch first, so the triangles are not split.
-    rlCheckRenderBatchLimit(static_cast<int>(mesh.positions.size()));
-    rlBegin(RL_TRIANGLES);
-    for (std::size_t i = 0; i < mesh.positions.size(); ++i) {
-        const core::Rgba color = mesh.colors[i];
-        const auto alpha = static_cast<unsigned char>(static_cast<float>(color.a) * alphaScale);
-        rlColor4ub(color.r, color.g, color.b, alpha);
-        const core::Vec3 p = mesh.positions[i];
-        rlVertex3f(p.x, p.y, p.z);
-    }
-    rlEnd();
-}
-
-// How strongly the player shows through a tree canopy above them.
+// How strongly the player, or the car they drive, shows through a tree
+// canopy above them.
 constexpr float kHiddenPlayerOpacity = 0.5F;
 
 // Tree canopies write depth, so a canopy hides the player who walks under
@@ -259,6 +242,8 @@ int runWindowed(core::World& world, const core::CityMap* map, const core::CityPr
         cityHud.emplace(*map, font ? &*font : nullptr);
     }
     core::FixedTimestep timestep;
+    // Keeps the parked cars' meshes from one frame to the next.
+    core::CarFigureBuilder carFigures;
     float pendingZoom = 0.0F;
     // An F3 press waits here for the next sim step, like the wheel. A frame
     // may run no step at all, and then the press would be lost.
@@ -323,21 +308,32 @@ int runWindowed(core::World& world, const core::CityMap* map, const core::CityPr
         camera.projection = CAMERA_PERSPECTIVE;
 
         const core::MeshData figure = core::buildPlayerFigure(world, alpha);
+        const core::CarFigures& cars = carFigures.build(world, alpha, groundInView(camera));
 
         BeginDrawing();
         ClearBackground(kSky);
         if (city) {
-            // The city runs its own 3D passes, with its shadow mask. The
-            // player casts no shadow and is drawn after them, so no shadow
-            // falls on the player either.
-            city->draw(camera);
+            // The city runs its own 3D passes, with its shadow mask. The car
+            // shadows go into that mask too. The cars and the player are
+            // drawn after it, so no shadow falls on them. The player casts no
+            // shadow.
+            city->draw(camera, cars.shadows);
             BeginMode3D(camera);
+            drawTriangles(cars.parked);
+            drawTriangles(cars.playerCar);
             drawHiddenPlayer(figure);
             drawTriangles(figure);
+            // Last, as it wipes the depth buffer. Where the car is in plain
+            // view, the copy lands on the very same faces in the same colors,
+            // so it changes nothing there.
+            drawFaintCopy(cars.playerCar, kHiddenPlayerOpacity);
             EndMode3D();
         } else {
+            // The test scene has no sun shadows.
             BeginMode3D(camera);
             drawWorld(world, alpha);
+            drawTriangles(cars.parked);
+            drawTriangles(cars.playerCar);
             drawTriangles(figure);
             EndMode3D();
         }

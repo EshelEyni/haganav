@@ -82,4 +82,13 @@ struct CarColors {
 [[nodiscard]] MeshData buildCarMesh(Vec2 halfSize, float heading, const CarColors& colors,
                                     bool playerAccent);
 
+// The car as seen from far away, where it is only a few pixels long. Its
+// wheels, lamps and rounded corners would be smaller than a pixel there. So
+// it is just two blocks: the body up to the hood, as big as the whole box,
+// and the cabin with its leaning dark windows and its roof. That is about
+// 20 triangles, not about 220, so hundreds of far cars stay cheap to draw.
+// Everything else works as in buildCarMesh(): the same space, sizes,
+// heading rule and sun shading. It has no stripe.
+[[nodiscard]] MeshData buildFarCarMesh(Vec2 halfSize, float heading, const CarColors& colors);
+
 } // namespace haganav::core
