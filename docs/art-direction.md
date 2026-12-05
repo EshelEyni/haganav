@@ -111,7 +111,7 @@ The player is a simple person made in code from low-poly shapes. No sprite, art 
   The body is a little deeper than a real chest, so from above it shows as a ring of shirt around the head.
 - The player is a **1.5 times bigger** person: 0.9 m across the shoulders, the width of its 0.45 m physics circle.
 - It is drawn **1.3 times larger** again, so it reads well on screen: about 20 pixels across the shoulders at the 45 m start zoom.
-  (#145 tried 2.6. The user found that too big, so #148 set it back to 1.3.)
+  (PR #146 tried 2.6. The user found that too big, so #148 set it back to 1.3.)
   The physics circle does not grow with this factor. So the drawn figure is much wider than the circle,
   and it overlaps a wall a little when the player touches it. That is accepted: a bigger circle would not fit 1.2 m garden gates.
 - Colors: shirt `#c8641c` (the player accent, the same as the minimap arrow), trousers `#3e5568`,
