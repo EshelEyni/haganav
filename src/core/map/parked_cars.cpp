@@ -224,7 +224,7 @@ public:
                     }
                     const std::uint32_t look = rng.nextU32();
                     const float station = first + (static_cast<float>(k) * slotLength);
-                    tryPark(r, line, station, side * offset, look);
+                    tryPark(r, line, station, side, side * offset, look);
                 }
             }
         }
@@ -235,7 +235,8 @@ public:
 private:
     // Puts a car at `station` along road r, `offset` meters to the left of
     // its center line (a negative offset is to the right), if it fits.
-    void tryPark(std::size_t r, const CenterLine& line, float station, float offset,
+    // `side` is the offset's sign: +1 for the left, -1 for the right.
+    void tryPark(std::size_t r, const CenterLine& line, float station, float side, float offset,
                  std::uint32_t look) {
         const Road& road = roads_[r];
         // The car lines up with the curb between its back and its front. On a
@@ -251,7 +252,7 @@ private:
         // (a negative offset), traffic moves along the points. On the left,
         // it moves the other way. A one-way road only moves along them.
         const Vec2 nose = road.oneway || offset < 0.0F ? along : scaled(along, -1.0F);
-        const ParkedCar car{center, std::atan2(nose.y, nose.x), look};
+        const ParkedCar car{center, std::atan2(nose.y, nose.x), look, r, side};
         const TurnedBox box = parkedCarBox(car, halfSize_);
         if (!staysOnRoad(line, road, box) || touchesSolid(box) || onOtherRoad(r, box) ||
             touchesParkedCar(box)) {
