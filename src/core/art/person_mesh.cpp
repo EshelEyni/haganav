@@ -242,6 +242,11 @@ std::vector<Piece> trunk(const PersonColors& colors) {
 } // namespace
 
 MeshData buildPersonMesh(float walkPhase, float stride, const PersonColors& colors) {
+    return buildTippedPersonMesh(walkPhase, stride, colors, 0.0F);
+}
+
+MeshData buildTippedPersonMesh(float walkPhase, float stride, const PersonColors& colors,
+                               float tipBack) {
     // The legs swing opposite each other, and each arm swings opposite the
     // leg on its own side. A sine wave makes the swing smooth: it is 0 at
     // phase 0 and 0.5, where the legs pass each other.
@@ -263,6 +268,17 @@ MeshData buildPersonMesh(float walkPhase, float stride, const PersonColors& colo
     }
     raise(body, -drop);
 
+    if (tipBack != 0.0F) {
+        // swing() turns pieces around a hinge line that runs left to right.
+        // With the hinge on the ground, the whole body is above it. So a
+        // positive angle moves the body backward, and the head most of all.
+        swing(body, 0.0F, tipBack);
+        // The heels and the back of the body turn down below the ground.
+        // Lift the body until its lowest point rests on the ground.
+        raise(body, -lowestOf(body));
+    }
+
+    // The light goes on last, so it follows the faces where they now point.
     MeshData mesh;
     addPieces(mesh, body);
     return mesh;
