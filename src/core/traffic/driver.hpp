@@ -1,0 +1,99 @@
+#pragma once
+
+// The traffic driver: an AI that turns a path into pedals and a steering
+// wheel. It follows the path, slows down for corners, and stops at a given
+// point. It never drives backward.
+//
+// It only returns a DriveInput, just like the keyboard does for the player.
+// The car model (stepCarMotion() in core/car.hpp) does the rest. So an AI
+// car obeys the same physics as the player's car.
+//
+// This is pure logic with no raylib and no Box2D.
+
+#include "core/car.hpp"
+#include "core/input.hpp"
+#include "core/math.hpp"
+#include "core/traffic/path.hpp"
+
+#include <span>
+
+namespace haganav::core {
+
+// --- Steering -----------------------------------------------------------------
+// The driver steers by "pure pursuit". It picks a point on the path a little
+// ahead of the car, and turns the wheel so the car drives an arc through it.
+// A faster car looks farther ahead, so it steers more smoothly.
+
+// The look-ahead distance is kLookAheadBase + kLookAheadPerSpeed * speed,
+// kept between kMinLookAhead and kMaxLookAhead.
+inline constexpr float kLookAheadBase = 2.5F;     // meters
+inline constexpr float kLookAheadPerSpeed = 0.5F; // meters per (m/s), so seconds
+inline constexpr float kMinLookAhead = 4.0F;      // meters
+inline constexpr float kMaxLookAhead = 14.0F;     // meters
+
+// --- Speed --------------------------------------------------------------------
+
+// How hard the driver plans to brake for a corner or a stop. It is a gentle
+// rate, a quarter of the car's full brake (kCarBrakeDeceleration).
+inline constexpr float kComfortBrake = 3.5F; // m/s per second
+
+// The pedals follow the target speed, but they react a little late. While
+// the target falls at kComfortBrake, the car runs about 1 m/s above it. So
+// the driver reads the speed caps ahead from where the car will be this
+// many seconds from now. Then the car is down to a corner's cap when it
+// gets to the corner, not a moment later.
+inline constexpr float kPlanAheadSeconds = 0.5F;
+
+// The driver aims to stop this far before the stop point. The pedals react
+// a little late, so the car rolls on about 0.35 m past its aim. It ends up
+// about 0.4 m before the stop point. (The plan-ahead above is not used for
+// the stop: it shrinks to nothing as the car slows, so a car that stopped
+// early would then see room ahead and creep forward.)
+inline constexpr float kStopMargin = 0.75F; // meters
+
+// --- Pedals -------------------------------------------------------------------
+
+// The gas: throttle = kThrottleGain * (target - speed), kept in 0..1.
+inline constexpr float kThrottleGain = 0.5F; // pedal per (m/s)
+
+// The brake: brake = kBrakeGain * (speed - target - kBrakeSlack), kept in
+// 0..1. The slack lets a car that is only a little too fast coast down
+// instead of pressing the brake.
+inline constexpr float kBrakeGain = 0.4F;  // pedal per (m/s)
+inline constexpr float kBrakeSlack = 0.3F; // meters per second
+
+// A target below this means "stop here". If the car is also no faster than
+// kCarStopSpeed, the driver holds it still with both pedals (see
+// drivePath()).
+inline constexpr float kHoldTargetSpeed = 0.3F; // meters per second
+
+// --- The driver ---------------------------------------------------------------
+
+struct DriverCommand {
+    DriveInput input;
+    float lateralError = 0.0F; // meters, signed, left is +
+    float targetSpeed = 0.0F;  // meters per second
+};
+
+// One step of the AI driver. `now` and `position` are the car's motion and
+// its center, as the game reads them from the car's body.
+//
+// `stopDistance` is how far ahead, along the path, the front bumper must
+// stop. Infinity means "no stop".
+//
+// - The wheel follows the path by pure pursuit (see the steering numbers).
+// - The target speed is the path's cap at the car. It is lower when the
+//   car must slow down for a lower cap ahead, or for the stop, braking at
+//   kComfortBrake. It never passes kCarTopSpeed.
+// - The pedals follow the target speed. When the target is below
+//   kHoldTargetSpeed and the car is no faster than kCarStopSpeed, the
+//   driver presses both pedals. Then the brake wins and holds the car, and
+//   it never reverses (see stepCarMotion()). The driver never presses the
+//   brake alone at kCarStopSpeed or below, and it never pulls the handbrake.
+// - An empty path, a path with no direction, or a NaN anywhere in the
+//   input gives a held stop: both pedals, a straight wheel, and zeros for
+//   the error and the target. The result is never NaN.
+[[nodiscard]] DriverCommand drivePath(const CarMotion& now, Vec2 position,
+                                      std::span<const PathPoint> path, float stopDistance);
+
+} // namespace haganav::core

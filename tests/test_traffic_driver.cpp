@@ -1,0 +1,366 @@
+#include "core/car.hpp"
+#include "core/fixed_timestep.hpp"
+#include "core/input.hpp"
+#include "core/traffic/driver.hpp"
+#include "core/traffic/path.hpp"
+
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <numbers>
+#include <optional>
+#include <span>
+#include <vector>
+
+using namespace haganav::core;
+
+namespace {
+
+constexpr float kStep = static_cast<float>(kSimStepSeconds);
+constexpr float kPi = std::numbers::pi_v<float>;
+constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
+constexpr float kInf = std::numeric_limits<float>::infinity();
+
+// 50 km/h, a city street's limit, in meters per second.
+constexpr float kCitySpeed = 13.9F;
+
+// The gap between path points. The route code (a later issue) samples its
+// paths about this often.
+constexpr float kSpacing = 1.0F; // meters
+
+int stepsFor(float seconds) {
+    return static_cast<int>(std::lround(seconds / kStep));
+}
+
+// --- Building paths -------------------------------------------------------------
+
+// A path that starts at `start`, with one point.
+std::vector<PathPoint> startPath(Vec2 start, float maxSpeed) {
+    return {{.point = start, .maxSpeed = maxSpeed}};
+}
+
+// The point where two pieces join belongs to both. It keeps the lower cap,
+// so a corner's cap starts right where the corner starts.
+void lowerLastCap(std::vector<PathPoint>& path, float maxSpeed) {
+    path.back().maxSpeed = std::min(path.back().maxSpeed, maxSpeed);
+}
+
+// Adds a straight line from the path's last point to `to`.
+void lineTo(std::vector<PathPoint>& path, Vec2 to, float maxSpeed) {
+    lowerLastCap(path, maxSpeed);
+    const Vec2 from = path.back().point;
+    const float length = std::hypot(to.x - from.x, to.y - from.y);
+    const int count = std::max(1, static_cast<int>(std::ceil(length / kSpacing)));
+    for (int i = 1; i <= count; ++i) {
+        const float t = static_cast<float>(i) / static_cast<float>(count);
+        path.push_back({.point = lerp(from, to, t), .maxSpeed = maxSpeed});
+    }
+}
+
+// Adds a circular arc that carries on from the path's last segment. It
+// turns by `turn` radians: positive turns left, negative turns right.
+void arcBy(std::vector<PathPoint>& path, float radius, float turn, float maxSpeed) {
+    lowerLastCap(path, maxSpeed);
+    const Vec2 end = path.back().point;
+    const Vec2 before = path[path.size() - 2].point;
+    const float heading = std::atan2(end.y - before.y, end.x - before.x);
+    // The circle's center is to the left of the path for a left turn, and
+    // to the right for a right turn.
+    const float side = turn > 0.0F ? kPi / 2.0F : -kPi / 2.0F;
+    const Vec2 center{end.x + (radius * std::cos(heading + side)),
+                      end.y + (radius * std::sin(heading + side))};
+    const float startAngle = std::atan2(end.y - center.y, end.x - center.x);
+    const int count = std::max(1, static_cast<int>(std::ceil(std::abs(turn) * radius / kSpacing)));
+    for (int i = 1; i <= count; ++i) {
+        const float angle = startAngle + (turn * static_cast<float>(i) / static_cast<float>(count));
+        path.push_back({.point = {center.x + (radius * std::cos(angle)),
+                                  center.y + (radius * std::sin(angle))},
+                        .maxSpeed = maxSpeed});
+    }
+}
+
+// The cap a corner of this radius gets in the route code (a later issue):
+// the speed that gives a sideways pull of 2.5 m/s^2.
+float cornerCap(float radius) {
+    return std::sqrt(2.5F * radius);
+}
+
+// --- The test car ---------------------------------------------------------------
+
+// A car that drivePath() drives on open ground. Each step it calls
+// stepCarMotion(), then moves and turns the car by the result, the way
+// Box2D would. There is no Box2D here, so nothing can get in the way.
+// It also watches the driver for things it must never do.
+struct AiCar {
+    CarMotion motion;
+    Vec2 position;
+    float slowestForward = 0.0F;     // the lowest forward speed so far
+    bool brakeAloneWhenSlow = false; // the brake without the gas at or below kCarStopSpeed
+    bool pulledHandbrake = false;
+
+    AiCar(Vec2 start, float heading, float speed) : position(start) {
+        motion.heading = heading;
+        motion.velocity = {speed * std::cos(heading), speed * std::sin(heading)};
+    }
+
+    [[nodiscard]] float forward() const { return forwardSpeed(motion.velocity, motion.heading); }
+
+    DriverCommand step(std::span<const PathPoint> path, float stopDistance = kInf) {
+        const DriverCommand command = drivePath(motion, position, path, stopDistance);
+        const DriveInput& input = command.input;
+        if (input.brake > 0.0F && input.throttle <= 0.0F && forward() <= kCarStopSpeed) {
+            brakeAloneWhenSlow = true;
+        }
+        if (input.handbrake != 0.0F) {
+            pulledHandbrake = true;
+        }
+        motion = stepCarMotion(motion, input, true, kStep);
+        position.x += motion.velocity.x * kStep;
+        position.y += motion.velocity.y * kStep;
+        motion.heading += motion.turnRate * kStep;
+        slowestForward = std::min(slowestForward, forward());
+        return command;
+    }
+};
+
+// Where the car is on the path, after its last step.
+PathProjection whereOnPath(std::span<const PathPoint> path, const AiCar& car) {
+    const std::optional<PathProjection> here = closestOnPath(path, car.position);
+    REQUIRE(here);
+    return *here;
+}
+
+// The rules every run must keep: no reversing, no brake alone at a crawl
+// (that would select reverse), and no handbrake.
+void checkDrivingRules(const AiCar& car) {
+    CHECK(car.slowestForward >= -0.1F);
+    CHECK_FALSE(car.brakeAloneWhenSlow);
+    CHECK_FALSE(car.pulledHandbrake);
+}
+
+// A held stop: both pedals, so the brake wins and never reverses.
+void checkHeldStop(const DriverCommand& command) {
+    CHECK(command.input.throttle > 0.0F);
+    CHECK(command.input.brake == doctest::Approx(1.0F));
+    CHECK(command.input.handbrake == 0.0F);
+    CHECK(std::isfinite(command.input.steer));
+    CHECK(std::isfinite(command.lateralError));
+    CHECK(std::isfinite(command.targetSpeed));
+}
+
+} // namespace
+
+// --- Single steps -----------------------------------------------------------------
+
+TEST_CASE("drivePath steers right toward a path on the right, and left toward one on the left") {
+    const AiCar car({0.0F, 0.0F}, 0.0F, 5.0F); // facing east
+    std::vector<PathPoint> left = startPath({-10.0F, 2.0F}, kCitySpeed);
+    lineTo(left, {50.0F, 2.0F}, kCitySpeed);
+    std::vector<PathPoint> right = startPath({-10.0F, -2.0F}, kCitySpeed);
+    lineTo(right, {50.0F, -2.0F}, kCitySpeed);
+
+    const DriverCommand toLeft = drivePath(car.motion, car.position, left, kInf);
+    CHECK(toLeft.input.steer < 0.0F);                     // steer -1 is full left
+    CHECK(toLeft.lateralError == doctest::Approx(-2.0F)); // the car is right of the path
+
+    const DriverCommand toRight = drivePath(car.motion, car.position, right, kInf);
+    CHECK(toRight.input.steer > 0.0F);
+    CHECK(toRight.lateralError == doctest::Approx(2.0F));
+}
+
+TEST_CASE("drivePath slows down early for a lower cap ahead") {
+    const AiCar car({0.0F, 0.0F}, 0.0F, 0.0F); // at rest, so no plan-ahead
+    std::vector<PathPoint> path = startPath({-5.0F, 0.0F}, kCitySpeed);
+    lineTo(path, {10.0F, 0.0F}, kCitySpeed);
+    lineTo(path, {30.0F, 0.0F}, 5.0F); // the cap drops to 5 m/s 10 m ahead
+    const DriverCommand command = drivePath(car.motion, car.position, path, kInf);
+    // A car at this speed can brake to 5 m/s in 10 m at kComfortBrake.
+    const float expected = std::sqrt((5.0F * 5.0F) + (2.0F * kComfortBrake * 10.0F));
+    CHECK(command.targetSpeed == doctest::Approx(expected));
+    CHECK(command.input.throttle > 0.0F);
+}
+
+TEST_CASE("drivePath never aims above top speed") {
+    const AiCar car({0.0F, 0.0F}, 0.0F, 0.0F);
+    std::vector<PathPoint> path = startPath({-5.0F, 0.0F}, kInf);
+    lineTo(path, {100.0F, 0.0F}, kInf);
+    CHECK(drivePath(car.motion, car.position, path, kInf).targetSpeed ==
+          doctest::Approx(kCarTopSpeed));
+}
+
+TEST_CASE("drivePath holds a stopped car at its stop with both pedals") {
+    const AiCar car({0.0F, 0.0F}, 0.0F, 0.0F);
+    std::vector<PathPoint> path = startPath({-5.0F, 0.0F}, kCitySpeed);
+    lineTo(path, {100.0F, 0.0F}, kCitySpeed);
+    checkHeldStop(drivePath(car.motion, car.position, path, 0.0F));
+    checkHeldStop(drivePath(car.motion, car.position, path, -3.0F));
+    // With no stop, it drives off with the gas alone.
+    const DriverCommand go = drivePath(car.motion, car.position, path, kInf);
+    CHECK(go.input.throttle > 0.0F);
+    CHECK(go.input.brake == 0.0F);
+}
+
+TEST_CASE("drivePath gives a held stop for an empty path or NaN input") {
+    const AiCar car({0.0F, 0.0F}, 0.0F, 5.0F);
+    std::vector<PathPoint> path = startPath({-5.0F, 0.0F}, kCitySpeed);
+    lineTo(path, {100.0F, 0.0F}, kCitySpeed);
+
+    checkHeldStop(drivePath(car.motion, car.position, std::span<const PathPoint>{}, kInf));
+    checkHeldStop(drivePath(car.motion, car.position, std::span(path).first(1), kInf));
+    checkHeldStop(drivePath(car.motion, {kNaN, 0.0F}, path, kInf));
+    checkHeldStop(drivePath(car.motion, car.position, path, kNaN));
+
+    CarMotion badVelocity = car.motion;
+    badVelocity.velocity.x = kNaN;
+    checkHeldStop(drivePath(badVelocity, car.position, path, kInf));
+    CarMotion badHeading = car.motion;
+    badHeading.heading = kNaN;
+    checkHeldStop(drivePath(badHeading, car.position, path, kInf));
+
+    std::vector<PathPoint> badPoint = path;
+    badPoint[3].point.y = kNaN;
+    checkHeldStop(drivePath(car.motion, car.position, badPoint, kInf));
+    std::vector<PathPoint> badCap = path;
+    badCap[3].maxSpeed = kNaN;
+    checkHeldStop(drivePath(car.motion, car.position, badCap, kInf));
+}
+
+// --- Driving runs -----------------------------------------------------------------
+// Each run drives the car at 60 Hz with stepCarMotion(), as the game does.
+
+TEST_CASE("on a straight path the car gets up to speed and onto the line") {
+    std::vector<PathPoint> path = startPath({0.0F, 0.0F}, kCitySpeed);
+    lineTo(path, {200.0F, 0.0F}, kCitySpeed);
+
+    // Start 0.5 m to the left of the path, then 0.5 m to the right.
+    for (const float offset : {0.5F, -0.5F}) {
+        CAPTURE(offset);
+        AiCar car({0.0F, offset}, 0.0F, 0.0F);
+        float fastest = 0.0F;
+        float worstError = 0.0F; // after the first 3 s
+        for (int i = 1; i <= stepsFor(12.0F); ++i) {
+            car.step(path);
+            fastest = std::max(fastest, car.forward());
+            if (i > stepsFor(3.0F)) {
+                worstError = std::max(worstError, std::abs(whereOnPath(path, car).lateralError));
+            }
+        }
+        CHECK(fastest >= 13.0F);
+        CHECK(fastest <= kCitySpeed + 0.1F);
+        // A lane beside parked cars leaves only about 0.22 m on each side.
+        CHECK(worstError < 0.1F);
+        checkDrivingRules(car);
+    }
+}
+
+TEST_CASE("on a gentle bend the car stays close to the path") {
+    std::vector<PathPoint> path = startPath({0.0F, 0.0F}, kCitySpeed);
+    lineTo(path, {30.0F, 0.0F}, kCitySpeed);
+    arcBy(path, 60.0F, kPi / 2.0F, kCitySpeed); // a quarter circle to the left
+    lineTo(path, {90.0F, 120.0F}, kCitySpeed);
+
+    AiCar car({0.0F, 0.0F}, 0.0F, kCitySpeed);
+    float worstError = 0.0F;
+    for (int i = 0; i < stepsFor(12.0F); ++i) {
+        car.step(path);
+        worstError = std::max(worstError, std::abs(whereOnPath(path, car).lateralError));
+    }
+    // The car got round the bend and onto the straight after it.
+    CHECK(whereOnPath(path, car).distance > 30.0F + (60.0F * kPi / 2.0F) + 10.0F);
+    CHECK(worstError < 0.25F);
+    checkDrivingRules(car);
+}
+
+TEST_CASE("at a sharp corner the car slows to the corner's cap and keeps to the path") {
+    const float radius = 8.0F;
+    const float cap = cornerCap(radius);
+    std::vector<PathPoint> path = startPath({0.0F, 0.0F}, kCitySpeed);
+    lineTo(path, {60.0F, 0.0F}, kCitySpeed);
+    const float cornerStart = pathLength(path);
+    arcBy(path, radius, -kPi / 2.0F, cap); // a quarter circle to the right
+    const float cornerEnd = pathLength(path);
+    lineTo(path, {60.0F + radius, -radius - 60.0F}, kCitySpeed);
+
+    AiCar car({0.0F, 0.0F}, 0.0F, 0.0F);
+    float worstError = 0.0F;
+    float slowestInCorner = kInf;
+    float fastestInCorner = 0.0F;
+    for (int i = 0; i < stepsFor(14.0F); ++i) {
+        car.step(path);
+        const PathProjection here = whereOnPath(path, car);
+        worstError = std::max(worstError, std::abs(here.lateralError));
+        if (here.distance >= cornerStart && here.distance <= cornerEnd) {
+            slowestInCorner = std::min(slowestInCorner, car.forward());
+            fastestInCorner = std::max(fastestInCorner, car.forward());
+        }
+    }
+    // The car went all the way round.
+    CHECK(whereOnPath(path, car).distance > cornerEnd + 20.0F);
+    CHECK(fastestInCorner <= cap + 0.5F);
+    CHECK(slowestInCorner >= cap - 0.5F);
+    CHECK(worstError < 1.0F);
+    checkDrivingRules(car);
+}
+
+TEST_CASE("through an S-bend the car keeps to the path") {
+    const float radius = 20.0F;
+    const float cap = cornerCap(radius);
+    std::vector<PathPoint> path = startPath({0.0F, 0.0F}, kCitySpeed);
+    lineTo(path, {30.0F, 0.0F}, kCitySpeed);
+    arcBy(path, radius, kPi / 2.0F, cap);  // left, now facing north
+    arcBy(path, radius, -kPi / 2.0F, cap); // right, facing east again
+    const float bendEnd = pathLength(path);
+    lineTo(path, {30.0F + (2.0F * radius) + 60.0F, 2.0F * radius}, kCitySpeed);
+
+    AiCar car({0.0F, 0.0F}, 0.0F, 0.0F);
+    float worstError = 0.0F;
+    for (int i = 0; i < stepsFor(16.0F); ++i) {
+        car.step(path);
+        worstError = std::max(worstError, std::abs(whereOnPath(path, car).lateralError));
+    }
+    CHECK(whereOnPath(path, car).distance > bendEnd + 10.0F);
+    CHECK(worstError < 1.0F);
+    checkDrivingRules(car);
+}
+
+TEST_CASE("the car stops just before a stop point and stays there") {
+    std::vector<PathPoint> path = startPath({0.0F, 0.0F}, kCitySpeed);
+    lineTo(path, {200.0F, 0.0F}, kCitySpeed);
+
+    // Once from rest, and once from the city speed.
+    for (const float startSpeed : {0.0F, kCitySpeed}) {
+        CAPTURE(startSpeed);
+        AiCar car({0.0F, 0.0F}, 0.0F, startSpeed);
+        // The stop point is 50 m ahead of the front bumper, along the path.
+        const float stopAt = kCarHalfSize.x + 50.0F;
+        // The bumper's gap to the stop point, along the path.
+        const auto gap = [&] {
+            return stopAt - (whereOnPath(path, car).distance + kCarHalfSize.x);
+        };
+
+        int stoppedAt = -1;
+        for (int i = 0; i < stepsFor(20.0F) && stoppedAt < 0; ++i) {
+            car.step(path, gap());
+            if (std::hypot(car.motion.velocity.x, car.motion.velocity.y) < 0.001F) {
+                stoppedAt = i;
+            }
+        }
+        REQUIRE(stoppedAt > 0);
+        const float stopGap = gap();
+        CHECK(stopGap >= 0.0F);
+        CHECK(stopGap <= 1.0F);
+
+        // It stays still for 5 s.
+        const Vec2 stoppedPosition = car.position;
+        for (int i = 0; i < stepsFor(5.0F); ++i) {
+            const DriverCommand command = car.step(path, gap());
+            CHECK(command.input.throttle > 0.0F); // both pedals: a held stop
+            CHECK(command.input.brake > 0.0F);
+        }
+        CHECK(car.position.x == doctest::Approx(stoppedPosition.x));
+        CHECK(car.position.y == doctest::Approx(stoppedPosition.y));
+        checkDrivingRules(car);
+    }
+}
