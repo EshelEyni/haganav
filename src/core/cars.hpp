@@ -2,13 +2,14 @@
 
 // The cars in the world. Each car is a Box2D body, plus a few numbers the
 // game keeps between steps: its look, and where it is now and one step ago.
-// Today every car is parked. A later issue lets the player get in and drive.
+// Every car is parked, except the one the player drives (if any).
 //
 // The PhysicsWorld owns the bodies. This class keeps only their ids, so it
 // gets the PhysicsWorld as a parameter whenever it reads or moves a body.
 //
 // This is pure logic with no raylib.
 
+#include "core/input.hpp"
 #include "core/map/parked_cars.hpp"
 #include "core/math.hpp"
 #include "core/physics_world.hpp"
@@ -16,6 +17,7 @@
 
 #include <box2d/box2d.h>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -44,6 +46,32 @@ inline constexpr float kCarSafetyFactor = 0.02F;
 // default "contact speed"). That move comes on top of the car's own speed.
 // The rest is room for rounding.
 inline constexpr float kCarSpeedTolerance = 3.5F;
+
+// How close the player's center must be to a car's box to get in, in
+// meters. A player who touches the car is one radius (0.45 m) away. So the
+// player may stand about a meter off the door and still get in.
+inline constexpr float kEnterRange = 1.5F;
+
+// The player gets out only when the car is slower than this, in meters per
+// second. A faster car ignores the get out key, so the player brakes first.
+inline constexpr float kMaxExitSpeed = 2.0F;
+
+// How far ahead of the car's center the front seats are, in meters. The
+// drawn cabin (art/car_mesh.cpp) runs from 1.4 m behind the center to 0.7 m
+// ahead of it, and the front seats fill its front half.
+inline constexpr float kFrontSeatForward = 0.2F;
+
+// How much room the exit spot leaves past the clearance circle, in meters.
+// "Just touching" counts as blocked, so the circle must stay a little off
+// the car's side.
+inline constexpr float kExitGap = 0.05F;
+
+// The two spots where the player can get out of `car`: first beside the
+// driver's door, then beside the other front door. Israel drives on the
+// right, so the driver sits on the left. Each spot is level with the front
+// seats, and far enough out that a circle of `clearance` around it stays
+// clear of the car.
+[[nodiscard]] std::array<Vec2, 2> exitSpots(const TurnedBox& car, float clearance);
 
 // True if a car that went from `from` to `to` in one simulation step moved
 // faster than kCarTopSpeed plus kCarSpeedTolerance. A point that is not
@@ -76,11 +104,20 @@ public:
     // since then. A car that did not move cannot have moved into a wall.
     [[nodiscard]] bool moved(std::size_t i) const;
 
+    // The car with a driver, and what the driver does with the pedals and
+    // the wheel in this step.
+    struct Driver {
+        std::size_t car = 0;
+        DriveInput input;
+    };
+
     // Call it just before the physics step. It remembers where each car is.
     // Then each awake car gets its velocity and turn rate from
-    // stepCarMotion() with no driver, so its parking brake slows any push.
-    // A sleeping car needs nothing: Box2D does not move it.
-    void beforeStep(PhysicsWorld& physics, float dt);
+    // stepCarMotion(). The `driver`'s car gets its input, and it gets it even
+    // while it sleeps: a car at rest falls asleep, and the gas must wake it.
+    // Every other car has no driver, so its parking brake slows any push.
+    // A sleeping car with no driver needs nothing: Box2D does not move it.
+    void beforeStep(PhysicsWorld& physics, float dt, std::optional<Driver> driver = std::nullopt);
 
     // Call it just after the physics step. It reads where each car went.
     // Box2D lists the bodies it moved (PhysicsWorld::movedBodies()), so
@@ -98,6 +135,17 @@ public:
 
     // True if a circle touches a car. Just touching counts.
     [[nodiscard]] bool touches(Vec2 center, float radius) const;
+
+    // The car whose box is closest to `point`, if that box is no more than
+    // `range` meters away. A point inside a box is 0 m away. When two cars
+    // are equally close, the one with the lower index wins, so the answer is
+    // always the same. Returns std::nullopt if no car is in range, or if
+    // `point` is not finite.
+    [[nodiscard]] std::optional<std::size_t> nearest(Vec2 point, float range) const;
+
+    // How fast car `i` moves, in meters per second. A sleeping car gives 0.
+    // `i` must be below count().
+    [[nodiscard]] float speed(const PhysicsWorld& physics, std::size_t i) const;
 
     // A person cannot push a car. This makes sure of it: it takes a circle
     // that will move at `velocity` for `dt` seconds, and slows the part of

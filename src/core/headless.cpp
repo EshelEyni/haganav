@@ -85,7 +85,10 @@ HeadlessReport runHeadless(World& world, std::uint64_t frames, const ExtraCheck&
     for (std::uint64_t frame = 0; report.ok && frame < frames; ++frame) {
         world.update(scriptedInput(frame));
         ++report.framesRun;
-        if (world.touchesSolid(world.playerPosition(), kPlayerRadius + kWallContactMargin)) {
+        // In a car, the player's position is the car's center, so this test
+        // would not mean "the player touches a wall".
+        if (!world.playerCar() &&
+            world.touchesSolid(world.playerPosition(), kPlayerRadius + kWallContactMargin)) {
             ++report.wallContactFrames;
         }
         auto broken = world.checkInvariants();

@@ -48,6 +48,10 @@ build\debug\haganav.exe
 | --- | --- |
 | `W` `A` `S` `D` or the arrow keys | Walk |
 | Hold Left `Shift` | Run |
+| `E` | Get into a car next to you. In a car, get out (only when the car is slower than 2 m/s) |
+| `W` or `Up` (in a car) | Gas |
+| `S` or `Down` (in a car) | Brake. When the car has stopped, reverse |
+| `A` `D` or `Left` `Right` (in a car) | Steer |
 | Mouse wheel | Zoom in and out |
 | `F2` | Turn the color grade on or off |
 | `F3` | Turn the free camera on or off (for debugging) |

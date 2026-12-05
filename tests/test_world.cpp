@@ -1,17 +1,21 @@
 #include "core/car.hpp"
+#include "core/cars.hpp"
 #include "core/collision_map.hpp"
 #include "core/fixed_timestep.hpp"
 #include "core/map/parked_cars.hpp"
 #include "core/player.hpp"
+#include "core/spawn.hpp"
 #include "core/walk_cycle.hpp"
 #include "core/world.hpp"
 
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <filesystem>
+#include <memory>
 #include <numbers>
 #include <string>
 #include <vector>
@@ -533,4 +537,266 @@ TEST_CASE("a car teleported into a city building is reported") {
     world.placeCar(0, {15.0F, 10.0F}, 0.0F); // the middle of the square house
     const std::vector<std::string> broken = world.checkInvariants();
     CHECK(reports(broken, "car 0 is inside a solid"));
+}
+
+// --- Getting in, driving and getting out -------------------------------------
+
+namespace {
+
+// The test scene car near the start (see makeTestCars()). It stands on the
+// west side of the middle street and faces south.
+constexpr std::size_t kNearCar = 0;
+constexpr std::size_t kOtherCar = 1;
+constexpr float kWest = std::numbers::pi_v<float>;
+constexpr float kNorth = std::numbers::pi_v<float> / 2.0F;
+constexpr float kStep = static_cast<float>(kSimStepSeconds);
+
+// One step with E pressed and nothing else.
+InputState pressE() {
+    InputState input;
+    input.enterExit = true;
+    return input;
+}
+
+// Runs `steps` steps with the same input and returns the first broken rules,
+// or an empty list if every step was clean.
+std::vector<std::string> runChecked(World& world, const InputState& input, int steps) {
+    for (int i = 0; i < steps; ++i) {
+        world.update(input);
+        std::vector<std::string> broken = world.checkInvariants();
+        if (!broken.empty()) {
+            return broken;
+        }
+    }
+    return {};
+}
+
+// Puts the player 1 m east of the near car's side and gets them in.
+void getInNearCar(World& world) {
+    const Vec2 car = world.carPosition(kNearCar);
+    world.placePlayer({car.x + kCarHalfSize.y + 1.0F, car.y});
+    world.update(pressE());
+    REQUIRE(world.playerCar() == kNearCar);
+}
+
+// True if a player standing at `p` would touch a solid or a car.
+bool spotBlocked(const World& world, Vec2 p) {
+    return world.touchesSolid(p, kSpawnClearance) || world.touchesCar(p, kSpawnClearance);
+}
+
+} // namespace
+
+TEST_CASE("E next to a car gets the player in, and far from every car does nothing") {
+    World world;
+    // The start is about 5.4 m from the near car's box: too far.
+    world.update(pressE());
+    CHECK_FALSE(world.playerCar().has_value());
+    CHECK(world.checkInvariants().empty());
+
+    // 1 m from the car's side is close enough.
+    const Vec2 car = world.carPosition(kNearCar);
+    world.placePlayer({car.x + kCarHalfSize.y + 1.0F, car.y});
+    world.update(pressE());
+    CHECK(world.playerCar() == kNearCar);
+    // The player now is where the car is, and faces the way it faces.
+    CHECK(world.playerPosition().x == world.carPosition(kNearCar).x);
+    CHECK(world.playerPosition().y == world.carPosition(kNearCar).y);
+    CHECK(world.playerFacing() == world.carHeading(kNearCar));
+    CHECK(world.playerWalk().stride == 0.0F);
+    CHECK(world.checkInvariants().empty());
+    // E with no gas: the car stands still, so E gets the player out again.
+    world.update(pressE());
+    CHECK_FALSE(world.playerCar().has_value());
+}
+
+TEST_CASE("driving forward for 3 s moves the car forward, and the player rides along") {
+    World world;
+    getInNearCar(world);
+    const Vec2 start = world.carPosition(kNearCar);
+    InputState gas;
+    gas.drive.throttle = 1.0F;
+    for (int i = 0; i < 3 * kSimHz; ++i) {
+        world.update(gas);
+        const auto broken = world.checkInvariants();
+        CHECK(broken.empty());
+        if (!broken.empty()) {
+            break; // one failure says enough
+        }
+        // The player and the camera's target follow the car in every step.
+        CHECK(world.playerPosition().x == world.carPosition(kNearCar).x);
+        CHECK(world.playerPosition().y == world.carPosition(kNearCar).y);
+        CHECK(world.previousPlayerPosition().y == world.previousCarPosition(kNearCar).y);
+        CHECK(world.playerFacing() == world.carHeading(kNearCar));
+    }
+    // The car faces south. From rest the engine covers about 42 m in 3 s.
+    const Vec2 end = world.carPosition(kNearCar);
+    CHECK(start.y - end.y > 30.0F);
+    CHECK(std::abs(end.x - start.x) < 0.5F);
+    // The camera follows the car too.
+    CHECK(distanceBetween(world.cameraFocus(), end) < 5.0F);
+
+    // At this speed E does nothing: the player must brake first.
+    world.update(pressE());
+    CHECK(world.playerCar() == kNearCar);
+}
+
+TEST_CASE("E gets the player out of a slow car, beside the driver's door") {
+    World world;
+    getInNearCar(world);
+    // The car faces south, so its left side, the driver's side, is east.
+    // Roll it south at 1.5 m/s: slow enough to get out.
+    const Vec2 at = world.carPosition(kNearCar);
+    const float heading = world.carHeading(kNearCar);
+    world.placeCar(kNearCar, at, heading, {0.0F, -1.5F});
+    world.update(pressE());
+    REQUIRE_FALSE(world.playerCar().has_value());
+    const std::array<Vec2, 2> doors = exitSpots({at, kCarHalfSize, heading}, kSpawnClearance);
+    // The player stood up at the driver's door, then took one step on foot.
+    CHECK(distanceBetween(world.playerPosition(), doors[0]) < 0.01F);
+    CHECK(world.playerPosition().x > at.x + kCarHalfSize.y);
+    CHECK(world.playerFacing() == doctest::Approx(heading));
+    CHECK(world.checkInvariants().empty());
+
+    // With no driver, the parking brake stops the car.
+    CHECK(runChecked(world, {}, kSimHz).empty());
+    const Vec2 stopped = world.carPosition(kNearCar);
+    CHECK(stopped.x == world.previousCarPosition(kNearCar).x);
+    CHECK(stopped.y == world.previousCarPosition(kNearCar).y);
+    CHECK(distanceBetween(at, stopped) < 0.5F);
+}
+
+TEST_CASE("E in a car faster than kMaxExitSpeed does nothing") {
+    World world;
+    getInNearCar(world);
+    const Vec2 at = world.carPosition(kNearCar);
+    world.placeCar(kNearCar, at, world.carHeading(kNearCar), {0.0F, -(kMaxExitSpeed + 0.5F)});
+    world.update(pressE());
+    CHECK(world.playerCar() == kNearCar);
+    CHECK(world.checkInvariants().empty());
+}
+
+TEST_CASE("with the driver's side blocked the player gets out on the other side") {
+    World world;
+    getInNearCar(world);
+    // Block 5 spans x -36..-9 and y -32..-13. Park the car facing north
+    // along its east face. Its left side, the driver's side, faces the wall.
+    const Vec2 at{-9.0F + kCarHalfSize.y + 0.5F, -22.0F};
+    world.placeCar(kNearCar, at, kNorth);
+    const std::array<Vec2, 2> doors = exitSpots({at, kCarHalfSize, kNorth}, kSpawnClearance);
+    REQUIRE(world.touchesSolid(doors[0], kSpawnClearance));
+
+    SUBCASE("the other side is free") {
+        world.update(pressE());
+        REQUIRE_FALSE(world.playerCar().has_value());
+        CHECK(distanceBetween(world.playerPosition(), doors[1]) < 0.01F);
+        CHECK(world.checkInvariants().empty());
+    }
+    SUBCASE("both sides are blocked") {
+        // A second car parks right beside the first, on its right side.
+        world.placeCar(kOtherCar, {at.x + (2.0F * kCarHalfSize.y) + 0.5F, at.y}, kNorth);
+        REQUIRE(world.touchesCar(doors[1], kSpawnClearance));
+        world.update(pressE());
+        REQUIRE_FALSE(world.playerCar().has_value());
+        // The player stands at the free spot closest to the driver's door:
+        // in front of the car or behind it, between the wall and the car.
+        const Vec2 spot = world.previousPlayerPosition();
+        CHECK_FALSE(spotBlocked(world, spot));
+        CHECK(distanceBetween(spot, doors[0]) < 3.5F);
+        CHECK(world.checkInvariants().empty());
+    }
+}
+
+TEST_CASE("a driven car hits a building at top speed and does not get inside it") {
+    // Block 5's east face is at x = -9. Each run starts the car at a
+    // different distance, so the step that reaches the face ends at a
+    // different depth. The driver keeps the gas floored into the wall.
+    for (int start = 0; start < 4; ++start) {
+        CAPTURE(start);
+        World world;
+        getInNearCar(world);
+        const float x = static_cast<float>(start) * kCarTopSpeed * kStep / 4.0F;
+        world.placeCar(kNearCar, {x, -22.0F}, kWest, {-kCarTopSpeed, 0.0F});
+        InputState gas;
+        gas.drive.throttle = 1.0F;
+        const std::vector<std::string> broken = runChecked(world, gas, kSimHz);
+        CHECK(broken.empty());
+        // The car's nose stopped at the face.
+        CHECK(world.carPosition(kNearCar).x - kCarHalfSize.x > -9.0F - kSolidOverlapTolerance);
+    }
+}
+
+TEST_CASE("in free camera E does nothing, and a driven car gets no drive input") {
+    World world;
+    const Vec2 car = world.carPosition(kNearCar);
+    world.placePlayer({car.x + kCarHalfSize.y + 1.0F, car.y});
+    world.setFreeCamera(true);
+    world.update(pressE());
+    CHECK_FALSE(world.playerCar().has_value());
+
+    world.setFreeCamera(false);
+    world.update(pressE());
+    REQUIRE(world.playerCar() == kNearCar);
+    world.setFreeCamera(true);
+    InputState gas = pressE();
+    gas.drive.throttle = 1.0F;
+    run(world, gas, kSimHz);
+    CHECK(world.playerCar() == kNearCar);
+    CHECK(distanceBetween(world.carPosition(kNearCar), car) < 0.01F);
+}
+
+TEST_CASE("placePlayer takes the player out of a car") {
+    World world;
+    getInNearCar(world);
+    world.placePlayer(kTestPlayerStart);
+    CHECK_FALSE(world.playerCar().has_value());
+    CHECK(world.playerPosition().x == kTestPlayerStart.x);
+    CHECK(world.playerPosition().y == kTestPlayerStart.y);
+    CHECK(world.checkInvariants().empty());
+}
+
+TEST_CASE("two runs that get in, drive and get out with the same inputs end the same") {
+    // A short script: walk to the car, get in, drive and turn, brake, get
+    // out, and walk away. Every number must match exactly, run to run.
+    const auto script = [](int frame) {
+        InputState input;
+        if (frame < 40) {
+            input.move.x = -1.0F; // walk west, up to the near car's side
+        } else if (frame == 40 || frame == 330) {
+            input.enterExit = true;
+        } else if (frame < 120) {
+            input.drive.throttle = 1.0F; // south, then a gentle turn
+            input.drive.steer = frame > 80 ? 0.5F : 0.0F;
+        } else if (frame < 330) {
+            // Brake to a stop and roll back a little, then let the car come
+            // to rest, so E can get out.
+            input.drive.brake = frame < 200 ? 1.0F : 0.0F;
+        } else {
+            input.move.y = 1.0F;
+        }
+        return input;
+    };
+    const auto play = [&script]() {
+        auto world = std::make_unique<World>();
+        world->placePlayer({-2.0F, -5.0F});
+        bool drove = false;
+        for (int frame = 0; frame < 400; ++frame) {
+            world->update(script(frame));
+            drove = drove || world->playerCar().has_value();
+            REQUIRE(world->checkInvariants().empty());
+        }
+        CHECK(drove);
+        CHECK_FALSE(world->playerCar().has_value()); // the script got out
+        return world;
+    };
+    const std::unique_ptr<World> a = play();
+    const std::unique_ptr<World> b = play();
+    CHECK(a->playerPosition().x == b->playerPosition().x);
+    CHECK(a->playerPosition().y == b->playerPosition().y);
+    CHECK(a->playerFacing() == b->playerFacing());
+    for (std::size_t i = 0; i < a->carCount(); ++i) {
+        CAPTURE(i);
+        CHECK(a->carPosition(i).x == b->carPosition(i).x);
+        CHECK(a->carPosition(i).y == b->carPosition(i).y);
+        CHECK(a->carHeading(i) == b->carHeading(i));
+    }
 }

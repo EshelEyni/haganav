@@ -19,6 +19,7 @@ namespace haganav::core {
 
 // The player's mesh in render space, at `alpha` of the way from the previous
 // simulation step to the current one (0 to 1, from FixedTimestep::alpha()).
+// While the player drives, the mesh is empty: the player sits inside the car.
 [[nodiscard]] MeshData buildPlayerFigure(const World& world, float alpha);
 
 } // namespace haganav::core

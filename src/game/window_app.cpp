@@ -286,7 +286,9 @@ int runWindowed(core::World& world, const core::CityMap* map, const core::CityPr
             pendingFreeCameraToggle = !pendingFreeCameraToggle; // two quick presses cancel out
         }
         if (IsKeyPressed(KEY_E)) {
-            pendingEnterExit = !pendingEnterExit; // like F3, two quick presses cancel out
+            // Not a toggle like F3: E is a request, not a state. Two quick
+            // presses still ask for one get in (or one get out).
+            pendingEnterExit = true;
         }
 
         // 2. Simulation: zero or more fixed 60 Hz steps.

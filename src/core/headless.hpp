@@ -18,8 +18,9 @@ struct HeadlessReport {
     std::uint64_t framesRun = 0;
     bool ok = true;
     std::vector<std::string> violations; // empty when ok
-    // The frames that ended with the player touching a solid (see
+    // The frames that ended with the player on foot touching a solid (see
     // kWallContactMargin). A run with none never tested "not inside a solid".
+    // Frames in a car do not count: that check is for the player on foot.
     std::uint64_t wallContactFrames = 0;
     Vec2 finalCameraFocus;
     Vec2 finalPlayerPosition;

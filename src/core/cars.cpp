@@ -6,7 +6,10 @@
 #include "core/input.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
+#include <optional>
 
 namespace haganav::core {
 
@@ -21,6 +24,22 @@ float carReach() {
 }
 
 } // namespace
+
+std::array<Vec2, 2> exitSpots(const TurnedBox& car, float clearance) {
+    // Two unit vectors in the car's frame: one along its nose, one out of
+    // its left side. The left one is the forward one turned a quarter turn
+    // counter-clockwise.
+    const Vec2 forward{std::cos(car.heading), std::sin(car.heading)};
+    const Vec2 left{-forward.y, forward.x};
+    // From the center: up to the front seats, then out past the side.
+    const float out = car.halfSize.y + clearance + kExitGap;
+    const Vec2 seat{car.center.x + (forward.x * kFrontSeatForward),
+                    car.center.y + (forward.y * kFrontSeatForward)};
+    return {{
+        {seat.x + (left.x * out), seat.y + (left.y * out)}, // the driver's side
+        {seat.x - (left.x * out), seat.y - (left.y * out)}, // the other side
+    }};
+}
 
 bool carFasterThanTopSpeed(Vec2 from, Vec2 to) {
     const float distance = std::hypot(to.x - from.x, to.y - from.y);
@@ -71,22 +90,37 @@ bool Cars::moved(std::size_t i) const {
            car.position.y != car.previousPosition.y || car.heading != car.previousHeading;
 }
 
-void Cars::beforeStep(PhysicsWorld& physics, float dt) {
+void Cars::beforeStep(PhysicsWorld& physics, float dt, std::optional<Driver> driver) {
     // Copying a few numbers for every car is cheap, even for thousands.
     for (Car& car : cars_) {
         car.previousPosition = car.position;
         car.previousHeading = car.heading;
         car.placed = false;
     }
-    for (const std::size_t i : awake_) {
-        const Car& car = cars_[i];
+    // One car's motion for this step. A small local function, so the parked
+    // cars and the driven car share the same code.
+    const auto drive = [&physics, dt](const Car& car, DriveInput input, bool hasDriver) {
         const CarMotion now{.velocity = physics.velocity(car.body),
                             .heading = car.heading,
                             .turnRate = physics.angularVelocity(car.body)};
-        // No car has a driver yet, so the pedals and the wheel stay at rest.
-        const CarMotion next = stepCarMotion(now, DriveInput{}, false, dt);
+        const CarMotion next = stepCarMotion(now, input, hasDriver, dt);
+        // A velocity that is not zero wakes a sleeping body. So the gas pedal
+        // wakes a driven car that fell asleep at rest.
         physics.setVelocity(car.body, next.velocity);
         physics.setAngularVelocity(car.body, next.turnRate);
+    };
+    // A bad index means nobody drives. World::checkInvariants() reports it.
+    if (driver && driver->car >= cars_.size()) {
+        driver.reset();
+    }
+    for (const std::size_t i : awake_) {
+        if (!driver || i != driver->car) {
+            // No driver, so the pedals and the wheel stay at rest.
+            drive(cars_[i], DriveInput{}, false);
+        }
+    }
+    if (driver) {
+        drive(cars_[driver->car], driver->input, true);
     }
 }
 
@@ -147,6 +181,37 @@ bool Cars::touches(Vec2 center, float radius) const {
         }
         return circleTouchesBox(center, radius, TurnedBox{car.position, kCarHalfSize, car.heading});
     });
+}
+
+std::optional<std::size_t> Cars::nearest(Vec2 point, float range) const {
+    std::optional<std::size_t> best;
+    float bestDistance = 0.0F;
+    const float reach = range + carReach();
+    for (std::size_t i = 0; i < cars_.size(); ++i) {
+        const Car& car = cars_[i];
+        // The cheap circle test first, as in touches(). "Not within" also
+        // skips a NaN distance, so a broken point finds no car.
+        const float dx = point.x - car.position.x;
+        const float dy = point.y - car.position.y;
+        if (!((dx * dx) + (dy * dy) <= reach * reach)) {
+            continue;
+        }
+        const float distance =
+            distanceToBox(point, TurnedBox{car.position, kCarHalfSize, car.heading});
+        // Every compare with NaN is false, so a broken car is never in
+        // range. A later car must be strictly closer to win, so a tie keeps
+        // the lower index.
+        if (distance <= range && (!best || distance < bestDistance)) {
+            best = i;
+            bestDistance = distance;
+        }
+    }
+    return best;
+}
+
+float Cars::speed(const PhysicsWorld& physics, std::size_t i) const {
+    const Vec2 v = physics.velocity(cars_.at(i).body);
+    return std::hypot(v.x, v.y);
 }
 
 Vec2 Cars::limitApproach(Vec2 center, float radius, Vec2 velocity, float dt) const {
