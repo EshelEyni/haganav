@@ -168,7 +168,7 @@ std::string_view usageText() {
            "               Start in free camera over the ground point (X, Y), in map meters.\n"
            "               X points east and Y points north. No spaces around the comma.\n"
            "  --camera-height H\n"
-           "               Start the camera H meters above the ground (default 70).\n"
+           "               Start the camera H meters above the ground (default 45).\n"
            "               Heights outside the zoom limits (45 to 1500) are clamped.\n"
            "  --player-at X,Y\n"
            "               Start the player at the free spot closest to (X, Y), in map\n"

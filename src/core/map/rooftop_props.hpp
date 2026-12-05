@@ -77,8 +77,9 @@ struct RoofPropTile {
     MeshData mesh;
 };
 
-// Meters on each side of a roof prop tile. The default view (120 x 75 m)
-// then touches at most 4 tiles.
+// Meters on each side of a roof prop tile. The 70 m reference view
+// (120 x 75 m) then touches at most 4 tiles. The closer start view touches
+// no more.
 inline constexpr float kRoofPropTileSize = 256.0F;
 
 // Places the props of every building and sorts them into square tiles by

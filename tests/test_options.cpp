@@ -191,7 +191,7 @@ TEST_CASE("the help text shows the real camera limits") {
     CHECK(help.find("--look-at") != std::string_view::npos);
     CHECK(help.find("--bench") != std::string_view::npos);
     // If a camera constant changes, this test reminds us to fix the help text.
-    CHECK(help.find(std::format("default {:g}", kCameraDefaultDistance)) != std::string_view::npos);
+    CHECK(help.find(std::format("default {:g}", kCameraStartDistance)) != std::string_view::npos);
     CHECK(help.find(std::format("({:g} to {:g})", kCameraMinDistance, kCameraMaxDistance)) !=
           std::string_view::npos);
 }

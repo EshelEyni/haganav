@@ -1,9 +1,9 @@
 #pragma once
 
-// Drawn heights. The close camera sits only 70 m up, so a real 66 m tower
-// would almost touch it. Buildings up to kFullHeightLimit are drawn at their
-// real height. Taller ones are squeezed, and no drawn building goes above
-// kMaxDrawnHeight. See drawnHeight() and docs/art-direction.md.
+// Drawn heights. The camera sits only 45 to 70 m up in play, so a real 66 m
+// tower would come close to it, or poke past it. Buildings up to
+// kFullHeightLimit are drawn at their real height. Taller ones are squeezed,
+// and no drawn building goes above kMaxDrawnHeight. See drawnHeight() and docs/art-direction.md.
 //
 // This header is tiny on purpose. The camera needs kMaxDrawnHeight to set its
 // closest zoom, but it has nothing to do with map files. So it includes this

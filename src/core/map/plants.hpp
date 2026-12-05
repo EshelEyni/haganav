@@ -116,8 +116,8 @@ struct PlantTile {
     PlantMeshes meshes;
 };
 
-// Meters on each side of a plant tile. The default view (120 x 75 m) then
-// touches at most 4 tiles.
+// Meters on each side of a plant tile. The 70 m reference view (120 x 75 m)
+// then touches at most 4 tiles. The closer start view touches no more.
 inline constexpr float kPlantTileSize = 256.0F;
 
 // Far plant tiles: a cheaper way to draw plants when the camera is high up.
@@ -129,7 +129,7 @@ inline constexpr float kPlantTileSize = 256.0F;
 // canopy covers it anyway. The canopies and shadows stay, so the city looks
 // the same.
 inline constexpr float kFarPlantTileSize = 1024.0F;
-inline constexpr float kFarPlantHeight = 400.0F; // meters; the default view is 70 m up
+inline constexpr float kFarPlantHeight = 400.0F; // meters; play is 45 to 70 m up
 
 // Whether a camera `cameraHeight` meters up draws the far plant tiles.
 [[nodiscard]] bool useFarPlantTiles(float cameraHeight);

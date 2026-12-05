@@ -61,9 +61,9 @@ TEST_CASE("a tilted camera sits above and south of its focus at the right distan
 }
 
 TEST_CASE("a 90 degree pitch looks straight down with north at the top") {
-    const CameraPose pose = computeCameraPose({12.0F, 34.0F}, kCameraDefaultDistance, 90.0F);
+    const CameraPose pose = computeCameraPose({12.0F, 34.0F}, kCameraReferenceDistance, 90.0F);
     CHECK(pose.position.x == doctest::Approx(pose.target.x));
-    CHECK(pose.position.y == doctest::Approx(kCameraDefaultDistance));
+    CHECK(pose.position.y == doctest::Approx(kCameraReferenceDistance));
     CHECK(pose.position.z == doctest::Approx(pose.target.z).epsilon(1e-4));
 
     // The up vector must not point along the view. If it did, the camera
@@ -101,11 +101,11 @@ TEST_CASE("the field of view matches the art direction formula") {
     CHECK(kCameraPitchDegrees == doctest::Approx(90.0F));
 }
 
-TEST_CASE("the default camera sees about 120 x 75 m on a 1280 x 800 window") {
+TEST_CASE("the 70 m reference camera sees about 120 x 75 m on a 1280 x 800 window") {
     constexpr float kAspect = 1280.0F / 800.0F;
-    const Vec2 view = groundViewSize(kCameraDefaultDistance, kCameraFovyDegrees, kAspect);
-    CHECK(kCameraDefaultDistance == doctest::Approx(70.0F));
-    CHECK(view.y == doctest::Approx(kCameraDefaultViewHeight).epsilon(0.01));
+    const Vec2 view = groundViewSize(kCameraReferenceDistance, kCameraFovyDegrees, kAspect);
+    CHECK(kCameraReferenceDistance == doctest::Approx(70.0F));
+    CHECK(view.y == doctest::Approx(kCameraReferenceViewHeight).epsilon(0.01));
     CHECK(view.y == doctest::Approx(75.0F).epsilon(0.01));
     CHECK(view.x == doctest::Approx(120.0F).epsilon(0.01));
 }
@@ -114,9 +114,11 @@ TEST_CASE("the closest zoom is 45 m up and sees about 48 m of ground") {
     CHECK(kCameraMinDistance == doctest::Approx(45.0F));
     const Vec2 view = groundViewSize(kCameraMinDistance, kCameraFovyDegrees, 1.0F);
     CHECK(view.y == doctest::Approx(48.2F).epsilon(0.01));
-    // The default view sits inside the zoom range.
-    CHECK(kCameraMinDistance < kCameraDefaultDistance);
-    CHECK(kCameraDefaultDistance < kCameraMaxDistance);
+    // The reference view sits inside the zoom range.
+    CHECK(kCameraMinDistance < kCameraReferenceDistance);
+    CHECK(kCameraReferenceDistance < kCameraMaxDistance);
+    // The game starts at the closest zoom, so the player is big on screen.
+    CHECK(kCameraStartDistance == kCameraMinDistance);
 }
 
 TEST_CASE("at every zoom, no drawn roof comes within 15 m of the camera") {
@@ -151,7 +153,7 @@ TEST_CASE("at every zoom, no drawn roof comes within 15 m of the camera") {
     }
 
     // Roll the wheel in one notch at a time, far past the limit, as a player would.
-    float distance = kCameraDefaultDistance;
+    float distance = kCameraReferenceDistance;
     for (int notch = 0; notch < 100; ++notch) {
         distance = applyZoom(distance, 1.0F);
         CHECK(clearance(distance) >= doctest::Approx(kCameraRoofClearance));
@@ -175,9 +177,10 @@ TEST_CASE("zoom moves closer, farther, and stays in range") {
 }
 
 TEST_CASE("the ground in view is a box of the view size around the camera") {
-    const GroundBox view =
-        groundInView({100.0F, 50.0F}, kCameraDefaultDistance, kCameraFovyDegrees, 1280.0F / 800.0F);
-    const Vec2 size = groundViewSize(kCameraDefaultDistance, kCameraFovyDegrees, 1280.0F / 800.0F);
+    const GroundBox view = groundInView({100.0F, 50.0F}, kCameraReferenceDistance,
+                                        kCameraFovyDegrees, 1280.0F / 800.0F);
+    const Vec2 size =
+        groundViewSize(kCameraReferenceDistance, kCameraFovyDegrees, 1280.0F / 800.0F);
     CHECK(view.min.x == doctest::Approx(100.0F - (size.x / 2.0F)));
     CHECK(view.max.x == doctest::Approx(100.0F + (size.x / 2.0F)));
     CHECK(view.min.y == doctest::Approx(50.0F - (size.y / 2.0F)));

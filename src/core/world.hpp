@@ -163,8 +163,8 @@ private:
     std::uint64_t tick_ = 0;
     Vec2 cameraFocus_;
     Vec2 previousCameraFocus_;
-    float cameraDistance_ = kCameraDefaultDistance;
-    float previousCameraDistance_ = kCameraDefaultDistance;
+    float cameraDistance_ = kCameraStartDistance;
+    float previousCameraDistance_ = kCameraStartDistance;
     Vec2 previousCratePosition_;
 };
 
