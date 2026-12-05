@@ -100,9 +100,9 @@ inline constexpr float kCarSlideRecoverySpeed = 5.0F; // meters per second
 // The most turn rate the slide recovery can add. Real rear tires can only
 // push so hard: once they slide, a bigger slide gives no more force. A
 // normal hard turn slides at most about 3 m/s, so it stays under this cap
-// (0.4 x 4 m/s). The cap matters after a handbrake slide of 15 m/s or
-// more. Without it, the nose would snap back 50 degrees or more the moment
-// the grip came back.
+// (0.4 x 4 m/s). The cap matters for bigger slides, such as the 10 to
+// 25 m/s slide after a handbrake turn. Without it, the nose would snap back
+// 50 degrees or more the moment the grip came back.
 inline constexpr float kCarMaxSlideRecovery = 1.6F; // radians per second
 
 // How fast the tires can change the car's turn rate. A car that a crash set
@@ -136,8 +136,10 @@ inline constexpr float kCarHandbrakeGrip = 4.0F; // m/s per second
 // front wheels alone would turn it, because the loose rear swings out.
 // The turn still comes from the wheel, so with straight wheels the
 // handbrake only slows the car. The bicycle model's turn needs forward
-// speed, and that drops as the car turns sideways. So a held handbrake
-// turns the car about 90 degrees to its path, not round and round.
+// speed, and that drops as the car turns sideways. So without the gas, a
+// held handbrake swings the car about 90 degrees to its path, and then the
+// turn fades. With the gas held, the engine keeps up some forward speed,
+// so the car keeps turning.
 inline constexpr float kCarHandbrakeTurnFactor = 3.0F;
 
 // How long the rear tires take to grip fully again after the handbrake is
