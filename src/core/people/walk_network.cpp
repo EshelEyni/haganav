@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstddef>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <optional>
 #include <span>
@@ -267,14 +268,14 @@ struct Crossing {
     float stationB = 0.0F; // meters along b
 };
 
-// Where the lines a and b first cross (first along a), within kCornerReach
-// of `node`. Parallel segments do not cross.
-std::optional<Crossing> findCrossing(const Line& a, const Line& b, Vec2 node) {
+// Where the lines a and b first cross (first along a), within `reach`
+// meters of `node`. Parallel segments do not cross.
+std::optional<Crossing> findCrossing(const Line& a, const Line& b, Vec2 node, float reach) {
     std::optional<Crossing> best;
     for (std::size_t i = 0; i + 1 < a.points.size(); ++i) {
         const Vec2 p = a.points[i];
         const Vec2 r = sub(a.points[i + 1], p);
-        if (distanceToSegment(node, p, a.points[i + 1]) > kCornerReach) {
+        if (distanceToSegment(node, p, a.points[i + 1]) > reach) {
             continue;
         }
         for (std::size_t j = 0; j + 1 < b.points.size(); ++j) {
@@ -292,7 +293,7 @@ std::optional<Crossing> findCrossing(const Line& a, const Line& b, Vec2 node) {
                 continue;
             }
             const Vec2 point = add(p, scaled(r, t));
-            if (lengthOf(sub(point, node)) > kCornerReach) {
+            if (lengthOf(sub(point, node)) > reach) {
                 continue;
             }
             const Crossing crossing{point, lerp(a.stations[i], a.stations[i + 1], t),
@@ -307,48 +308,102 @@ std::optional<Crossing> findCrossing(const Line& a, const Line& b, Vec2 node) {
     return best;
 }
 
-// On the outer side of a bend, the two lines leave the node apart. Run back
-// past their ends, they meet at the sidewalk's mitered corner. This finds
-// that point. There is none if the lines do not meet behind both ends, or if
-// they meet too far out (the sidewalk cuts such a sharp corner short too).
-std::optional<Vec2> outerCorner(const Line& a, const Line& b, Vec2 node) {
+// Where the first segments of lines a and b meet, if both went on forever.
+// The point lies `alongA` meters from a's first point, along a's first
+// segment, and `alongB` meters along b's. A negative value means behind that
+// line's end.
+struct Meeting {
+    float alongA = 0.0F;
+    float alongB = 0.0F;
+};
+
+// There is no meeting point when the first segments are parallel.
+std::optional<Meeting> firstSegmentsMeet(const Line& a, const Line& b) {
     const Vec2 a0 = a.points[0];
     const Vec2 b0 = b.points[0];
     const Vec2 da = unit(sub(a.points[1], a0));
     const Vec2 db = unit(sub(b.points[1], b0));
-    // Solve a0 - u da = b0 - v db for u and v.
+    // Solve a0 + u da = b0 + v db for u and v.
     const float denominator = crossProduct(da, db);
     if (std::abs(denominator) <= kParallelSine) {
         return std::nullopt;
     }
-    const Vec2 w = sub(a0, b0);
-    const float u = crossProduct(w, db) / denominator;
-    const float v = crossProduct(w, da) / denominator;
-    if (u < 0.0F || v < 0.0F) {
-        return std::nullopt;
-    }
-    const Vec2 corner = sub(a0, scaled(da, u));
-    const float farthest = std::max(lengthOf(sub(a0, node)), lengthOf(sub(b0, node)));
-    if (lengthOf(sub(corner, node)) > farthest / kMinMiterCosine) {
-        return std::nullopt;
-    }
-    return corner;
+    const Vec2 w = sub(b0, a0);
+    return Meeting{crossProduct(w, db) / denominator, crossProduct(w, da) / denominator};
 }
 
-// Joins the side line at end `a` to the one at end `b` around a corner of
-// graph node `node` (see buildWalkNetwork). A new Corner link goes into
-// `corners`, and new nodes into `parts`.
-void joinCorner(std::vector<SideLine>& sides, LineEnd a, LineEnd b, Vec2 node, std::size_t road,
-                Parts& parts, std::vector<WalkLink>& corners) {
+// The way a Corner link goes from the end of line a to the end of line b.
+//
+// On the outer side of a bend, the two lines leave the node apart. Run back
+// past their ends, they meet at the sidewalk's mitered corner, and the link
+// goes through that point. The sidewalk ribbon cuts a corner short where its
+// road turns sharper than 120 degrees: its corner then moves out only 2 times
+// its distance from the center line, along the middle direction (makeRibbon
+// in street_details.cpp). The link does the same. Elsewhere it is straight.
+std::vector<Vec2> cornerPath(const Line& a, const Line& b, Vec2 node,
+                             std::optional<Meeting> meeting) {
+    const Vec2 endA = a.points.front();
+    const Vec2 endB = b.points.front();
+    std::vector<Vec2> path{endA};
+    if (meeting && meeting->alongA < 0.0F && meeting->alongB < 0.0F) {
+        const Vec2 da = unit(sub(a.points[1], endA));
+        const Vec2 db = unit(sub(b.points[1], endB));
+        const Vec2 miter = add(endA, scaled(da, meeting->alongA));
+        const float farthest = std::max(lengthOf(sub(endA, node)), lengthOf(sub(endB, node)));
+        const float cap = farthest / kMinMiterCosine;
+        if (lengthOf(sub(miter, node)) <= cap) {
+            path.push_back(miter);
+        } else {
+            // da and db point out along the two arms. Their sum points into
+            // the narrow wedge between them, so minus the sum points out
+            // around the bend.
+            path.push_back(add(node, scaled(unit(scaled(add(da, db), -1.0F)), cap)));
+        }
+    }
+    path.push_back(endB);
+    return path;
+}
+
+// The shortest distance from p to a polyline.
+float distanceToPath(std::span<const Vec2> path, Vec2 p) {
+    float shortest = std::numeric_limits<float>::infinity();
+    for (std::size_t i = 0; i + 1 < path.size(); ++i) {
+        shortest = std::min(shortest, distanceToSegment(p, path[i], path[i + 1]));
+    }
+    return shortest;
+}
+
+// One corner of a graph node: between arm A and the next arm B
+// counter-clockwise from it.
+struct CornerJoin {
+    LineEnd a; // arm A's left side line
+    LineEnd b; // arm B's right side line
+    Vec2 node;
+    std::size_t road = 0;       // arm A's road: a Corner link gets it
+    float roadHalfWidth = 0.0F; // half the wider of the two roads
+};
+
+// Joins the side line at end `a` to the one at end `b` (see
+// buildWalkNetwork). A new Corner link goes into `corners`, and new nodes
+// into `parts`.
+void joinCorner(std::vector<SideLine>& sides, const CornerJoin& join, Parts& parts,
+                std::vector<WalkLink>& corners) {
+    const LineEnd a = join.a;
+    const LineEnd b = join.b;
     const Line lineA = outward(sides, a);
     const Line lineB = outward(sides, b);
     if (lineA.points.size() < 2 || lineB.points.size() < 2) {
         return; // a line with no length has no direction to join
     }
-    if (const std::optional<Crossing> crossing = findCrossing(lineA, lineB, node)) {
-        const std::size_t shared = parts.addNode(crossing->point);
-        setEnd(sides[a.side], a.atStart, crossing->stationA, shared);
-        setEnd(sides[b.side], b.atStart, crossing->stationB, shared);
+    // Both lines are cut where they cross. That point becomes one shared node.
+    const auto cutAtCrossing = [&](const Crossing& crossing) {
+        const std::size_t shared = parts.addNode(crossing.point);
+        setEnd(sides[a.side], a.atStart, crossing.stationA, shared);
+        setEnd(sides[b.side], b.atStart, crossing.stationB, shared);
+    };
+    if (const std::optional<Crossing> crossing =
+            findCrossing(lineA, lineB, join.node, kCornerReach)) {
+        cutAtCrossing(*crossing);
         return;
     }
     const Vec2 endA = lineA.points.front();
@@ -360,17 +415,30 @@ void joinCorner(std::vector<SideLine>& sides, LineEnd a, LineEnd b, Vec2 node, s
         setEnd(sides[b.side], b.atStart, 0.0F, shared);
         return;
     }
-    const std::size_t from = parts.addNode(endA);
-    const std::size_t to = parts.addNode(endB);
-    setEnd(sides[a.side], a.atStart, 0.0F, from);
-    setEnd(sides[b.side], b.atStart, 0.0F, to);
-    std::vector<Vec2> points{endA};
-    if (const std::optional<Vec2> corner = outerCorner(lineA, lineB, node)) {
-        points.push_back(*corner);
+    const std::optional<Meeting> meeting = firstSegmentsMeet(lineA, lineB);
+    std::vector<Vec2> path = cornerPath(lineA, lineB, join.node, meeting);
+    // A Corner link must keep off the road. Near the node, the road is at
+    // least this wide. This rules out a straight link across a sharp fork,
+    // which would run through the middle of the junction.
+    if (distanceToPath(path, join.node) >= join.roadHalfWidth) {
+        const std::size_t from = parts.addNode(endA);
+        const std::size_t to = parts.addNode(endB);
+        setEnd(sides[a.side], a.atStart, 0.0F, from);
+        setEnd(sides[b.side], b.atStart, 0.0F, to);
+        const float length = polylineLength(path);
+        corners.push_back({from, to, WalkLinkKind::Corner, std::move(path), length, join.road});
+        return;
     }
-    points.push_back(endB);
-    const float length = polylineLength(points);
-    corners.push_back({from, to, WalkLinkKind::Corner, std::move(points), length, road});
+    // A sharp fork: the lines meet ahead of both ends, but farther out than
+    // kCornerReach. Near the node, each line runs over the other arm's road.
+    // So both are cut where they really cross, however far out that is.
+    if (meeting && meeting->alongA > 0.0F && meeting->alongB > 0.0F) {
+        if (const std::optional<Crossing> crossing =
+                findCrossing(lineA, lineB, join.node, std::numeric_limits<float>::infinity())) {
+            cutAtCrossing(*crossing);
+        }
+    }
+    // Otherwise both ends stay open, like at a dead end.
 }
 
 // The arms of every graph node, each node's sorted counter-clockwise by angle.
@@ -430,7 +498,10 @@ Parts buildLines(const CityMap& map, std::span<const Piece> pieces) {
             // between them is on a's left and on b's right.
             const Arm& a = nodeArms[i];
             const Arm& b = nodeArms[(i + 1) % nodeArms.size()];
-            joinCorner(sides, a.left, b.right, map.graph.nodes[node], pieces[a.piece].road, parts,
+            const std::size_t roadA = pieces[a.piece].road;
+            const std::size_t roadB = pieces[b.piece].road;
+            const float halfWidth = std::max(map.roads[roadA].width, map.roads[roadB].width) / 2.0F;
+            joinCorner(sides, {a.left, b.right, map.graph.nodes[node], roadA, halfWidth}, parts,
                        corners);
         }
     }
@@ -455,6 +526,10 @@ Parts buildLines(const CityMap& map, std::span<const Piece> pieces) {
 
 // ---- solids -----------------------------------------------------------------
 
+// The most samples one segment gets: a segment of 1000 km. A real city has
+// no segment near that long.
+constexpr float kMaxSegmentSamples = 1.0e6F;
+
 // The stations where the solid check tests a line: every point of the line,
 // and points at most kWalkSampleStep apart between them.
 std::vector<float> sampleStations(const Line& line) {
@@ -462,7 +537,11 @@ std::vector<float> sampleStations(const Line& line) {
     for (std::size_t i = 0; i + 1 < line.points.size(); ++i) {
         const float a = line.stations[i];
         const float b = line.stations[i + 1];
-        const auto count = static_cast<int>(std::ceil((b - a) / kWalkSampleStep));
+        // Casting a float that is too big for an int (or NaN) to int is
+        // undefined behavior. Only a broken map has a segment that long, so
+        // the count is kept in range first. "Not above 0" also catches NaN.
+        const float steps = std::ceil((b - a) / kWalkSampleStep);
+        const int count = steps > 0.0F ? static_cast<int>(std::min(steps, kMaxSegmentSamples)) : 0;
         for (int k = 0; k < count; ++k) {
             samples.push_back(a + (static_cast<float>(k) * kWalkSampleStep));
         }
@@ -476,7 +555,8 @@ std::vector<float> sampleStations(const Line& line) {
 // sample, holds the person's circle at every sample up to kSkipReach meters
 // further along the line. (Along the line is never shorter than straight.)
 // So when the big circle is clear, those samples are clear too, and they need
-// no test of their own. The answers are the same as testing every sample.
+// no test of their own. The answers are the same as testing every sample, up
+// to float rounding (micrometers).
 constexpr float kSkipReach = 3.0F;
 
 // What the solid test of one line remembers from sample to sample.

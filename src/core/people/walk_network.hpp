@@ -34,7 +34,8 @@ inline constexpr float kWalkSampleStep = 1.0F;
 // a tiny stub that leads nowhere.
 inline constexpr float kMinWalkPiece = 3.0F;
 // Two side lines are cut where they cross, if they cross this close to the
-// road graph node, in meters.
+// road graph node, in meters. At a sharp fork they cross farther out, and
+// they are cut there too (see buildWalkNetwork).
 inline constexpr float kCornerReach = 15.0F;
 // The cells of the grid that nearest() searches, in meters.
 inline constexpr float kWalkGridCell = 16.0F;
@@ -53,7 +54,9 @@ struct WalkLink {
     WalkLinkKind kind = WalkLinkKind::Sidewalk;
     std::vector<Vec2> points; // from `from` to `to`. People walk a link both ways.
     float length = 0.0F;      // meters
-    std::size_t road = 0;     // the road it runs along (or crosses)
+    // The road it runs along (or crosses). A Corner link gets the road of
+    // arm A, the first of its two arms (see buildWalkNetwork).
+    std::size_t road = 0;
 };
 
 // A point on the network, as nearest() finds it.
@@ -119,7 +122,13 @@ private:
 // - If they cross within kCornerReach of the node, both are cut there, and
 //   the crossing becomes one shared node.
 // - If their ends meet (a straight road split in two), the ends share a node.
-// - Otherwise, a Corner link joins their ends (the outer side of a bend).
+// - Otherwise, a Corner link joins their ends, if it keeps off the road at
+//   the node: no closer to the node than half the wider road's width. On the
+//   outer side of a bend, it goes round through the sidewalk's mitered corner.
+//   Its road is arm A's road.
+// - Otherwise the lines meet ahead of both ends, farther out than
+//   kCornerReach: a sharp fork. Both are cut where they really cross. If they
+//   never cross, both ends stay open.
 // A dead end (one arm) stays open.
 //
 // Solids: every link is tested every kWalkSampleStep meters. Where a circle

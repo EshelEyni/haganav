@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <limits>
+#include <numbers>
 #include <optional>
 #include <string>
 #include <utility>
@@ -75,6 +76,43 @@ float totalLength(const WalkNetwork& network) {
         total += link.length;
     }
     return total;
+}
+
+// The shortest distance from p to any segment of a link.
+float distanceToLink(const WalkLink& link, Vec2 p) {
+    float shortest = std::numeric_limits<float>::infinity();
+    for (std::size_t i = 0; i + 1 < link.points.size(); ++i) {
+        const Vec2 a = link.points[i];
+        const Vec2 b = link.points[i + 1];
+        const float abx = b.x - a.x;
+        const float aby = b.y - a.y;
+        const float lengthSquared = (abx * abx) + (aby * aby);
+        const float t =
+            lengthSquared > 0.0F
+                ? std::clamp((((p.x - a.x) * abx) + ((p.y - a.y) * aby)) / lengthSquared, 0.0F,
+                             1.0F)
+                : 0.0F;
+        shortest = std::min(shortest, std::hypot(a.x + (abx * t) - p.x, a.y + (aby * t) - p.y));
+    }
+    return shortest;
+}
+
+// A point `distance` meters from the origin, at `degrees` counter-clockwise from east.
+Vec2 polar(float degrees, float distance) {
+    const float radians = degrees * std::numbers::pi_v<float> / 180.0F;
+    return {distance * std::cos(radians), distance * std::sin(radians)};
+}
+
+// Checks that no link comes closer to `node` than half the road's width:
+// nothing runs over the road at the junction.
+void checkOffTheRoadAt(const WalkNetwork& network, Vec2 node) {
+    for (const WalkLink& link : network.links()) {
+        CAPTURE(link.points.front().x);
+        CAPTURE(link.points.front().y);
+        CAPTURE(link.points.back().x);
+        CAPTURE(link.points.back().y);
+        CHECK(distanceToLink(link, node) >= (kWidth / 2.0F) - 0.001F);
+    }
 }
 
 // Checks what every network must hold: each link has at least 2 points, it
@@ -282,6 +320,66 @@ TEST_CASE("a bend gets a crossing on the inside and a Corner link on the outside
                           near(corner->points.back(), {0.0F, -kOffset});
     CHECK((forward || backward));
     CHECK(corner->length == doctest::Approx(2.0F * kOffset));
+    CHECK(network.linksAt(corner->from).size() == 2);
+    CHECK(network.linksAt(corner->to).size() == 2);
+}
+
+TEST_CASE("a sharp fork cuts the inner lines where they really cross") {
+    // A road comes from the west. At (0, 0) it forks into two arms 20 degrees
+    // apart: one at +10 degrees, one at -10 degrees. The facing lines inside
+    // the fork cross on the x axis, at 4.45 / sin(10 degrees) = 25.6 m. That
+    // is farther out than kCornerReach.
+    CityMap map;
+    const Vec2 northEast = polar(10.0F, 50.0F);
+    const Vec2 southEast = polar(-10.0F, 50.0F);
+    map.roads.push_back(makeRoad({{-50.0F, 0.0F}, {0.0F, 0.0F}}));
+    map.roads.push_back(makeRoad({{0.0F, 0.0F}, northEast}));
+    map.roads.push_back(makeRoad({{0.0F, 0.0F}, southEast}));
+    map.graph.nodes = {{0.0F, 0.0F}, {-50.0F, 0.0F}, northEast, southEast};
+    addTwoWay(map, 0, 1, 0);
+    addTwoWay(map, 0, 2, 1);
+    addTwoWay(map, 0, 3, 2);
+    const WalkNetwork network = buildWalkNetwork(map, openGround());
+    checkWellFormed(network);
+
+    // No straight link cuts across the fork, and nothing runs over the road there.
+    CHECK(countLinks(network, WalkLinkKind::Corner) == 0);
+    checkOffTheRoadAt(network, {0.0F, 0.0F});
+    const float crossing = kOffset / std::sin(10.0F * std::numbers::pi_v<float> / 180.0F);
+    CHECK(crossing > kCornerReach);
+    const std::optional<std::size_t> tip = nodeAt(network, {crossing, 0.0F});
+    REQUIRE(tip);
+    CHECK(network.linksAt(*tip).size() == 2);
+}
+
+TEST_CASE("a hairpin sharper than 120 degrees keeps its lines off the road") {
+    // One road comes from the west to (0, 0) and turns back at 150 degrees, so
+    // its two arms are only 30 degrees apart. A graph node splits it there.
+    CityMap map;
+    const Vec2 back = polar(150.0F, 50.0F);
+    map.roads.push_back(makeRoad({{-50.0F, 0.0F}, {0.0F, 0.0F}, back}));
+    map.graph.nodes = {{-50.0F, 0.0F}, {0.0F, 0.0F}, back};
+    addTwoWay(map, 0, 1, 0);
+    addTwoWay(map, 1, 2, 0);
+    const WalkNetwork network = buildWalkNetwork(map, openGround());
+    checkWellFormed(network);
+    checkOffTheRoadAt(network, {0.0F, 0.0F});
+
+    // Inside the hairpin, the lines cross 4.45 / sin(15 degrees) = 17.2 m
+    // out, in the middle of the 30-degree wedge.
+    const float inside = kOffset / std::sin(15.0F * std::numbers::pi_v<float> / 180.0F);
+    const std::optional<std::size_t> tip = nodeAt(network, polar(165.0F, inside));
+    REQUIRE(tip);
+    CHECK(network.linksAt(*tip).size() == 2);
+
+    // Outside, the mitered corner would be 17.2 m out too. The sidewalk ribbon
+    // cuts it short at 2 x 4.45 m, in the middle direction (-15 degrees). The
+    // Corner link goes through that point.
+    REQUIRE(countLinks(network, WalkLinkKind::Corner) == 1);
+    const auto corner = std::ranges::find_if(
+        network.links(), [](const WalkLink& link) { return link.kind == WalkLinkKind::Corner; });
+    REQUIRE(corner->points.size() == 3);
+    CHECK(near(corner->points[1], polar(-15.0F, 2.0F * kOffset)));
     CHECK(network.linksAt(corner->from).size() == 2);
     CHECK(network.linksAt(corner->to).size() == 2);
 }
