@@ -9,8 +9,12 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <optional>
+#include <span>
+#include <string_view>
+#include <vector>
 
 namespace haganav::core {
 
@@ -22,6 +26,20 @@ namespace {
 // the code compiles.
 float carReach() {
     return std::hypot(kCarHalfSize.x, kCarHalfSize.y);
+}
+
+// Gives a new car body the sweep settings that every car shares, so a fast
+// car stops at a wall or a person instead of sinking in.
+void makeCarSafe(PhysicsWorld& physics, b2BodyId body) {
+    // A bad number in the map gives no body. Then setSafetyFactor() says
+    // no and the car's position is NaN, which the invariants report.
+    physics.setSafetyFactor(body, kCarSafetyFactor);
+    // A bullet is also swept against moving bodies, such as a person. So
+    // a car at top speed stops at a person's side (see
+    // kCarOverlapTolerance). Box2D sweeps only a car that moves fast
+    // enough (see kCarSafetyFactor), so a parked or slow car costs
+    // nothing extra. Box2D keeps both settings while a body is off.
+    physics.setBullet(body, true);
 }
 
 } // namespace
@@ -55,25 +73,79 @@ void Cars::add(PhysicsWorld& physics, std::span<const ParkedCar> parked) {
     for (const ParkedCar& p : parked) {
         Car car;
         car.body = physics.addCarBody(p.center, p.heading, kCarHalfSize, kCarDensity, false);
-        // A bad number in the map gives no body. Then setSafetyFactor() says
-        // no and the position below is NaN, which the invariants report.
-        physics.setSafetyFactor(car.body, kCarSafetyFactor);
-        // A bullet is also swept against moving bodies, such as a person. So
-        // a car at top speed stops at a person's side (see
-        // kCarOverlapTolerance). Box2D sweeps only a car that moves fast
-        // enough (see kCarSafetyFactor), so a parked or slow car costs
-        // nothing extra.
-        physics.setBullet(car.body, true);
+        makeCarSafe(physics, car.body);
         car.look = p.look;
-        car.position = physics.position(car.body);
-        car.previousPosition = car.position;
-        car.heading = physics.heading(car.body);
-        car.previousHeading = car.heading;
-        if (physics.owns(car.body)) {
-            byBody_.emplace(car.body.index1, cars_.size());
-        }
-        cars_.push_back(car);
+        keep(physics, car);
     }
+}
+
+void Cars::addTrafficPool(PhysicsWorld& physics, std::size_t count, Vec2 restSpot) {
+    cars_.reserve(cars_.size() + count);
+    for (std::size_t n = 0; n < count; ++n) {
+        Car car;
+        // The body starts turned off, so all the slots can wait on the same
+        // spot without touching each other or anything else.
+        car.body = physics.addCarBody(restSpot, 0.0F, kCarHalfSize, kCarDensity, BodyStart::Off);
+        makeCarSafe(physics, car.body);
+        car.traffic = true;
+        car.active = false;
+        traffic_.push_back(cars_.size());
+        keep(physics, car);
+    }
+}
+
+void Cars::keep(const PhysicsWorld& physics, Car car) {
+    car.position = physics.position(car.body);
+    car.previousPosition = car.position;
+    car.heading = physics.heading(car.body);
+    car.previousHeading = car.heading;
+    if (physics.owns(car.body)) {
+        byBody_.emplace(car.body.index1, cars_.size());
+    }
+    cars_.push_back(car);
+}
+
+void Cars::activate(PhysicsWorld& physics, std::size_t i, Vec2 at, float heading,
+                    std::uint32_t look) {
+    Car& car = cars_.at(i);
+    if (!car.traffic) {
+        return; // a parked car is always on
+    }
+    car.active = true;
+    car.look = look;
+    // Move the body first, then turn it on, as World::standPlayer() does.
+    // So the body never shows up in the physics world at its old spot.
+    // place() then stops it and sets the rest.
+    physics.teleport(car.body, at, heading);
+    physics.setEnabled(car.body, true);
+    place(physics, i, at, heading, {});
+}
+
+void Cars::deactivate(PhysicsWorld& physics, std::size_t i) {
+    Car& car = cars_.at(i);
+    if (!car.traffic) {
+        return; // a parked car is always on
+    }
+    // Turning the body off stops it too. Box2D keeps no speed for a body
+    // that is off, and a body turned on again starts from rest.
+    physics.setEnabled(car.body, false);
+    car.active = false;
+    car.rearSlip = 0.0F;
+    // Box2D no longer moves the body, so it is not awake any more.
+    std::erase(awake_, i);
+}
+
+std::optional<std::string_view> Cars::bodyProblem(const PhysicsWorld& physics,
+                                                  std::size_t i) const {
+    const Car& car = cars_.at(i);
+    const bool on = physics.enabled(car.body);
+    if (car.active && !on) {
+        return "is active, but its body is turned off";
+    }
+    if (!car.active && on) {
+        return "is inactive, but its body is turned on";
+    }
+    return std::nullopt;
 }
 
 std::optional<std::size_t> Cars::indexOf(b2BodyId body) const {
@@ -97,12 +169,13 @@ bool Cars::moved(std::size_t i) const {
            car.position.y != car.previousPosition.y || car.heading != car.previousHeading;
 }
 
-void Cars::beforeStep(PhysicsWorld& physics, float dt, std::optional<Driver> driver) {
+void Cars::beforeStep(PhysicsWorld& physics, float dt, std::span<const Driver> drivers) {
     // Copying a few numbers for every car is cheap, even for thousands.
     for (Car& car : cars_) {
         car.previousPosition = car.position;
         car.previousHeading = car.heading;
         car.placed = false;
+        car.driven = false;
     }
     // One car's motion for this step. A small local function, so the parked
     // cars and the driven car share the same code.
@@ -118,18 +191,28 @@ void Cars::beforeStep(PhysicsWorld& physics, float dt, std::optional<Driver> dri
         physics.setVelocity(car.body, next.velocity);
         physics.setAngularVelocity(car.body, next.turnRate);
     };
-    // A bad index means nobody drives. World::checkInvariants() reports it.
-    if (driver && driver->car >= cars_.size()) {
-        driver.reset();
+    // Each car's motion depends only on that car, so the order of the cars
+    // does not change the result.
+    for (const Driver& driver : drivers) {
+        // A bad index means nobody drives that car. For the player's car,
+        // World::checkInvariants() reports it.
+        if (driver.car >= cars_.size()) {
+            continue;
+        }
+        Car& car = cars_[driver.car];
+        // An inactive car is out of the world, so it cannot drive. A car
+        // already driven in this step keeps its first driver's input.
+        if (!car.active || car.driven) {
+            continue;
+        }
+        car.driven = true;
+        drive(car, driver.input, true);
     }
     for (const std::size_t i : awake_) {
-        if (!driver || i != driver->car) {
+        if (!cars_[i].driven) {
             // No driver, so the pedals and the wheel stay at rest.
             drive(cars_[i], DriveInput{}, false);
         }
-    }
-    if (driver) {
-        drive(cars_[driver->car], driver->input, true);
     }
 }
 
@@ -141,6 +224,11 @@ void Cars::afterStep(const PhysicsWorld& physics) {
             continue; // the player or the crate
         }
         Car& car = cars_[*i];
+        // Box2D never moves a body that is off. This guard keeps an inactive
+        // car out of awake_ all the same, so addPushers() never sees one.
+        if (!car.active) {
+            continue;
+        }
         car.position = move.position;
         car.heading = move.heading;
         if (!move.fellAsleep) {
@@ -168,6 +256,9 @@ void Cars::place(PhysicsWorld& physics, std::size_t i, Vec2 at, float heading, V
 void Cars::addPushers(const PhysicsWorld& physics, std::vector<MovingBody>& bodies) const {
     for (const std::size_t i : awake_) {
         const Car& car = cars_[i];
+        if (!car.active) {
+            continue; // never in awake_ (see afterStep()), but cheap to check
+        }
         // A turning car's corners move faster than its center: by the turn
         // rate times their distance from the center. Add that, so a spinning
         // car's push is never missed.
@@ -183,10 +274,11 @@ bool Cars::touches(Vec2 center, float radius) const {
         // A cheap test first: a circle that misses the circle around the car
         // cannot touch the car. Most cars are far away, so this skips them.
         // A NaN distance fails ">", so it goes on to the exact test, which
-        // calls it touching.
+        // calls it touching. An inactive car is out of the world, so
+        // nothing touches it.
         const float dx = center.x - car.position.x;
         const float dy = center.y - car.position.y;
-        if ((dx * dx) + (dy * dy) > reach * reach) {
+        if ((dx * dx) + (dy * dy) > reach * reach || !car.active) {
             return false;
         }
         return circleTouchesBox(center, radius, TurnedBox{car.position, kCarHalfSize, car.heading});
@@ -201,10 +293,11 @@ float Cars::overlapDepth(Vec2 center, float radius) const {
     const float reach = radius + carReach();
     for (const Car& car : cars_) {
         // The cheap circle test first, as in touches(). "Not within" also
-        // skips a car whose place is NaN.
+        // skips a car whose place is NaN. An inactive car is out of the
+        // world, so it cannot sink into anyone.
         const float dx = center.x - car.position.x;
         const float dy = center.y - car.position.y;
-        if (!((dx * dx) + (dy * dy) <= reach * reach)) {
+        if (!((dx * dx) + (dy * dy) <= reach * reach) || !car.active) {
             continue;
         }
         // The signed distance is negative when the center is inside the box.
@@ -222,7 +315,7 @@ float Cars::overlapDepth(Vec2 center, float radius) const {
     return deepest;
 }
 
-std::optional<std::size_t> Cars::nearest(Vec2 point, float range) const {
+std::optional<std::size_t> Cars::nearest(Vec2 point, float range, Find find) const {
     std::optional<std::size_t> best;
     float bestDistance = 0.0F;
     const float reach = range + carReach();
@@ -234,6 +327,9 @@ std::optional<std::size_t> Cars::nearest(Vec2 point, float range) const {
         const float dy = point.y - car.position.y;
         if (!((dx * dx) + (dy * dy) <= reach * reach)) {
             continue;
+        }
+        if (!car.active || (find == Find::NoAiDriver && car.traffic)) {
+            continue; // out of the world, or an AI drives it
         }
         const float distance =
             distanceToBox(point, TurnedBox{car.position, kCarHalfSize, car.heading});
@@ -267,7 +363,8 @@ Vec2 Cars::limitApproach(Vec2 center, float radius, Vec2 velocity, float dt) con
         const float dx = center.x - car.position.x;
         const float dy = center.y - car.position.y;
         // "Not within" also skips a NaN distance: there is nothing to stop.
-        if (!((dx * dx) + (dy * dy) <= reach * reach)) {
+        // An inactive car is out of the world, so it stops nobody.
+        if (!((dx * dx) + (dy * dy) <= reach * reach) || !car.active) {
             continue;
         }
         const Vec2 nearest =

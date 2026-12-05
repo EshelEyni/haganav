@@ -399,7 +399,7 @@ InputState gas() {
 // Gets the player into car 0, then moves the car to `at`, turned to
 // `heading` and moving at `velocity`.
 void takeCar(World& world, Vec2 at, float heading, Vec2 velocity = {}) {
-    REQUIRE(world.carCount() > 0);
+    REQUIRE_FALSE(world.carIsTraffic(0)); // car 0 is a parked car
     // The spot beside the driver's door is close enough to get in.
     const TurnedBox parked{world.carPosition(0), kCarHalfSize, world.carHeading(0)};
     world.placePlayer(exitSpots(parked, kSpawnClearance)[0]);
@@ -508,7 +508,7 @@ TEST_CASE("a car over a trunk or a pole breaks no rule, but a car in a building 
     props.plants.push_back(plantAt(PlantKind::Tree, {0.0F, kLane}));
     props.lamps.push_back(lampAt({10.0F, kLane}));
     World world(sampleTown(), props);
-    REQUIRE(world.carCount() >= 2);
+    REQUIRE_FALSE(world.carIsTraffic(1)); // cars 0 and 1 are parked cars
     world.placeCar(0, {0.0F, kLane}, kEast);
     world.placeCar(1, {10.0F, kLane}, kWest);
     CHECK(world.checkInvariants().empty());

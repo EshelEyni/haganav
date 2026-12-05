@@ -256,7 +256,7 @@ TEST_CASE("a full script cycle touches a wall, steals a car, drives it hard, and
     }
     SUBCASE("the sample city") {
         World world(sampleMap());
-        REQUIRE(world.carCount() > 0);
+        REQUIRE_FALSE(world.carIsTraffic(0)); // the city has a parked car
         const HeadlessReport report = runHeadless(world, kScriptCycleFrames);
         CHECK(report.ok);
         CHECK(report.violations.empty());
