@@ -200,6 +200,34 @@ TEST_CASE("a car teleported into a solid is reported") {
     CHECK(reports(world.checkInvariants(), rule));
 }
 
+TEST_CASE("a car that sinks into the player is reported") {
+    const std::string rule = "a car sinks into the player";
+    World world;
+    const Vec2 p = kTestPlayerStart;
+    world.placePlayer(p);
+    // A car facing east, just north of the player. Its south side reaches
+    // `depth` meters into the player's circle.
+    const auto placeCarInto = [&world, p](float depth) {
+        world.placeCar(kEastCar, {p.x, p.y + kPlayerRadius + kCarHalfSize.y - depth}, 0.0F);
+    };
+    // Box2D lets bodies rest a few millimeters into each other. That is fine.
+    placeCarInto(kCarOverlapTolerance / 2.0F);
+    CHECK(world.checkInvariants().empty());
+    // Deeper than the tolerance is not.
+    placeCarInto(2.0F * kCarOverlapTolerance);
+    CHECK(reports(world.checkInvariants(), rule));
+
+    // In a car, the player's position is that car's center, deep inside its
+    // own box. The rule counts only a player on foot, so nothing is reported.
+    const Vec2 near = world.carPosition(kNearCar);
+    world.placePlayer({near.x + kCarHalfSize.y + 1.0F, near.y});
+    InputState pressE;
+    pressE.enterExit = true;
+    world.update(pressE);
+    REQUIRE(world.playerCar() == kNearCar);
+    CHECK(world.checkInvariants().empty());
+}
+
 TEST_CASE("a car faster than top speed is reported") {
     const std::string rule = "moves faster than top speed";
     World world;
@@ -462,10 +490,13 @@ struct StepTimes {
 };
 
 // Times the physics step with 3000 parked cars and `moving` cars that drive
-// past them at 25 m/s. Each moving car passes 5 cm from a row of parked
-// cars. That is inside the margin Box2D keeps around each body, so a bullet
-// is swept against the parked cars it passes. `bullets` makes every car a
-// bullet, as Cars::add() does.
+// past them at 25 m/s. `bullets` makes every car a bullet, as Cars::add()
+// does. Each moving car passes 5 cm from a row of parked cars. That is
+// inside the margin Box2D keeps around each body. So Box2D finds the parked
+// cars in each bullet's swept box. It then skips them, because they are
+// bullets too. No person is near, so this does not time a sweep against a
+// person. Pedestrians (#194) are not bullets, so that cost is still to
+// measure.
 StepTimes timeCarSteps(int moving, bool bullets) {
     constexpr int kRows = 30;
     constexpr int kPerRow = 100;
