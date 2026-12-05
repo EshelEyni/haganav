@@ -117,13 +117,17 @@ struct DrivePart {
 
 // The drive, part by part. The designated initializers (.throttle = ...)
 // name each field they set. A field left out keeps its default, 0.
-constexpr std::array<DrivePart, 4> kDriveParts{{
-    // 3.5 s of full throttle: about 25 m/s at the end.
-    {.endFrame = std::uint64_t{7} * kSimHz / 2, .drive = {.throttle = 1.0F}},
+constexpr std::array<DrivePart, 5> kDriveParts{{
+    // 3 s of full throttle: about 24 m/s at the end.
+    {.endFrame = std::uint64_t{3} * kSimHz, .drive = {.throttle = 1.0F}},
     // 1.5 s of a hard right turn at speed. The tires cannot hold it, so the
-    // car slides.
-    {.endFrame = std::uint64_t{5} * kSimHz, .drive = {.throttle = 1.0F, .steer = 1.0F}},
-    // 3 s of brake. It stops the car. Then the same pedal drives backward.
+    // car slides a little.
+    {.endFrame = std::uint64_t{9} * kSimHz / 2, .drive = {.throttle = 1.0F, .steer = 1.0F}},
+    // 1 s of a handbrake turn, still right and with the gas down. The rear
+    // swings out, and the car drifts: it slides sideways much faster.
+    {.endFrame = std::uint64_t{11} * kSimHz / 2,
+     .drive = {.throttle = 1.0F, .steer = 1.0F, .handbrake = 1.0F}},
+    // 2.5 s of brake. It stops the car. Then the same pedal drives backward.
     {.endFrame = std::uint64_t{8} * kSimHz, .drive = {.brake = 1.0F}},
     // 2 s of gas with a hard left turn. The gas first stops the backward
     // roll, then drives forward.

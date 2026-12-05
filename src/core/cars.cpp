@@ -99,11 +99,13 @@ void Cars::beforeStep(PhysicsWorld& physics, float dt, std::optional<Driver> dri
     }
     // One car's motion for this step. A small local function, so the parked
     // cars and the driven car share the same code.
-    const auto drive = [&physics, dt](const Car& car, DriveInput input, bool hasDriver) {
+    const auto drive = [&physics, dt](Car& car, DriveInput input, bool hasDriver) {
         const CarMotion now{.velocity = physics.velocity(car.body),
                             .heading = car.heading,
-                            .turnRate = physics.angularVelocity(car.body)};
+                            .turnRate = physics.angularVelocity(car.body),
+                            .rearSlip = car.rearSlip};
         const CarMotion next = stepCarMotion(now, input, hasDriver, dt);
+        car.rearSlip = next.rearSlip;
         // A velocity that is not zero wakes a sleeping body. So the gas pedal
         // wakes a driven car that fell asleep at rest.
         physics.setVelocity(car.body, next.velocity);
@@ -149,6 +151,7 @@ void Cars::place(PhysicsWorld& physics, std::size_t i, Vec2 at, float heading, V
     car.previousPosition = car.position;
     car.heading = physics.heading(car.body);
     car.previousHeading = car.heading;
+    car.rearSlip = 0.0F; // a placed car starts with its tires gripping
     car.placed = true;
     if (physics.awake(car.body) && std::ranges::find(awake_, i) == awake_.end()) {
         awake_.push_back(i);

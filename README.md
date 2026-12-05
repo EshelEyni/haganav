@@ -52,6 +52,7 @@ build\debug\haganav.exe
 | `W` or `Up` (in a car) | Gas |
 | `S` or `Down` (in a car) | Brake. When the car has stopped, reverse |
 | `A` `D` or `Left` `Right` (in a car) | Steer |
+| Hold `Space` (in a car) | Handbrake. In a fast turn the rear slides out, and the car drifts |
 | Mouse wheel | Zoom in and out |
 | `F2` | Turn the color grade on or off |
 | `F3` | Turn the free camera on or off (for debugging) |

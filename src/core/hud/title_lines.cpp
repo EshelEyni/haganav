@@ -12,7 +12,7 @@ TitleLines makeTitleLines(std::string_view place, std::uint64_t tick) {
         .title = std::format("Haganav - {}   tick {}", place, tick),
         // New controls go here. Keep the line under kTitleLineMaxChars, or
         // start a third line, so it never runs under the plate.
-        .hint = "WASD walk, Shift run, E get in/out, wheel zoom, F2 color grade, F3 free camera",
+        .hint = "WASD walk, Shift run, E get in/out, Space handbrake, wheel zoom, F2 tint, F3 cam",
     };
 }
 

@@ -131,6 +131,10 @@ core::InputState readKeyboard() {
     input.drive.throttle = pedal(KEY_W, KEY_UP);
     input.drive.brake = pedal(KEY_S, KEY_DOWN);
     input.drive.steer = axis(KEY_A, KEY_LEFT, KEY_D, KEY_RIGHT); // left is -1
+    // Space is only the handbrake. Core reads `drive` only in a car, and in
+    // the free camera it gives the car no drive input at all. So on foot and
+    // in the free camera, Space does nothing.
+    input.drive.handbrake = IsKeyDown(KEY_SPACE) ? 1.0F : 0.0F;
     return input;
 }
 

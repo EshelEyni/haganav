@@ -40,7 +40,8 @@ Vec2 clampMove(Vec2 move) {
 DriveInput clampDrive(DriveInput drive) {
     return {.throttle = clampControl(drive.throttle, 0.0F, 1.0F),
             .brake = clampControl(drive.brake, 0.0F, 1.0F),
-            .steer = clampControl(drive.steer, -1.0F, 1.0F)};
+            .steer = clampControl(drive.steer, -1.0F, 1.0F),
+            .handbrake = clampControl(drive.handbrake, 0.0F, 1.0F)};
 }
 
 } // namespace haganav::core

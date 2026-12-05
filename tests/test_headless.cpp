@@ -180,12 +180,20 @@ TEST_CASE("in a car, the script waits, drives hard, then stops and presses E") {
     // Full throttle, straight.
     CHECK(drive(kDriveStart).throttle == 1.0F);
     CHECK(drive(kDriveStart).steer == 0.0F);
-    // After 3.5 s, a hard right turn with the gas still down.
-    CHECK(drive(kDriveStart + 210).throttle == 1.0F);
-    CHECK(drive(kDriveStart + 210).steer == 1.0F);
-    // After 5 s, the brake. After 8 s, the gas and a hard left turn.
-    CHECK(drive(kDriveStart + 300).brake == 1.0F);
-    CHECK(drive(kDriveStart + 300).throttle == 0.0F);
+    CHECK(drive(kDriveStart).handbrake == 0.0F);
+    // After 3 s, a hard right turn with the gas still down.
+    CHECK(drive(kDriveStart + 180).throttle == 1.0F);
+    CHECK(drive(kDriveStart + 180).steer == 1.0F);
+    CHECK(drive(kDriveStart + 180).handbrake == 0.0F);
+    // After 4.5 s, the same turn with the handbrake pulled: a drift.
+    CHECK(drive(kDriveStart + 270).throttle == 1.0F);
+    CHECK(drive(kDriveStart + 270).steer == 1.0F);
+    CHECK(drive(kDriveStart + 270).handbrake == 1.0F);
+    // After 5.5 s, the brake, and the handbrake is let go. After 8 s, the
+    // gas and a hard left turn.
+    CHECK(drive(kDriveStart + 330).brake == 1.0F);
+    CHECK(drive(kDriveStart + 330).throttle == 0.0F);
+    CHECK(drive(kDriveStart + 330).handbrake == 0.0F);
     CHECK(drive(kDriveStart + 480).throttle == 1.0F);
     CHECK(drive(kDriveStart + 480).steer == -1.0F);
     // The stop: both pedals, and E on every step.
