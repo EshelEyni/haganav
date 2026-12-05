@@ -22,23 +22,51 @@ struct HeadlessReport {
     // kWallContactMargin). A run with none never tested "not inside a solid".
     // Frames in a car do not count: that check is for the player on foot.
     std::uint64_t wallContactFrames = 0;
+    // The frames that ended with the player in a car. A run with none never
+    // drove, so it did not test the car physics or the driven car's rules.
+    std::uint64_t driveFrames = 0;
     Vec2 finalCameraFocus;
     Vec2 finalPlayerPosition;
     std::optional<Vec2> finalCratePosition; // empty in city mode
 };
 
-// The scripted input for a given frame, so headless runs exercise the input
-// path and the collisions. Each cycle of kScriptCycleFrames does this:
-// - walk a square: 2 s east, north, west, then south;
-// - run the same square, so each side is twice as long;
-// - run one way for 3 s, then back for 3 s. The way turns each cycle:
-//   north, west, south, then east. In most places one of them pushes the
-//   player into a building or the city edge for a while.
-// It also zooms in or out once every few seconds.
-[[nodiscard]] InputState scriptedInput(std::uint64_t frame);
+// How long each part of the script is, in frames. Together they make one
+// cycle of scriptedInput().
+inline constexpr std::uint64_t kScriptOnFootFrames = std::uint64_t{22} * kSimHz;
+inline constexpr std::uint64_t kScriptSeekFrames = std::uint64_t{6} * kSimHz;
+inline constexpr std::uint64_t kScriptDriveFrames = std::uint64_t{10} * kSimHz;
+inline constexpr std::uint64_t kScriptStopFrames = std::uint64_t{3} * kSimHz;
 
-// How long one cycle of scriptedInput() is, in frames: 22 seconds.
-inline constexpr std::uint64_t kScriptCycleFrames = std::uint64_t{22} * kSimHz;
+// How long one cycle of scriptedInput() is, in frames: 41 seconds. CI runs
+// 3600 frames (60 s), so every CI run does one full cycle.
+inline constexpr std::uint64_t kScriptCycleFrames =
+    kScriptOnFootFrames + kScriptSeekFrames + kScriptDriveFrames + kScriptStopFrames;
+
+// The scripted input for a given frame, so headless runs exercise the input
+// path, the collisions and the cars. Each cycle of kScriptCycleFrames does
+// this:
+// 1. On foot, 22 s:
+//    - walk a square: 2 s east, north, west, then south;
+//    - run the same square, so each side is twice as long;
+//    - run one way for 3 s, then back for 3 s. The way turns each cycle:
+//      north, west, south, then east. In most places one of them pushes the
+//      player into a building or the city edge for a while.
+// 2. Seek, 6 s: run straight toward the nearest car. Press E (get in) once
+//    a car is within kEnterRange. A player who gets in early waits in the
+//    car, with no pedal down, until the drive starts.
+// 3. Drive, 10 s: full throttle, then a hard right turn at speed (the car
+//    slides), then the brake (it stops the car, and then drives it
+//    backward), then the gas with a hard left turn. A player still on foot
+//    keeps seeking. Hitting a wall is fine: it tests "no car inside a solid".
+// 4. Stop, 3 s: both pedals, which stop the car and keep it stopped. Press E
+//    (get out) on every step while in the car. The game ignores E while the
+//    car is faster than kMaxExitSpeed, so the player gets out as soon as the
+//    car is slow enough. Once out, the player stands still.
+// It also zooms in or out once every few seconds.
+// The script reads the world: is the player in a car, and where are the
+// cars? It never changes the world. The world itself is deterministic, so
+// the same run always gives the same input.
+[[nodiscard]] InputState scriptedInput(std::uint64_t frame, const World& world);
 
 // How close the player must come to a solid for a frame to count as a wall
 // contact, in meters. A wall stops the player at its surface, or a few
@@ -58,14 +86,16 @@ using ExtraCheck = std::function<std::vector<std::string>(const World&, std::uin
 // It also checks:
 // - the world's invariants once before frame 0, so a player that starts
 //   inside a solid fails at once (the first step could push it out);
-// - when `requireWallContact` is true, that the player touched a solid at
-//   least once in a run of a full script cycle. From the default start, the
-//   first cycle reaches a wall. A run with no contact did not really test
-//   the collisions. A start the user picked (--player-at) may be far from
-//   any wall, so main() turns the rule off for it.
+// - when `requireContactAndDrive` is true, that a run of a full script
+//   cycle had at least one wall contact frame and at least one drive frame.
+//   From the default start, the first cycle reaches a wall and steals a car.
+//   A run with no contact did not really test the collisions, and a run
+//   with no drive did not test the cars. A start the user picked
+//   (--player-at) may be far from any wall or car, so main() turns the rule
+//   off for it.
 [[nodiscard]] HeadlessReport runHeadless(World& world, std::uint64_t frames,
                                          const ExtraCheck& extraCheck = {},
-                                         bool requireWallContact = true);
+                                         bool requireContactAndDrive = true);
 
 // One line of JSON. Agents and CI read it.
 [[nodiscard]] std::string toJson(const HeadlessReport& report);

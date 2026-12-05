@@ -1,12 +1,18 @@
+#include "core/car.hpp"
+#include "core/cars.hpp"
 #include "core/headless.hpp"
 #include "core/map/city_map.hpp"
 #include "core/player.hpp"
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <limits>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -21,6 +27,31 @@ CityMap sampleMap() {
     return std::move(*loaded.map);
 }
 
+// An empty city with no roads, so it has no parked cars. Its edge is solid.
+CityMap emptyCity(float halfSize) {
+    CityMap map;
+    map.attribution = "Map data (c) OpenStreetMap contributors, ODbL";
+    map.city.boundsMin = {-halfSize, -halfSize};
+    map.city.boundsMax = {halfSize, halfSize};
+    return map;
+}
+
+// The car part of the script starts here: first the seek, then the drive,
+// then the stop.
+constexpr std::uint64_t kSeekStart = kScriptOnFootFrames;
+constexpr std::uint64_t kDriveStart = kSeekStart + kScriptSeekFrames;
+constexpr std::uint64_t kStopStart = kDriveStart + kScriptDriveFrames;
+
+// The test scene's car 0 stands about 7 m from the player's start.
+constexpr std::size_t kNearCar = 0;
+
+// A spot 1 m east of car 0's side: within kEnterRange, but not touching it.
+// Car 0 faces south, so its side is half the car's width from its center.
+Vec2 besideNearCar(const World& world) {
+    const Vec2 car = world.carPosition(kNearCar);
+    return {car.x + kCarHalfSize.y + 1.0F, car.y};
+}
+
 } // namespace
 
 TEST_CASE("a short headless run is ok and runs every frame") {
@@ -30,6 +61,7 @@ TEST_CASE("a short headless run is ok and runs every frame") {
     CHECK(report.framesRun == 600);
     CHECK(report.violations.empty());
     CHECK(world.tick() == 600);
+    CHECK(report.driveFrames == 0); // the first 22 s are all on foot
 }
 
 TEST_CASE("headless runs are deterministic") {
@@ -66,6 +98,7 @@ TEST_CASE("the JSON summary has the key fields") {
     CHECK(json.find("\"ok\":true") != std::string::npos);
     CHECK(json.find("\"frames_run\":10") != std::string::npos);
     CHECK(json.find("\"wall_contact_frames\":") != std::string::npos);
+    CHECK(json.find("\"drive_frames\":0,") != std::string::npos);
     CHECK(json.find("\"camera\":[") != std::string::npos);
     CHECK(json.find("\"player\":[") != std::string::npos);
     CHECK(json.find("\"crate\":[") != std::string::npos);
@@ -74,62 +107,178 @@ TEST_CASE("the JSON summary has the key fields") {
 }
 
 TEST_CASE("scripted input walks, runs, pushes, and sometimes zooms") {
-    CHECK(scriptedInput(0).move.x == doctest::Approx(1.0F));
-    CHECK(scriptedInput(0).zoom != 0.0F);
-    CHECK(scriptedInput(1).zoom == 0.0F);
+    const World world; // the on-foot part does not read the world
+    const auto input = [&world](std::uint64_t frame) { return scriptedInput(frame, world); };
+    CHECK(input(0).move.x == doctest::Approx(1.0F));
+    CHECK(input(0).zoom != 0.0F);
+    CHECK(input(1).zoom == 0.0F);
     // The first lap of the square (8 s) walks. The second one runs.
-    CHECK_FALSE(scriptedInput(0).run);
-    CHECK(scriptedInput(std::uint64_t{8} * 60).run);
+    CHECK_FALSE(input(0).run);
+    CHECK(input(std::uint64_t{8} * 60).run);
     // Then it runs north for 3 s, and back south for 3 s.
-    const InputState north = scriptedInput(std::uint64_t{16} * 60);
+    const InputState north = input(std::uint64_t{16} * 60);
     CHECK(north.move.y == doctest::Approx(1.0F));
     CHECK(north.run);
-    const InputState south = scriptedInput(std::uint64_t{19} * 60);
+    const InputState south = input(std::uint64_t{19} * 60);
     CHECK(south.move.y == doctest::Approx(-1.0F));
     CHECK(south.run);
-    // Then the cycle starts again.
-    CHECK(scriptedInput(kScriptCycleFrames).move.x == doctest::Approx(1.0F));
-    CHECK_FALSE(scriptedInput(kScriptCycleFrames).run);
+    // Then the car part, and then the cycle starts again.
+    CHECK(kSeekStart == std::uint64_t{22} * 60);
+    CHECK(kScriptCycleFrames == std::uint64_t{41} * 60);
+    CHECK(input(kScriptCycleFrames).move.x == doctest::Approx(1.0F));
+    CHECK_FALSE(input(kScriptCycleFrames).run);
     // The next push goes west, then back east.
-    CHECK(scriptedInput(kScriptCycleFrames + (16 * 60)).move.x == doctest::Approx(-1.0F));
-    CHECK(scriptedInput(kScriptCycleFrames + (19 * 60)).move.x == doctest::Approx(1.0F));
+    CHECK(input(kScriptCycleFrames + (16 * 60)).move.x == doctest::Approx(-1.0F));
+    CHECK(input(kScriptCycleFrames + (19 * 60)).move.x == doctest::Approx(1.0F));
+    // On foot, the script never presses E or a pedal.
+    for (std::uint64_t frame = 0; frame < kSeekStart; ++frame) {
+        const InputState in = input(frame);
+        REQUIRE_FALSE(in.enterExit);
+        REQUIRE(in.drive.throttle == 0.0F);
+        REQUIRE(in.drive.brake == 0.0F);
+    }
 }
 
-TEST_CASE("the scripted run pushes the player into a building, and the invariants hold") {
+TEST_CASE("the seek runs at the nearest car and presses E only in range") {
+    World world;
+    // From the start, car 0 is the nearest. Its box is about 5.4 m away.
+    const Vec2 car = world.carPosition(kNearCar);
+    const InputState far = scriptedInput(kSeekStart + 1, world);
+    const float length = std::hypot(car.x, car.y); // the start is the origin
+    CHECK(far.move.x == doctest::Approx(car.x / length));
+    CHECK(far.move.y == doctest::Approx(car.y / length));
+    CHECK(far.run);
+    CHECK_FALSE(far.enterExit);
+
+    // 1 m from the car's side: E, and still toward the car's center (west).
+    world.placePlayer(besideNearCar(world));
+    const InputState near = scriptedInput(kSeekStart + 1, world);
+    CHECK(near.enterExit);
+    CHECK(near.move.x == doctest::Approx(-1.0F));
+    CHECK(near.move.y == doctest::Approx(0.0F));
+    // A player still on foot when the drive starts keeps seeking.
+    CHECK(scriptedInput(kDriveStart + 1, world).enterExit);
+    // In the stop part, a player on foot stands still and leaves E alone.
+    // E would only get them back in.
+    const InputState stop = scriptedInput(kStopStart + 1, world);
+    CHECK_FALSE(stop.enterExit);
+    CHECK(stop.move.x == 0.0F);
+    CHECK(stop.move.y == 0.0F);
+}
+
+TEST_CASE("in a car, the script waits, drives hard, then stops and presses E") {
+    World world;
+    world.placePlayer(besideNearCar(world));
+    world.update(scriptedInput(kSeekStart + 1, world)); // E gets the player in
+    REQUIRE(world.playerCar() == kNearCar);
+    const auto drive = [&world](std::uint64_t frame) { return scriptedInput(frame, world).drive; };
+
+    // In the car before the drive starts: no pedal, and no E.
+    CHECK(drive(kSeekStart + 2).throttle == 0.0F);
+    CHECK(drive(kSeekStart + 2).brake == 0.0F);
+    CHECK_FALSE(scriptedInput(kSeekStart + 2, world).enterExit);
+    // Full throttle, straight.
+    CHECK(drive(kDriveStart).throttle == 1.0F);
+    CHECK(drive(kDriveStart).steer == 0.0F);
+    // After 3.5 s, a hard right turn with the gas still down.
+    CHECK(drive(kDriveStart + 210).throttle == 1.0F);
+    CHECK(drive(kDriveStart + 210).steer == 1.0F);
+    // After 5 s, the brake. After 8 s, the gas and a hard left turn.
+    CHECK(drive(kDriveStart + 300).brake == 1.0F);
+    CHECK(drive(kDriveStart + 300).throttle == 0.0F);
+    CHECK(drive(kDriveStart + 480).throttle == 1.0F);
+    CHECK(drive(kDriveStart + 480).steer == -1.0F);
+    // The stop: both pedals, and E on every step.
+    for (std::uint64_t frame = kStopStart; frame < kScriptCycleFrames; ++frame) {
+        const InputState in = scriptedInput(frame, world);
+        REQUIRE(in.enterExit);
+        REQUIRE(in.drive.throttle == 1.0F);
+        REQUIRE(in.drive.brake == 1.0F);
+        REQUIRE(in.drive.steer == 0.0F);
+    }
+    // A player still in the car when the next cycle starts gets no pedals.
+    CHECK(drive(kScriptCycleFrames + 1).throttle == 0.0F);
+    CHECK_FALSE(scriptedInput(kScriptCycleFrames + 1, world).enterExit);
+}
+
+TEST_CASE("a full script cycle touches a wall, steals a car, drives it hard, and gets out") {
     SUBCASE("the test scene") {
         World world;
-        const HeadlessReport report = runHeadless(world, kScriptCycleFrames);
+        const std::vector<ParkedCar> parked = makeTestCars();
+        // Watch the run from the side. An extra check sees the world after
+        // every step, but cannot change it.
+        std::optional<std::uint64_t> gotIn;
+        std::optional<std::uint64_t> gotOut;
+        float topSpeed = 0.0F;
+        const ExtraCheck watch = [&](const World& w, std::uint64_t frame) {
+            if (const std::optional<std::size_t> car = w.playerCar()) {
+                gotIn = gotIn.value_or(frame);
+                const Vec2 from = w.previousCarPosition(*car);
+                const Vec2 to = w.carPosition(*car);
+                const float speed =
+                    std::hypot(to.x - from.x, to.y - from.y) * static_cast<float>(kSimHz);
+                topSpeed = std::max(topSpeed, speed);
+            } else if (gotIn && !gotOut) {
+                gotOut = frame;
+            }
+            return std::vector<std::string>{};
+        };
+        const HeadlessReport report = runHeadless(world, kScriptCycleFrames, watch);
         CHECK(report.ok);
+        CHECK(report.violations.empty());
         CHECK(report.wallContactFrames > 0);
+        CHECK(report.driveFrames > 0);
+        // The player got in during the seek, and out during the stop.
+        REQUIRE(gotIn);
+        REQUIRE(gotOut);
+        CHECK(*gotIn >= kSeekStart);
+        CHECK(*gotIn < kDriveStart);
+        CHECK(*gotOut >= kStopStart);
+        CHECK(*gotOut < kScriptCycleFrames);
+        CHECK_FALSE(world.playerCar().has_value());
+        // "Drive it hard": well above city speeds, but never past top speed.
+        CHECK(topSpeed > 20.0F);
+        CHECK(topSpeed <= kCarTopSpeed + kCarSpeedTolerance);
+        // The stolen car really left its parking spot.
+        const auto leftSpot = [&](std::size_t i) {
+            return std::hypot(world.carPosition(i).x - parked[i].center.x,
+                              world.carPosition(i).y - parked[i].center.y) > 10.0F;
+        };
+        CHECK(leftSpot(kNearCar));
     }
     SUBCASE("the sample city") {
         World world(sampleMap());
+        REQUIRE(world.carCount() > 0);
         const HeadlessReport report = runHeadless(world, kScriptCycleFrames);
         CHECK(report.ok);
+        CHECK(report.violations.empty());
         CHECK(report.wallContactFrames > 0);
+        CHECK(report.driveFrames > 0);
+        CHECK_FALSE(world.playerCar().has_value());
     }
 }
 
-TEST_CASE("a full script cycle with no wall contact fails") {
-    // A big empty city: the script never takes the player near its edge.
-    CityMap map;
-    map.attribution = "Map data (c) OpenStreetMap contributors, ODbL";
-    map.city.boundsMin = {-500.0F, -500.0F};
-    map.city.boundsMax = {500.0F, 500.0F};
+TEST_CASE("a full script cycle with no wall contact and no drive fails") {
+    // A big empty city with no cars: the script never takes the player near
+    // its edge, and there is no car to steal.
+    const CityMap map = emptyCity(500.0F);
 
     // One frame short of a cycle, the missing contact is not an error yet.
     World shortRun(map);
     const HeadlessReport ok = runHeadless(shortRun, kScriptCycleFrames - 1);
     CHECK(ok.ok);
     CHECK(ok.wallContactFrames == 0);
+    CHECK(ok.driveFrames == 0);
 
     World fullRun(map);
     const HeadlessReport report = runHeadless(fullRun, kScriptCycleFrames);
     CHECK_FALSE(report.ok);
     CHECK(report.framesRun == kScriptCycleFrames);
     CHECK(report.wallContactFrames == 0);
-    REQUIRE(report.violations.size() == 1);
-    CHECK(report.violations.front() == "the player never touched a solid in a full script cycle");
+    CHECK(report.driveFrames == 0);
+    REQUIRE(report.violations.size() == 2);
+    CHECK(report.violations[0] == "the player never touched a solid in a full script cycle");
+    CHECK(report.violations[1] == "the player never drove in a full script cycle");
 
     // With the rule off (main() does this for --player-at), the same run is ok.
     World freeStart(map);
@@ -137,7 +286,44 @@ TEST_CASE("a full script cycle with no wall contact fails") {
     CHECK(allowed.ok);
     CHECK(allowed.framesRun == kScriptCycleFrames);
     CHECK(allowed.wallContactFrames == 0);
+    CHECK(allowed.driveFrames == 0);
     CHECK(allowed.violations.empty());
+}
+
+TEST_CASE("a full script cycle that touches a wall but never drives fails") {
+    // A small city with no cars. The walk reaches its solid edge at once.
+    World world(emptyCity(10.0F));
+    const HeadlessReport report = runHeadless(world, kScriptCycleFrames);
+    CHECK_FALSE(report.ok);
+    CHECK(report.wallContactFrames > 0);
+    CHECK(report.driveFrames == 0);
+    REQUIRE(report.violations.size() == 1);
+    CHECK(report.violations.front() == "the player never drove in a full script cycle");
+}
+
+TEST_CASE("a car that breaks a rule fails the headless run") {
+    World world;
+    constexpr std::size_t kEastCar = 1; // on the open east-west street
+    SUBCASE("a car inside a solid before the first step") {
+        world.placeCar(kEastCar, world.buildings().front().center, 0.0F);
+        const HeadlessReport report = runHeadless(world, 600);
+        CHECK_FALSE(report.ok);
+        CHECK(report.framesRun == 0);
+        REQUIRE(report.violations.size() == 1);
+        CHECK(report.violations.front() == "before frame 0: car 1 is inside a solid");
+    }
+    SUBCASE("a car thrown faster than top speed") {
+        // Thrown west, along its street. The first step moves it too far.
+        const float tooFast = kCarTopSpeed + (2.0F * kCarSpeedTolerance);
+        world.placeCar(kEastCar, world.carPosition(kEastCar), world.carHeading(kEastCar),
+                       {-tooFast, 0.0F});
+        const HeadlessReport report = runHeadless(world, 600);
+        CHECK_FALSE(report.ok);
+        CHECK(report.framesRun == 1);
+        REQUIRE(report.violations.size() == 1);
+        CHECK(report.violations.front() == "frame 0: car 1 moves faster than top speed");
+        CHECK(toJson(report).find(R"("ok":false)") != std::string::npos);
+    }
 }
 
 TEST_CASE("a player that starts inside a solid fails before frame 0") {

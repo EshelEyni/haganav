@@ -168,13 +168,36 @@ A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` ru
 - The renderer may interpolate between the previous and current sim state.
 - Headless mode (`--headless --frames N`) runs N sim steps with no window. It must not call raylib.
   It checks world invariants and exits non-zero if any break.
-  The player follows a fixed script (`scriptedInput()`): walk a square, run a square, then run out one way and back.
-  The run out often hits a wall. Each loop runs out a different way.
-  After every step, headless mode checks the player:
+  The player follows a fixed script, `scriptedInput(frame, world)`. One cycle (`kScriptCycleFrames`) is 41 s:
+  - On foot, 22 s: walk a square, run a square, then run out one way and back.
+    The run out often hits a wall. Each cycle runs out a different way.
+  - Seek, 6 s: run straight at the nearest car, and press E once a car is within `kEnterRange` (1.5 m).
+  - Drive, 10 s: full throttle, a hard right turn at speed (the car slides), the brake (it stops, then reverses),
+    and the gas with a hard left turn. The car often hits a wall. A player still on foot keeps seeking.
+  - Stop, 3 s: both pedals, and E. The game lets the player out once the car is slower than `kMaxExitSpeed` (2 m/s).
+  The script only reads the world (is the player in a car, where are the cars). So it stays deterministic.
+  CI runs 3600 frames (60 s), so every CI run does one full cycle.
+  After every step, headless mode checks the player on foot:
   - It is never inside a solid. The player may sink up to `kSolidOverlapTolerance` (5 cm) into a wall. Box2D sweeps the walking or running player along its path (`kPlayerSafetyFactor`), so it really stops about 5 mm in. Anything deeper fails.
   - It never moves faster than a run (`fasterThanRun()`), measured by the distance it moved in the last step.
+    A moving body (a car or the crate) may push the player faster. After a push from a nearby moving body,
+    the player may move at a run plus the push speed, for 1 s (`kPushMemorySteps`).
+  - The player's controls never ask for more than a run ("player controls ask for more than a run").
+    They get the same push allowance, because after a push they start from the pushed speed.
   - It stays inside the play area, and its walk cycle stays in range.
+  While the player drives, the on-foot checks are skipped. The player's position is then the car's,
+  and the car checks cover it. The player is on foot with its body on, or in exactly one existing car with its body off.
+  After every step, headless mode also checks each car:
+  - It stays inside the play area, and its position and heading are finite.
+  - It is never inside a solid. Its box, made `kSolidOverlapTolerance` smaller on every side, must not touch one.
+    Box2D sweeps a moving car along its path (`kCarSafetyFactor`). The sweep needs Box2D's contact recycling off,
+    and the `PhysicsWorld` constructor turns it off.
+  - It never moves faster than `kCarTopSpeed` + `kCarSpeedTolerance` (30 + 3.5 m/s), measured by the distance it moved in the last step.
+  From the default start, a run of a full cycle must touch a wall on foot and drive a car.
+  Otherwise it fails with "the player never touched a solid in a full script cycle"
+  or "the player never drove in a full script cycle". With `--player-at`, `main()` prints a note instead.
 - Headless mode prints one line: `HEADLESS_RESULT`, then JSON. The JSON holds `ok`, the frame counts,
+  `wall_contact_frames` (steps on foot that touch a solid), `drive_frames` (steps in a car),
   the final `"camera":[x,y]` and `"player":[x,y]`, the test-scene `"crate"` (or `null`), and the `violations`.
 
 ### Tests
