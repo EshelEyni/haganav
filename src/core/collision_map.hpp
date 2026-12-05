@@ -134,6 +134,13 @@ private:
 // the radius or the box) counts as touching.
 [[nodiscard]] bool circleTouchesBox(Vec2 center, float radius, const TurnedBox& box);
 
+// True if two turned boxes touch. Two boxes miss each other exactly when
+// their shadows on some direction leave a gap (the "separating axis test").
+// For two boxes, only four directions can show such a gap: along and across
+// each box. So the test looks at those four. Just touching counts, and so
+// does a box with a value that is not finite.
+[[nodiscard]] bool boxTouchesBox(const TurnedBox& a, const TurnedBox& b);
+
 // The collision map of a city: its bounds, every building footprint, and
 // the solid props. Each garden wall becomes its drawn box (wallOutline).
 // Each tree and palm trunk becomes a circle as wide as the drawn trunk. Each

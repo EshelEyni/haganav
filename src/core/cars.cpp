@@ -28,6 +28,74 @@ float carReach() {
     return std::hypot(kCarHalfSize.x, kCarHalfSize.y);
 }
 
+// Cars::limitApproach() goes over the nearby cars at most this many times.
+// Two passes are enough for a circle that slides along one car. More are
+// for a circle between two cars.
+constexpr int kApproachPasses = 4;
+
+// A speed into a car this small needs no cut, in meters per second. After
+// a cut, rounding can leave a tiny speed into the car. Without this slack,
+// every pass would cut it again, and a circle that only slides along one
+// car would stop.
+constexpr float kApproachSlack = 0.001F;
+
+// How far from a circle's center a car's center can be, and the car still
+// be in the circle's way in this step.
+float approachReach(float radius, Vec2 velocity, float dt) {
+    return radius + (std::hypot(velocity.x, velocity.y) * dt) + carReach();
+}
+
+// True if `b` is within `reach` of `a`. "Not within" on purpose: a NaN
+// distance is never within, so a broken place stops nothing.
+bool within(Vec2 a, Vec2 b, float reach) {
+    const float dx = a.x - b.x;
+    const float dy = a.y - b.y;
+    return (dx * dx) + (dy * dy) <= reach * reach;
+}
+
+// The cut of Cars::limitApproach(), against the cars in `near`.
+Vec2 limitAgainst(std::span<const TurnedBox> near, Vec2 center, float radius, Vec2 velocity,
+                  float dt) {
+    // Slows the part of the velocity that heads into one car. Returns true
+    // if it had to.
+    const auto limit = [center, radius, dt, &velocity](const TurnedBox& box) {
+        const Vec2 nearest = nearestOnBox(center, box);
+        const Vec2 away{center.x - nearest.x, center.y - nearest.y};
+        const float distance = std::hypot(away.x, away.y);
+        if (!(distance > 0.0F)) {
+            return false; // the center is inside the car: Box2D pushes it out
+        }
+        // A unit vector that points from the car to the circle.
+        const Vec2 out{away.x / distance, away.y / distance};
+        // How fast the circle heads into the car, and how fast it may: just
+        // fast enough to close the gap in this step, and no more.
+        const float inward = -((velocity.x * out.x) + (velocity.y * out.y));
+        const float allowed = std::max(distance - radius, 0.0F) / dt;
+        if (!(inward > allowed + kApproachSlack)) {
+            return false;
+        }
+        const float cut = inward - allowed;
+        velocity = {velocity.x + (out.x * cut), velocity.y + (out.y * cut)};
+        return true;
+    };
+    // The cut for one car slides the circle along that car's side. Between
+    // two cars, that slide can head into the other car, which was already
+    // checked. So go over the cars again, until a pass cuts nothing. A
+    // circle that still needs a cut after kApproachPasses passes is wedged
+    // between cars, and it stops.
+    for (int pass = 0; pass < kApproachPasses; ++pass) {
+        // Every car gets its cut, so no || that would stop at the first.
+        bool cutAny = false;
+        for (const TurnedBox& box : near) {
+            cutAny = limit(box) || cutAny;
+        }
+        if (!cutAny) {
+            return velocity;
+        }
+    }
+    return Vec2{};
+}
+
 // Gives a new car body the sweep settings that every car shares, so a fast
 // car stops at a wall or a person instead of sinking in.
 void makeCarSafe(PhysicsWorld& physics, b2BodyId body) {
@@ -105,11 +173,16 @@ void Cars::keep(const PhysicsWorld& physics, Car car) {
     cars_.push_back(car);
 }
 
-void Cars::activate(PhysicsWorld& physics, std::size_t i, Vec2 at, float heading,
+bool Cars::activate(PhysicsWorld& physics, std::size_t i, Vec2 at, float heading,
                     std::uint32_t look) {
     Car& car = cars_.at(i);
     if (!car.traffic) {
-        return; // a parked car is always on
+        return false; // a parked car is always on
+    }
+    // teleport() skips a value that is not finite. The car would then turn
+    // on wherever it waited, so refuse it here and leave the car off.
+    if (!isFinite(at) || !std::isfinite(heading)) {
+        return false;
     }
     car.active = true;
     car.look = look;
@@ -119,6 +192,7 @@ void Cars::activate(PhysicsWorld& physics, std::size_t i, Vec2 at, float heading
     physics.teleport(car.body, at, heading);
     physics.setEnabled(car.body, true);
     place(physics, i, at, heading, {});
+    return true;
 }
 
 void Cars::deactivate(PhysicsWorld& physics, std::size_t i) {
@@ -285,6 +359,23 @@ bool Cars::touches(Vec2 center, float radius) const {
     });
 }
 
+bool Cars::touchesBox(const TurnedBox& box) const {
+    if (!isFinite(box.center) || !isFinite(box.halfSize) || !std::isfinite(box.heading)) {
+        return true; // a broken box is never called free
+    }
+    // The same cheap test first as in touches(), with the circle around the
+    // box: every point of the box lies inside it.
+    const float reach = std::hypot(box.halfSize.x, box.halfSize.y) + carReach();
+    return std::ranges::any_of(cars_, [&box, reach](const Car& car) {
+        const float dx = box.center.x - car.position.x;
+        const float dy = box.center.y - car.position.y;
+        if ((dx * dx) + (dy * dy) > reach * reach || !car.active) {
+            return false;
+        }
+        return boxTouchesBox(box, TurnedBox{car.position, kCarHalfSize, car.heading});
+    });
+}
+
 float Cars::overlapDepth(Vec2 center, float radius) const {
     if (!isFinite(center) || !std::isfinite(radius)) {
         return std::numeric_limits<float>::quiet_NaN();
@@ -406,35 +497,62 @@ Vec2 Cars::limitApproach(Vec2 center, float radius, Vec2 velocity, float dt) con
     if (!(dt > 0.0F)) {
         return velocity; // no time, no move: nothing to stop
     }
-    // A car farther than this cannot be reached in this step.
-    const float reach = radius + (std::hypot(velocity.x, velocity.y) * dt) + carReach();
+    // A car farther than this cannot be reached in this step. A cut only
+    // ever slows the circle, so this stays true after every cut.
+    const float reach = approachReach(radius, velocity, dt);
+    // The cars within reach, found once.
+    std::vector<TurnedBox> near;
     for (const Car& car : cars_) {
-        const float dx = center.x - car.position.x;
-        const float dy = center.y - car.position.y;
         // "Not within" also skips a NaN distance: there is nothing to stop.
         // An inactive car is out of the world, so it stops nobody.
-        if (!((dx * dx) + (dy * dy) <= reach * reach) || !car.active) {
-            continue;
-        }
-        const Vec2 nearest =
-            nearestOnBox(center, TurnedBox{car.position, kCarHalfSize, car.heading});
-        const Vec2 away{center.x - nearest.x, center.y - nearest.y};
-        const float distance = std::hypot(away.x, away.y);
-        if (!(distance > 0.0F)) {
-            continue; // the center is inside the car: Box2D pushes it out
-        }
-        // A unit vector that points from the car to the circle.
-        const Vec2 out{away.x / distance, away.y / distance};
-        // How fast the circle heads into the car, and how fast it may: just
-        // fast enough to close the gap in this step, and no more.
-        const float inward = -((velocity.x * out.x) + (velocity.y * out.y));
-        const float allowed = std::max(distance - radius, 0.0F) / dt;
-        if (inward > allowed) {
-            const float cut = inward - allowed;
-            velocity = {velocity.x + (out.x * cut), velocity.y + (out.y * cut)};
+        if (car.active && within(center, car.position, reach)) {
+            near.push_back(TurnedBox{car.position, kCarHalfSize, car.heading});
         }
     }
-    return velocity;
+    return limitAgainst(near, center, radius, velocity, dt);
+}
+
+void Cars::limitApproaches(std::span<const Vec2> centers, float radius, std::span<Vec2> velocities,
+                           float dt) const {
+    const std::size_t count = std::min(centers.size(), velocities.size());
+    if (!(dt > 0.0F) || count == 0) {
+        return;
+    }
+    // The box around every circle, grown by its reach, as in
+    // overlapDepths(). A car outside it is out of reach of every circle. A
+    // circle with a value that is not finite reaches no car, as in
+    // limitApproach(), so it stays out of the box.
+    constexpr float kInf = std::numeric_limits<float>::infinity();
+    Vec2 low{kInf, kInf};
+    Vec2 high{-kInf, -kInf};
+    for (std::size_t k = 0; k < count; ++k) {
+        const float reach = approachReach(radius, velocities[k], dt);
+        if (!isFinite(centers[k]) || !std::isfinite(reach)) {
+            continue;
+        }
+        low = {std::min(low.x, centers[k].x - reach), std::min(low.y, centers[k].y - reach)};
+        high = {std::max(high.x, centers[k].x + reach), std::max(high.y, centers[k].y + reach)};
+    }
+    // One pass over all the cars keeps the few inside the box.
+    std::vector<TurnedBox> inBox;
+    for (const Car& car : cars_) {
+        const Vec2 p = car.position;
+        if (car.active && p.x >= low.x && p.x <= high.x && p.y >= low.y && p.y <= high.y) {
+            inBox.push_back(TurnedBox{p, kCarHalfSize, car.heading});
+        }
+    }
+    // Then each circle only looks at those.
+    std::vector<TurnedBox> near;
+    for (std::size_t k = 0; k < count; ++k) {
+        const float reach = approachReach(radius, velocities[k], dt);
+        near.clear();
+        for (const TurnedBox& box : inBox) {
+            if (within(centers[k], box.center, reach)) {
+                near.push_back(box);
+            }
+        }
+        velocities[k] = limitAgainst(near, centers[k], radius, velocities[k], dt);
+    }
 }
 
 } // namespace haganav::core

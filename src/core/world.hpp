@@ -12,6 +12,7 @@
 #include "core/people/pedestrians.hpp"
 #include "core/physics_world.hpp"
 #include "core/player.hpp"
+#include "core/traffic/traffic.hpp"
 #include "core/walk_cycle.hpp"
 
 #include <cstddef>
@@ -57,11 +58,13 @@ inline constexpr float kSolidOverlapTolerance = 0.05F;
 // The whole game state. It runs in one of two modes:
 // - Test scene: some box buildings, walls, a few parked cars, and one
 //   bouncing physics crate.
-// - City: a loaded city map with its parked cars (placeParkedCars()) and
-//   its pedestrians (Pedestrians). The player can walk the whole map.
+// - City: a loaded city map with its parked cars (placeParkedCars()), its
+//   AI traffic (Traffic) and its pedestrians (Pedestrians). The player can
+//   walk the whole map.
 // In both, the player walks on foot and can get into any parked car with E.
 // The camera follows the player, or the car the player drives. Both also
 // hold a pool of kMaxTrafficCars traffic cars, all inactive at the start.
+// In a city, the traffic turns them on and drives them.
 class World {
 public:
     // The test scene.
@@ -76,9 +79,10 @@ public:
     // Advances the world by exactly one fixed simulation step:
     // E first gets the player in or out of a car. Then the input sets the
     // velocity of the player on foot, or drives the player's car. In a
-    // city, pedestrians far from the camera leave, new ones appear, and each
-    // one's brain picks a velocity. Then physics moves everything, and the
-    // camera glides toward the player.
+    // city, AI cars and pedestrians far from the camera leave, new ones
+    // appear, each AI car's agent drives it, and each person's brain picks
+    // a velocity. Then physics moves everything, and the camera glides
+    // toward the player.
     // While the player drives, the camera looks a little ahead of the car
     // and rises as it speeds up (see "The driving camera" in camera_rig.hpp).
     // In free camera the move input pans the camera. The player gets no move
@@ -200,8 +204,28 @@ public:
     // Turns traffic car `i` on, standing still at `at`, or off again (see
     // Cars::activate() and Cars::deactivate()). Neither does anything for a
     // parked car. Like placeCar(), activateCar() does not check for solids.
+    // In a city the traffic turns pool cars on and off by itself. A car
+    // turned on here has no AI driver, so it stands still with its parking
+    // brake on. It still leaves once it is far from the camera.
     void activateCar(std::size_t i, Vec2 at, float heading, std::uint32_t look);
     void deactivateCar(std::size_t i);
+
+    // Turns car `i`'s body on or off, and leaves the car's active flag as
+    // it is. The game never does this. Tests use it to break the rule that
+    // the two agree (see Cars::bodyProblem()).
+    void setCarBodyOn(std::size_t i, bool on);
+
+    // The AI traffic. Only a city has it (see Traffic).
+    // How many traffic cars are in the world now.
+    [[nodiscard]] std::size_t activeTrafficCount() const;
+    // True if the city has a usable lane, so AI cars can appear somewhere.
+    // The test scene has none.
+    [[nodiscard]] bool hasTrafficLanes() const { return traffic_ && traffic_->hasLanes(); }
+    // True if car `i` is an AI car whose agent gave up (see
+    // TrafficAgent::stranded). It holds still until it is out of view.
+    [[nodiscard]] bool trafficStranded(std::size_t i) const {
+        return traffic_ && traffic_->stranded(i);
+    }
 
     // The pedestrians, now and one step ago, so the renderer can
     // interpolate (see Pedestrians). Only a city has them: the pool holds
@@ -287,6 +311,9 @@ private:
     // Adds the car invariants to `broken` (see checkInvariants()).
     void checkCars(std::vector<std::string>& broken) const;
 
+    // Adds the AI traffic invariants to `broken` (see checkInvariants()).
+    void checkTraffic(std::vector<std::string>& broken) const;
+
     // Adds the pedestrian invariants to `broken` (see checkInvariants()).
     void checkPedestrians(std::vector<std::string>& broken) const;
 
@@ -317,11 +344,24 @@ private:
     // One step of everything that moves, around the physics step. This is
     // the one place that steps physics:
     // 1. Before it, every mover gets its velocity: the player on foot (from
-    //    `walk` and `run`) or the player's car (from `drive`), every other
-    //    car, and the pedestrians.
+    //    `walk` and `run`) or the player's car (from `drive`), the AI cars,
+    //    every other car, and the pedestrians.
     // 2. Box2D moves them all at once.
     // 3. After it, each one reads where it went.
     void stepMovers(Vec2 walk, bool run, DriveInput drive);
+
+    // The AI traffic, before the physics step: AI cars leave and appear
+    // around the camera focus, and each one's agent adds its input to
+    // `drivers`. Does nothing in the test scene.
+    void driveTraffic(std::vector<Cars::Driver>& drivers);
+
+    // Everyone the traffic must look out for, now (see TrafficSurroundings).
+    [[nodiscard]] TrafficSurroundings trafficSurroundings() const;
+
+    // The pedestrians, before the physics step: people leave and appear
+    // around the camera focus, and each one's brain sets their velocity.
+    // Does nothing in the test scene.
+    void movePedestrians();
 
     // The player on foot, before the physics step: the controls set the
     // body's velocity and the facing.
@@ -359,7 +399,9 @@ private:
     // The car the player drives. Its body is in cars_, so this is only its
     // index there.
     std::optional<std::size_t> playerCar_;
-    // Only a city has pedestrians. The test scene leaves this empty.
+    // Only a city has AI traffic and pedestrians. The test scene leaves
+    // both empty.
+    std::optional<Traffic> traffic_;
     std::optional<Pedestrians> pedestrians_;
     Vec2 areaMin_{-kTestAreaHalfSize, -kTestAreaHalfSize};
     Vec2 areaMax_{kTestAreaHalfSize, kTestAreaHalfSize};

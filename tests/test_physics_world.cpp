@@ -445,3 +445,31 @@ TEST_CASE("bad body ids and bad numbers give NaN or false and change nothing") {
     CHECK(physics.bodyCount() == 1);
     CHECK(physics.shapeCount() == 1);
 }
+
+TEST_CASE("touchesAnything is true for two bodies that touch, and false apart or off") {
+    PhysicsWorld physics;
+    const b2BodyId car = physics.addCarBody({0.0F, 0.0F}, 0.0F, kCarHalfSize, kCarDensity, true);
+    const b2BodyId other = physics.addCarBody({10.0F, 0.0F}, 0.0F, kCarHalfSize, kCarDensity, true);
+    physics.step(kStep);
+    CHECK_FALSE(physics.touchesAnything(car)); // 10 m apart
+    CHECK_FALSE(physics.touchesAnything(other));
+
+    // End to end: they touch.
+    physics.teleport(other, {2.0F * kCarHalfSize.x, 0.0F}, 0.0F);
+    physics.step(kStep);
+    CHECK(physics.touchesAnything(car));
+    CHECK(physics.touchesAnything(other));
+
+    // Turned off, a body has no contacts, and its old partner loses one.
+    physics.setEnabled(other, false);
+    physics.step(kStep);
+    CHECK_FALSE(physics.touchesAnything(car));
+    CHECK_FALSE(physics.touchesAnything(other));
+
+    // A static wall counts too.
+    physics.addStaticBox({0.0F, kCarHalfSize.y + 0.5F}, {5.0F, 0.5F});
+    physics.step(kStep);
+    CHECK(physics.touchesAnything(car));
+    // A body that is not in this world touches nothing.
+    CHECK_FALSE(physics.touchesAnything(b2BodyId{}));
+}
