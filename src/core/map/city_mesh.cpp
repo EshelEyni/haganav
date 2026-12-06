@@ -523,15 +523,9 @@ std::optional<std::vector<Vec2>> insetRing(std::span<const Vec2> ring, float ins
 }
 
 void MeshData::addTriangle(Vec3 a, Vec3 b, Vec3 c, Rgba color) {
-    positions.push_back(a);
-    positions.push_back(b);
-    positions.push_back(c);
-    uvs.push_back(Vec2{});
-    uvs.push_back(Vec2{});
-    uvs.push_back(Vec2{});
-    colors.push_back(color);
-    colors.push_back(color);
-    colors.push_back(color);
+    positions.insert(positions.end(), {a, b, c});
+    uvs.insert(uvs.end(), 3, Vec2{});
+    colors.insert(colors.end(), {color, color, color});
 }
 
 void MeshData::addTriangle(const Vertex& a, const Vertex& b, const Vertex& c) {
