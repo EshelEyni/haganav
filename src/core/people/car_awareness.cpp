@@ -71,6 +71,9 @@ bool boxReachesBox(const TurnedBox& moving, Vec2 velocity, const TurnedBox& stil
         !std::isfinite(seconds)) {
         return true;
     }
+    // No time back into the past: a box that touches now touches at 0 s,
+    // whether it moves or not.
+    seconds = std::max(seconds, 0.0F);
     // The separating axis test, as in boxTouchesBox(): two boxes miss each
     // other exactly when their shadows leave a gap on one of four axes.
     // Here one box moves. On each axis its shadow slides at a steady speed,

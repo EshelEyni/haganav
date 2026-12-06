@@ -49,8 +49,9 @@ inline constexpr float kCrossingLookAhead = 4.0F; // seconds
 
 // True if box `moving` touches box `still` at some moment from now until
 // `seconds` from now, while it moves on at `velocity` and does not turn.
-// Touching now counts, and so does just touching. A value that is not
-// finite counts as touching, so a broken car never looks safe.
+// Touching now counts, and so does just touching. A negative `seconds`
+// counts as 0: then only touching now counts. A value that is not finite
+// counts as touching, so a broken car never looks safe.
 [[nodiscard]] bool boxReachesBox(const TurnedBox& moving, Vec2 velocity, const TurnedBox& still,
                                  float seconds);
 

@@ -73,6 +73,11 @@ TEST_CASE("a box that moves reaches another box only within the time asked") {
     const TurnedBox on{{0.0F, 2.0F}, kCarHalfSize, 0.0F};
     CHECK(boxReachesBox(on, {}, still, 4.0F));
     CHECK(boxReachesBox(on, {20.0F, 0.0F}, still, 0.0F));
+    // A negative time counts as 0 s: touching now still counts, and a box
+    // that would only get there later does not.
+    CHECK(boxReachesBox(on, {}, still, -1.0F));
+    CHECK(boxReachesBox(on, {20.0F, 0.0F}, still, -1.0F));
+    CHECK_FALSE(boxReachesBox(car, {10.0F, 0.0F}, still, -1.0F));
     // A car that comes at it at an angle, from the south-west, gets there.
     const TurnedBox slanted{{-20.0F, -20.0F}, kCarHalfSize, kPi / 4.0F};
     CHECK(boxReachesBox(slanted, {7.0F, 7.0F}, still, 4.0F));

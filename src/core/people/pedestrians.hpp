@@ -85,7 +85,11 @@ inline constexpr float kPushedSpeed = 1.0F; // meters per second
 inline constexpr int kPushedMemorySteps = 2 * kSimHz;
 
 // After a knockdown, the same person cannot be knocked down again for this
-// many steps (2 s). A car that keeps pushing them only pushes.
+// many steps (2 s).
+// Today this limit never acts on its own. A knocked person lies down for
+// kDownSeconds (3 s), longer than the limit, and a person who lies down
+// cannot be knocked down again. The limit keeps the 2 s rule true if the
+// time on the ground ever gets shorter than 2 s.
 inline constexpr int kKnockCooldownSteps = 2 * kSimHz;
 
 // A person who walks, waits or crosses stays this close to the network. A
