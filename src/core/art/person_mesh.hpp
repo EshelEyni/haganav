@@ -11,6 +11,8 @@
 #include "core/map/city_mesh.hpp"
 #include "core/math.hpp"
 
+#include <cstddef>
+
 namespace haganav::core {
 
 // The person's size, in meters. The shoulders, with the arms, are as wide
@@ -18,6 +20,12 @@ namespace haganav::core {
 // is drawn bigger than this (see kPlayerFigureScale in core/player_scale.hpp).
 inline constexpr float kPersonHeight = 1.75F;
 inline constexpr float kPersonShoulderWidth = 0.6F;
+
+// How many triangles one person has: 12 for each of the 8 box-shaped parts
+// (a trouser leg, a shoe, a sleeve or a forearm), and 28 for each of the 5
+// eight-sided parts of the trunk and the head. A renderer can size its GPU
+// buffer with it.
+inline constexpr std::size_t kPersonTriangles = (8 * 12) + (5 * 28);
 
 // The colors of one person.
 struct PersonColors {
@@ -59,6 +67,29 @@ inline constexpr PersonColors kPlayerColors{
 // drawn at full brightness, as on a standing person.
 [[nodiscard]] MeshData buildTippedPersonMesh(float walkPhase, float stride,
                                              const PersonColors& colors, float tipBack);
+
+// What a person looks like and how it stands: the inputs of
+// buildTippedPersonMesh(), for addPlacedPerson().
+struct PersonShape {
+    float walkPhase = 0.0F;
+    float stride = 0.0F;
+    PersonColors colors;
+    float tipBack = 0.0F;
+};
+
+// Where a person stands in the world: the inputs of placeMesh(), for
+// addPlacedPerson().
+struct PersonPlacement {
+    Vec2 position;
+    float facing = 0.0F;
+    float scale = 1.0F;
+};
+
+// Adds a person, placed in the world, to the end of `mesh`. It adds exactly
+// the triangles of placeMesh(buildTippedPersonMesh(...), ...) with the same
+// inputs. But it makes no mesh in between and copies nothing. It is for a
+// crowd that is built again every frame.
+void addPlacedPerson(MeshData& mesh, const PersonShape& shape, const PersonPlacement& placement);
 
 // Puts a mesh from a person's own space into the world: grown by `scale`,
 // turned to `facing` and moved to stand at `position`. Facing is in

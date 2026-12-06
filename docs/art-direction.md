@@ -170,6 +170,14 @@ No sprite, art, character or pose comes from another game.
 - Shadows: pedestrians cast no sun shadow, like the player.
 - Under a tree canopy a pedestrian is hidden, as a parked car is (#77). It gets no faint copy.
   Only the player and the player's car get one.
+- Near a wall: a person who is knocked down lies flat about 2.3 m long, so the head could land inside a building.
+  So the figure turns as it falls, the smallest turn that keeps it clear: 45, 90, 135 or 180 degrees.
+  It turns back as the person gets up. In a gap too narrow for any way, the person only tips as far as fits.
+- Only the pedestrians in view are drawn: at most 60, the ones closest to the middle of the view.
+  All of them go into one mesh each frame.
+- Far out, when the view is taller than 300 m (a camera about 280 m up), no pedestrian is drawn.
+  A person is then under 3 pixels wide. Higher up, the corners of the view would also reach the ring where people appear,
+  so they would pop in and out in plain view.
 
 ## Cars
 
@@ -196,9 +204,9 @@ No model, sprite, name or look comes from another game. No car shows a real bran
   The stripe goes away when the player gets out. So only the car the player drives ever shows the accent.
 - Shadows: every car casts a sun shadow into the one shadow mask, by the rule in [Light and shadow](#light-and-shadow).
   The player's car casts one too. Only the player on foot has no shadow.
-- Draw order: the city and its shadow mask first, then the parked cars, then the player's car,
+- Draw order: the city and its shadow mask first, then the parked cars, then the pedestrians, then the player's car,
   then the player, then the faint copy of the player's car.
-  Cars are drawn after the mask is blended, like the player. So no shadow falls on a car.
+  Cars and pedestrians are drawn after the mask is blended, like the player. So no shadow falls on them.
 - Under a tree canopy, the player's car shows as a faint copy at half opacity, like the player on foot.
   The copy is drawn last, with its own depth. So its hidden inner faces, such as the cabin floor, never show through.
   Where the car is in plain view, the copy lands on the same faces in the same colors, so it changes nothing there.

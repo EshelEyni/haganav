@@ -239,3 +239,45 @@ TEST_CASE("a tipped person turns back on its feet and stays a closed solid") {
     }
     CHECK(lowestX == doctest::Approx(-kPersonHeight).epsilon(0.01));
 }
+
+TEST_CASE("addPlacedPerson adds exactly what placeMesh(buildTippedPersonMesh()) makes") {
+    constexpr float kHalfPi = std::numbers::pi_v<float> / 2.0F;
+    MeshData crowd;
+    MeshData expected;
+    for (int i = 0; i < 12; ++i) {
+        const auto f = static_cast<float>(i);
+        // Walking, running and standing, upright and tipped, at many
+        // facings, places and sizes.
+        const PersonShape shape{.walkPhase = 0.09F * f,
+                                .stride = (i % 3 == 0) ? 0.0F : 0.6F * static_cast<float>(i % 3),
+                                .colors = kPlayerColors,
+                                .tipBack = (i % 4 == 0) ? 0.0F : kHalfPi * 0.25F * f / 3.0F};
+        const PersonPlacement at{.position = {(3.0F * f) - 7.0F, 11.0F - f},
+                                 .facing = (0.7F * f) - 2.0F,
+                                 .scale = 1.0F + (0.1F * f)};
+        addPlacedPerson(crowd, shape, at);
+
+        const MeshData one = placeMesh(
+            buildTippedPersonMesh(shape.walkPhase, shape.stride, shape.colors, shape.tipBack),
+            at.position, at.facing, at.scale);
+        expected.positions.insert(expected.positions.end(), one.positions.begin(),
+                                  one.positions.end());
+        expected.uvs.insert(expected.uvs.end(), one.uvs.begin(), one.uvs.end());
+        expected.colors.insert(expected.colors.end(), one.colors.begin(), one.colors.end());
+    }
+    // Every person went to the end of the mesh, after the ones before it.
+    // And each one matches to the last bit.
+    CHECK(sameMesh(crowd, expected));
+    CHECK(crowd.uvs.size() == expected.uvs.size());
+}
+
+TEST_CASE("every person has kPersonTriangles triangles") {
+    // A renderer sizes its GPU buffer with kPersonTriangles. So no pose may
+    // have more.
+    for (const float phase : {0.0F, 0.2F, 0.45F, 0.8F}) {
+        for (const float tip : {0.0F, 0.6F, std::numbers::pi_v<float> / 2.0F}) {
+            CHECK(buildTippedPersonMesh(phase, kRunStride, kPlayerColors, tip).triangleCount() ==
+                  kPersonTriangles);
+        }
+    }
+}

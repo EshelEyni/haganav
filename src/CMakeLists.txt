@@ -36,6 +36,7 @@ add_library(haganav_core STATIC
     core/options.cpp
     core/people/car_awareness.cpp
     core/people/pedestrian_figures.cpp
+    core/people/pedestrians_in_view.cpp
     core/people/pedestrians.cpp
     core/people/walk_network.cpp
     core/people/walker.cpp
