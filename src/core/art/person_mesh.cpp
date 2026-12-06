@@ -192,6 +192,9 @@ Vec3 placePoint(Vec3 p, Vec2 position, float c, float s, float scale) {
 // copy of this function, and the compiler can inline the lambda.
 template <typename Place>
 void addFaces(MeshData& mesh, std::span<const Face> faces, const Place& place) {
+    // Make room for every corner first, then write each one in its place.
+    // That is faster than push_back(), which checks for room every time.
+    // A triangle with no area is left out, so the end trims what is unused.
     const std::size_t start = mesh.positions.size();
     const std::size_t corners = 3 * faces.size();
     mesh.positions.resize(start + corners);
@@ -291,11 +294,13 @@ Faces buildFaces(float walkPhase, float stride, const PersonColors& colors, floa
     addLeg(faces, 1.0F, legAngle, colors);
     const std::size_t leftLegEnd = faces.size();
     addLeg(faces, -1.0F, -legAngle, colors);
-    const std::span<const Face> all = faces;
     // A long stride lifts both feet a little off the ground. Lower the whole
     // body until the lower foot stands on the ground again. So the body dips
     // at the widest step and rises as the legs pass, as a walking body does.
-    const float drop = std::min(lowestOf(all.first(leftLegEnd)), lowestOf(all.subspan(leftLegEnd)));
+    // The span is used at once, before more faces are added.
+    const std::span<const Face> legs = faces;
+    const float drop =
+        std::min(lowestOf(legs.first(leftLegEnd)), lowestOf(legs.subspan(leftLegEnd)));
     addTrunk(faces, colors);
     addArm(faces, 1.0F, -armAngle, colors);
     addArm(faces, -1.0F, armAngle, colors);
