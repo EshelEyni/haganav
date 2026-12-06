@@ -6,7 +6,9 @@
 // People appear on the sidewalks in a ring around the camera, out of view,
 // and leave once they are far away (spawn_ring.hpp). In each step the brain
 // picks a velocity and Box2D moves the body. So people bump into walls,
-// cars, the player and each other.
+// cars, the player and each other. People wait at crossings for the cars,
+// step out of the way of a fast car or the running player, and a car that
+// hits them fast knocks them down (car_awareness.hpp).
 //
 // The PhysicsWorld owns the bodies. Like Cars, this class keeps only their
 // ids, so it gets the PhysicsWorld as a parameter whenever it needs a body.
@@ -16,6 +18,7 @@
 #include "core/art/mulberry32.hpp"
 #include "core/fixed_timestep.hpp"
 #include "core/math.hpp"
+#include "core/people/car_awareness.hpp"
 #include "core/people/walk_network.hpp"
 #include "core/people/walker.hpp"
 #include "core/physics_world.hpp"
@@ -81,6 +84,10 @@ inline constexpr float kPushedSpeed = 1.0F; // meters per second
 // A push excuses a person for being off the sidewalk this long.
 inline constexpr int kPushedMemorySteps = 2 * kSimHz;
 
+// After a knockdown, the same person cannot be knocked down again for this
+// many steps (2 s). A car that keeps pushing them only pushes.
+inline constexpr int kKnockCooldownSteps = 2 * kSimHz;
+
 // A person who walks, waits or crosses stays this close to the network. A
 // person walks kKeepRight (0.4 m) off the line, so this leaves 0.4 m spare.
 inline constexpr float kSidewalkReach = 0.8F; // meters
@@ -100,6 +107,19 @@ public:
     // belongs to the person at centers[k] (see Cars::limitApproaches()).
     using LimitMoves =
         std::function<void(std::span<const Vec2> centers, std::span<Vec2> velocities)>;
+
+    // What the people see of the cars and the player in one step (#198).
+    struct Lookout {
+        // Every car that moves in this step: its box now, and the velocity
+        // it moves at.
+        std::span<const CarView> cars;
+        // The player on foot, as a threat. nullopt while the player drives:
+        // the player's car is in `cars` then.
+        std::optional<Threat> player;
+        // True if an active car's box touches the box, moving or not. A car
+        // left standing on a crossing blocks it. An empty test finds no car.
+        std::function<bool(const TurnedBox&)> carTouches;
+    };
 
     // Adds one body for each of the kMaxPedestrians slots to `physics`. Every
     // slot starts inactive, with its body turned off at `restSpot`. Box2D
@@ -148,14 +168,27 @@ public:
     // far from `view.center`, adds new ones in the spawn ring, and gives
     // each active person the velocity their brain asks for, after `limit`
     // has slowed it.
+    // The brain sees the threats near the person (threatsNear()). A person
+    // who waits at a crossing sees it clear when no car touches its strip
+    // (`lookout.carTouches`) and none is coming (carComing()). A person
+    // that afterStep() found knocked down falls.
     // On the first call the pool fills up at once, from kFirstFillInner
     // out. Later calls add at most kMaxSpawnsPerStep people.
     void beforeStep(PhysicsWorld& physics, SpawnView view, const Blocked& blocked,
-                    const LimitMoves& limit, float dt);
+                    const LimitMoves& limit, const Lookout& lookout, float dt);
 
     // Call it just after the physics step. It reads where each active body
     // went, moves the walk cycles on, and notes who was pushed.
-    void afterStep(const PhysicsWorld& physics, float dt);
+    // It also checks each person against `cars`: their boxes after the
+    // step, with the velocities they had in it. A car that hit a person
+    // faster than kKnockSpeed (see knocksDown()) knocks them down, unless
+    // they lie down already or fell less than kKnockCooldownSteps ago.
+    // The person's own speed in that check is how fast they really moved
+    // in the step before.
+    void afterStep(const PhysicsWorld& physics, std::span<const CarView> cars, float dt);
+
+    // How many knockdowns there have been since the pool was made.
+    [[nodiscard]] std::uint64_t knockdowns() const { return knockdowns_; }
 
     // Moves active person `i` at once to `at` and stops them. Like
     // World::placePlayer(), it does not check for solids. The brain notices
@@ -200,7 +233,14 @@ private:
         WalkState walk;
         WalkState previousWalk;
         Vec2 control; // the velocity the brain asked for in the last step
+        // The velocity the body really had in the step before the last one:
+        // how far it moved, over the step's time. The knock check uses it.
+        Vec2 motion;
         int pushedStepsLeft = 0;
+        // A car knocked the person down in the last step. The brain hears
+        // of it in the next one.
+        bool knocked = false;
+        int knockStepsLeft = 0; // until the next knockdown may happen
     };
 
     // The lines where people may appear: every sidewalk and corner link.
@@ -222,6 +262,9 @@ private:
     // True if the person in `slot` stands still in Return, because no
     // network point is within kReturnReach.
     [[nodiscard]] bool gaveUp(const Slot& slot) const;
+    // True if no car stands on crossing link `link` and none is coming. A
+    // link that is not a crossing, or out of range, is clear.
+    [[nodiscard]] bool crossingClear(std::size_t link, const Lookout& lookout) const;
 
     WalkNetwork network_;
     SpawnLines spawnLines_;
@@ -229,6 +272,7 @@ private:
     // Picks where people appear and who they are.
     Mulberry32 rng_{kPedestrianSeed};
     bool filled_ = false; // true once the first step filled the pool
+    std::uint64_t knockdowns_ = 0;
     // The center and ring of the last spawn and despawn pass.
     Vec2 spawnCenter_;
     SpawnRing ring_;

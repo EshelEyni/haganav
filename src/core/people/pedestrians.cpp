@@ -1,6 +1,8 @@
 #include "core/people/pedestrians.hpp"
 
 #include "core/art/mulberry32.hpp"
+#include "core/math.hpp"
+#include "core/people/car_awareness.hpp"
 #include "core/people/pedestrian_size.hpp"
 #include "core/people/walk_network.hpp"
 #include "core/people/walker.hpp"
@@ -11,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -70,7 +73,7 @@ float Pedestrians::controlSpeed(std::size_t i) const {
 }
 
 void Pedestrians::beforeStep(PhysicsWorld& physics, SpawnView view, const Blocked& blocked,
-                             const LimitMoves& limit, float dt) {
+                             const LimitMoves& limit, const Lookout& lookout, float dt) {
     for (Slot& slot : slots_) {
         slot.previousPosition = slot.position;
         slot.previousFacing = slot.facing;
@@ -90,15 +93,25 @@ void Pedestrians::beforeStep(PhysicsWorld& physics, SpawnView view, const Blocke
         filled_ = true;
     }
 
-    // In this step nothing threatens anyone, every crossing is clear, and
-    // nobody is knocked down. #198 fills these in.
-    const WalkerSurroundings around{};
+    // The fast cars and the running player, found once for everyone. Each
+    // person then keeps the ones near them. One vector holds each person's
+    // threats in turn, so its memory is reused.
+    const std::vector<ThreatSource> sources = threatSources(lookout.cars, lookout.player);
+    std::vector<Threat> threats;
     std::vector<Vec2> places;
     std::vector<Vec2> controls;
     for (Slot& slot : slots_) {
         if (!slot.active) {
             continue;
         }
+        threatsNear(sources, slot.position, threats);
+        WalkerSurroundings around{.threats = threats, .knocked = slot.knocked};
+        // Only a person who waits at a crossing asks if it is clear. The
+        // test looks at every car, so the others skip it.
+        if (slot.walker.state == WalkerState::WaitToCross) {
+            around.crossingClear = crossingClear(slot.walker.link, lookout);
+        }
+        slot.knocked = false; // the brain hears of a knock once
         slot.control = stepWalker(slot.walker, network_, slot.position, around, slot.rng, dt);
         slot.facing = slot.walker.facing;
         places.push_back(slot.position);
@@ -125,7 +138,8 @@ void Pedestrians::beforeStep(PhysicsWorld& physics, SpawnView view, const Blocke
     }
 }
 
-void Pedestrians::afterStep(const PhysicsWorld& physics, float dt) {
+void Pedestrians::afterStep(const PhysicsWorld& physics, std::span<const CarView> cars,
+                            float dt) {
     for (Slot& slot : slots_) {
         if (!slot.active) {
             continue;
@@ -147,7 +161,41 @@ void Pedestrians::afterStep(const PhysicsWorld& physics, float dt) {
         } else if (slot.pushedStepsLeft > 0) {
             --slot.pushedStepsLeft;
         }
+        // A car that hit the person fast knocks them down. Their own speed
+        // is how fast they really moved in the step before this one. Not
+        // this step: the hit itself has already pushed them along. And not
+        // the speed their controls asked for: a car that keeps pushing a
+        // person moves them at its own speed, so it only pushes them.
+        // A person who lies down already stays down: the brain ignores a
+        // new knock then, so it does not count either.
+        if (slot.knockStepsLeft > 0) {
+            --slot.knockStepsLeft;
+        } else if (slot.walker.state != WalkerState::Down &&
+                   knocksDown(cars, slot.position, slot.motion)) {
+            slot.knocked = true;
+            slot.knockStepsLeft = kKnockCooldownSteps;
+            ++knockdowns_;
+        }
+        if (dt > 0.0F) {
+            slot.motion = {(slot.position.x - slot.previousPosition.x) / dt,
+                           (slot.position.y - slot.previousPosition.y) / dt};
+        }
     }
+}
+
+bool Pedestrians::crossingClear(std::size_t link, const Lookout& lookout) const {
+    const std::span<const WalkLink> links = network_.links();
+    if (link >= links.size() || links[link].kind != WalkLinkKind::Crossing) {
+        return true;
+    }
+    const std::optional<TurnedBox> strip = crossingStrip(links[link]);
+    if (!strip) {
+        return true; // a broken link: nothing to wait for
+    }
+    // The few moving cars first. The test of every car is slower, and it
+    // only runs when no car is coming.
+    return !carComing(lookout.cars, *strip) &&
+           !(lookout.carTouches && lookout.carTouches(*strip));
 }
 
 void Pedestrians::despawn(PhysicsWorld& physics, const SpawnRing& ring, float viewRadius) {
@@ -166,7 +214,10 @@ void Pedestrians::despawn(PhysicsWorld& physics, const SpawnRing& ring, float vi
             physics.setEnabled(slot.body, false);
             slot.active = false;
             slot.control = {};
+            slot.motion = {};
             slot.pushedStepsLeft = 0;
+            slot.knocked = false;
+            slot.knockStepsLeft = 0;
         }
     }
 }
@@ -220,7 +271,10 @@ void Pedestrians::spawn(PhysicsWorld& physics, float inner, float outer, const B
         slot.walk = WalkState{};
         slot.previousWalk = slot.walk;
         slot.control = {};
+        slot.motion = {};
         slot.pushedStepsLeft = 0;
+        slot.knocked = false;
+        slot.knockStepsLeft = 0;
     }
 }
 
@@ -238,6 +292,7 @@ void Pedestrians::place(PhysicsWorld& physics, std::size_t i, Vec2 at) {
     slot.position = physics.position(slot.body);
     slot.previousPosition = slot.position;
     slot.control = {};
+    slot.motion = {};
 }
 
 void Pedestrians::addPushers(const PhysicsWorld& physics, std::vector<MovingBody>& bodies) const {

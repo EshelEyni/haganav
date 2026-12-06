@@ -105,6 +105,8 @@ TEST_CASE("the JSON summary has the key fields") {
     CHECK(json.find("\"pedestrians\":0,\"peak_pedestrians\":0,") != std::string::npos);
     // Nor AI cars.
     CHECK(json.find("\"traffic_cars\":0,\"peak_traffic_cars\":0,") != std::string::npos);
+    // Nor knockdowns.
+    CHECK(json.find("\"knockdowns\":0,") != std::string::npos);
     CHECK(json.find("\"camera\":[") != std::string::npos);
     CHECK(json.find("\"player\":[") != std::string::npos);
     CHECK(json.find("\"crate\":[") != std::string::npos);
