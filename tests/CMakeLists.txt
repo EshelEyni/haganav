@@ -6,6 +6,7 @@ add_executable(haganav_tests
     test_camera_rig.cpp
     test_canopy_textures.cpp
     test_car.cpp
+    test_car_awareness.cpp
     test_car_figures.cpp
     test_car_mesh.cpp
     test_cars.cpp
@@ -46,6 +47,7 @@ add_executable(haganav_tests
     test_traffic.cpp
     test_traffic_agent.cpp
     test_traffic_driver.cpp
+    test_traffic_gap.cpp
     test_traffic_path.cpp
     test_traffic_routes.cpp
     test_triangulate.cpp

@@ -9,7 +9,9 @@
 // and gives the car its pedals and its wheel in every step. Box2D then
 // moves the car, as it moves the player's car.
 //
-// The cars do not keep a gap or give way yet. #197 and #199 add that.
+// Each car keeps a safe gap to what is ahead of it: other cars, the player
+// and the pedestrians (gap.hpp). The cars do not give way at junctions yet.
+// #199 adds that.
 //
 // Cars owns the cars and the PhysicsWorld owns their bodies. This class
 // keeps only the AI part of each car, so it gets both as parameters.
@@ -26,6 +28,7 @@
 #include "core/physics_world.hpp"
 #include "core/spawn_ring.hpp"
 #include "core/traffic/agent.hpp"
+#include "core/traffic/gap.hpp"
 #include "core/traffic/routes.hpp"
 
 #include <cstddef>
@@ -49,8 +52,8 @@ inline constexpr std::uint32_t kTrafficSeed = 2;
 inline constexpr float kTrafficNodeClearance = 12.0F; // meters
 
 // No other AI car, and not the player's car, may be this close to the spot.
-// Cars do not keep a gap yet (#197), so a car that appears right behind
-// another one would run into it.
+// A new car starts at rest. One that appeared right in front of a moving
+// car would make it brake hard.
 inline constexpr float kTrafficSpawnCarGap = 10.0F; // meters, center to center
 
 // No pedestrian may stand this close to the spot, and the player must be
@@ -72,8 +75,9 @@ inline constexpr Vec2 kTrafficSpawnBoxMargin{1.0F, 0.1F}; // meters: at each end
 inline constexpr float kTrafficFirstFillInner = 15.0F; // meters
 inline constexpr std::size_t kTrafficFirstFillTries = 2 * kMaxTrafficCars;
 
-// A stranded car (see agent.hpp) holds still in the road. It leaves once it
-// is this far past the edge of the view, so nobody sees it vanish.
+// A stranded car (see agent.hpp) holds still in the road, and so does a
+// blocked one (see gap.hpp). It leaves once it is this far past the edge of
+// the view, so nobody sees it vanish.
 inline constexpr float kStrandedViewMargin = 10.0F; // meters
 
 // --- What World::checkInvariants() allows ---------------------------------------
@@ -88,6 +92,8 @@ inline constexpr float kTrafficDespawnSlack = 30.0F; // meters
 // kTrafficContactMemorySteps steps after a touch, is excused until it is
 // back on its lane. It slows down to steer back, so that can take longer
 // than the touch memory. A car that drifts off on its own is a bug.
+// The memory only counts down while the car moves. A car that waits in a
+// queue can be pushed off its line, and it only drifts out once it drives.
 inline constexpr float kMaxLaneError = 1.5F; // meters
 inline constexpr int kTrafficContactMemorySteps = 2 * kSimHz;
 
@@ -109,8 +115,7 @@ struct TrafficPerson {
 };
 
 // Everyone who is not an AI car, in one step. The world fills it in before
-// the traffic step. In #195 only the spawn checks read it. The gap keeping
-// (#197) will read it too, so that issue does not need to change World.
+// the traffic step. The spawn checks and the gap keeping read it.
 struct TrafficSurroundings {
     // The player. While the player drives, its position and velocity are
     // the car's.
@@ -143,12 +148,13 @@ public:
 
     // Call it just before the physics step, before Cars::beforeStep().
     // - It removes each AI car farther than the despawn distance from
-    //   `view.center`, and each stranded one that is out of view.
+    //   `view.center`, and each stranded or blocked one that is out of view.
     // - It adds new cars in the spawn ring (see the spawn rules above). On
     //   the first call the pool fills up at once, from
     //   kTrafficFirstFillInner out. Later calls add at most one car.
-    // - Each AI car's agent picks its pedals and wheel. They go on the end
-    //   of `drivers`, for Cars::beforeStep().
+    // - Each AI car's agent picks its pedals and wheel. Its stop distance
+    //   keeps kStandstillGap to the nearest thing ahead (gap.hpp). The input
+    //   goes on the end of `drivers`, for Cars::beforeStep().
     // A pool car that something else turned on has no agent: it gets no
     // driver, but it still leaves when it is far away. One that something
     // else turned off loses its agent.
@@ -179,11 +185,13 @@ private:
         std::size_t car = 0; // the index in Cars
         // The AI driver, while the car is on the streets.
         std::optional<TrafficAgent> agent;
-        // Steps left until a touch is too long ago to excuse the car for
-        // going off its lane (see kMaxLaneError).
+        // Steps of driving left until a touch is too long ago to excuse the
+        // car for going off its lane (see kMaxLaneError).
         int contactStepsLeft = 0;
         // True while the car is off its lane because of a touch.
         bool offLaneExcused = false;
+        // How long the car has stood behind the same obstacle (gap.hpp).
+        StandingWait wait;
     };
 
     // The lines where cars may appear: the lane of each edge of
@@ -207,7 +215,13 @@ private:
     void spawn(PhysicsWorld& physics, Cars& cars, const TrafficSurroundings& around,
                const SolidTest& touchesSolid, float inner, std::size_t tries);
     // Each AI car's agent picks its input for this step.
-    void drive(const PhysicsWorld& physics, const Cars& cars, std::vector<Cars::Driver>& drivers);
+    void drive(const PhysicsWorld& physics, const Cars& cars, const TrafficSurroundings& around,
+               std::vector<Cars::Driver>& drivers);
+    // The nearest thing in the corridor ahead of the car in `slot`, which
+    // has an agent. `position` and `now` are the car's.
+    [[nodiscard]] std::optional<Obstacle> nearestAhead(const Slot& slot, const Cars& cars,
+                                                       const TrafficSurroundings& around,
+                                                       Vec2 position, const CarMotion& now);
 
     // True if `p` is closer than kTrafficNodeClearance to a graph node.
     [[nodiscard]] bool nearNode(Vec2 p) const;
@@ -221,6 +235,11 @@ private:
     Routes routes_;
     SpawnLines spawnLines_;
     GridIndex<NodeCell> nodes_;
+    // Every active car, by place, for the gap keeping.
+    CarGrid carGrid_;
+    // The cars near one corridor. It is kept between calls, so the search
+    // does not allocate a new list for every car in every step.
+    std::vector<std::size_t> nearbyCars_;
     std::vector<Slot> slots_; // in car order, as Cars::trafficCars()
     // Picks where cars appear, their colors and their agents' seeds.
     Mulberry32 rng_{kTrafficSeed};

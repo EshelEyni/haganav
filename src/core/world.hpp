@@ -260,6 +260,11 @@ public:
     // True if the city has sidewalks where pedestrians can appear. The test
     // scene has none.
     [[nodiscard]] bool hasSidewalks() const { return pedestrians_ && pedestrians_->hasSidewalks(); }
+    // How many times a car has knocked a pedestrian down (see
+    // Pedestrians::afterStep()). Always 0 in the test scene.
+    [[nodiscard]] std::uint64_t knockdowns() const {
+        return pedestrians_ ? pedestrians_->knockdowns() : 0;
+    }
 
     // Moves active pedestrian `i` at once to `at`, standing still. Like
     // placePlayer(), it does not check for solids. The person then walks
@@ -332,7 +337,7 @@ private:
 
     // Where the player can get out of car `i`: beside the driver's door,
     // else beside the other front door, else the free spot closest to the
-    // driver's door. "Free" means clear of solids and cars by
+    // driver's door. "Free" means clear of solids, cars and pedestrians by
     // kSpawnClearance. std::nullopt if nothing is free.
     [[nodiscard]] std::optional<Vec2> findExitSpot(std::size_t i) const;
 
@@ -345,9 +350,11 @@ private:
     // the one place that steps physics:
     // 1. Before it, every mover gets its velocity: the player on foot (from
     //    `walk` and `run`) or the player's car (from `drive`), the AI cars,
-    //    every other car, and the pedestrians.
+    //    every other car, and the pedestrians. The pedestrians see the cars
+    //    with the velocities they just got.
     // 2. Box2D moves them all at once.
-    // 3. After it, each one reads where it went.
+    // 3. After it, each one reads where it went. The pedestrians check if
+    //    a car knocked one of them down.
     void stepMovers(Vec2 walk, bool run, DriveInput drive);
 
     // The AI traffic, before the physics step: AI cars leave and appear
@@ -358,10 +365,15 @@ private:
     // Everyone the traffic must look out for, now (see TrafficSurroundings).
     [[nodiscard]] TrafficSurroundings trafficSurroundings() const;
 
+    // The cars in `moving` as the pedestrians see them: each one's box now,
+    // and its velocity and turn rate.
+    [[nodiscard]] std::vector<CarView> viewCars(std::span<const std::size_t> moving) const;
+
     // The pedestrians, before the physics step: people leave and appear
     // around the camera focus, and each one's brain sets their velocity.
-    // Does nothing in the test scene.
-    void movePedestrians();
+    // `cars` are the cars that move in this step. Does nothing in the test
+    // scene.
+    void movePedestrians(std::span<const CarView> cars);
 
     // The player on foot, before the physics step: the controls set the
     // body's velocity and the facing.

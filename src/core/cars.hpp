@@ -198,6 +198,12 @@ public:
     // A sleeping car does not move, so it cannot push anyone.
     void addPushers(const PhysicsWorld& physics, std::vector<MovingBody>& bodies) const;
 
+    // The index of every awake car: each car that Box2D moved in the last
+    // step and that did not fall asleep, and each car that place() woke
+    // since then. Every other car stands still. The pedestrians look out
+    // for these (see World::stepMovers()).
+    [[nodiscard]] std::span<const std::size_t> awakeCars() const { return awake_; }
+
     // True if a circle touches a car. Just touching counts.
     [[nodiscard]] bool touches(Vec2 center, float radius) const;
 

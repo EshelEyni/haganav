@@ -34,6 +34,7 @@ add_library(haganav_core STATIC
     core/map/triangulate.cpp
     core/map/walls_and_lamps.cpp
     core/options.cpp
+    core/people/car_awareness.cpp
     core/people/pedestrian_figures.cpp
     core/people/pedestrians_in_view.cpp
     core/people/pedestrians.cpp
@@ -49,6 +50,7 @@ add_library(haganav_core STATIC
     core/text/label_font.cpp
     core/traffic/agent.cpp
     core/traffic/driver.cpp
+    core/traffic/gap.cpp
     core/traffic/lanes.cpp
     core/traffic/path.cpp
     core/traffic/routes.cpp

@@ -256,6 +256,7 @@ HeadlessReport runHeadless(World& world, std::uint64_t frames, const ExtraCheck&
     }
     report.pedestrians = world.activePedestrianCount();
     report.trafficCars = world.activeTrafficCount();
+    report.knockdowns = world.knockdowns();
     report.finalCameraFocus = world.cameraFocus();
     report.finalPlayerPosition = world.playerPosition();
     report.finalCratePosition = world.cratePosition();
@@ -274,17 +275,17 @@ std::string toJson(const HeadlessReport& report) {
                                   ? std::format("[{},{}]", jsonNumber(report.finalCratePosition->x),
                                                 jsonNumber(report.finalCratePosition->y))
                                   : std::string("null");
-    return std::format(R"({{"ok":{},"frames_requested":{},"frames_run":{},)"
-                       R"("wall_contact_frames":{},"drive_frames":{},)"
-                       R"("pedestrians":{},"peak_pedestrians":{},)"
-                       R"("traffic_cars":{},"peak_traffic_cars":{},)"
-                       R"("camera":[{},{}],"player":[{},{}],"crate":{},"violations":[{}]}})",
-                       report.ok, report.framesRequested, report.framesRun,
-                       report.wallContactFrames, report.driveFrames, report.pedestrians,
-                       report.peakPedestrians, report.trafficCars, report.peakTrafficCars,
-                       jsonNumber(report.finalCameraFocus.x), jsonNumber(report.finalCameraFocus.y),
-                       jsonNumber(report.finalPlayerPosition.x),
-                       jsonNumber(report.finalPlayerPosition.y), crate, violations);
+    return std::format(
+        R"({{"ok":{},"frames_requested":{},"frames_run":{},)"
+        R"("wall_contact_frames":{},"drive_frames":{},)"
+        R"("pedestrians":{},"peak_pedestrians":{},)"
+        R"("traffic_cars":{},"peak_traffic_cars":{},"knockdowns":{},)"
+        R"("camera":[{},{}],"player":[{},{}],"crate":{},"violations":[{}]}})",
+        report.ok, report.framesRequested, report.framesRun, report.wallContactFrames,
+        report.driveFrames, report.pedestrians, report.peakPedestrians, report.trafficCars,
+        report.peakTrafficCars, report.knockdowns, jsonNumber(report.finalCameraFocus.x),
+        jsonNumber(report.finalCameraFocus.y), jsonNumber(report.finalPlayerPosition.x),
+        jsonNumber(report.finalPlayerPosition.y), crate, violations);
 }
 
 } // namespace haganav::core
