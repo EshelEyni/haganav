@@ -203,9 +203,11 @@ void Traffic::afterStep(const PhysicsWorld& physics, const Cars& cars) {
         if (!slot.agent) {
             continue;
         }
+        // A car that stands keeps its memory (see kMaxLaneError).
+        const bool moving = lengthOf(cars.velocity(physics, slot.car)) > kCarStopSpeed;
         if (physics.touchesAnything(cars.body(slot.car))) {
             slot.contactStepsLeft = kTrafficContactMemorySteps;
-        } else if (slot.contactStepsLeft > 0) {
+        } else if (slot.contactStepsLeft > 0 && moving) {
             --slot.contactStepsLeft;
         }
         // Written as "not within" on purpose: a NaN error counts as off.

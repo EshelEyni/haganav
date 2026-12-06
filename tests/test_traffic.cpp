@@ -834,3 +834,55 @@ TEST_CASE("a car that sticks 0.5 m into the lane stops an AI car, which is block
     CHECK((!world.carActive(lone.car) ||
            distanceBetween(world.carPosition(lone.car), stoppedAt) > 1.0F));
 }
+
+TEST_CASE("an AI car pushed while it waits is still excused when it drives off") {
+    World world(stripCity());
+    const LoneCar lone = startLoneCar(world);
+    world.placePlayer(onLane(lone, 35.0F));
+    for (int step = 0; step < 10 * kSimHz; ++step) {
+        stepLone(world, lone);
+    }
+    REQUIRE(speedOf(world, lone.car) < 0.1F);
+
+    // A crash while it waits: the car ends up 1.1 m to the left of its
+    // lane, turned 0.5 rad (29 degrees) to the left. The spare car touches
+    // its left side for a few steps, then goes back to the curb.
+    const Vec2 waitedAt = world.carPosition(lone.car);
+    const float heading = headingOf(lone.forward) + 0.5F;
+    const Vec2 shoved = onLane(lone, alongLane(lone, waitedAt), -1.1F);
+    world.placeCar(lone.car, shoved, heading);
+    const std::size_t spare = spareParkedCar(world, lone);
+    const Vec2 parkedAt = world.carPosition(spare);
+    const float parkedHeading = world.carHeading(spare);
+    const Vec2 left{-std::sin(heading), std::cos(heading)};
+    const float apart = (2.0F * kCarHalfSize.y) - 0.02F; // 2 cm into each other
+    // It moves toward the car at 0.5 m/s. A body that moves is awake, so
+    // Box2D sees the touch.
+    world.placeCar(spare, {shoved.x + (left.x * apart), shoved.y + (left.y * apart)}, heading,
+                   {-left.x * 0.5F, -left.y * 0.5F});
+    for (int step = 0; step < 5; ++step) {
+        stepLone(world, lone);
+    }
+    world.placeCar(spare, parkedAt, parkedHeading);
+
+    // It waits 3 s more: longer than the touch memory of a moving car.
+    for (int step = 0; step < 3 * kSimHz; ++step) {
+        stepLone(world, lone);
+    }
+    REQUIRE(speedOf(world, lone.car) < 0.1F);
+
+    // The player steps away. The car drives off and steers back to its
+    // lane. On the way it goes past kMaxLaneError, which the touch excuses
+    // (stepLone() fails on any broken rule).
+    world.placePlayer({0.0F, kStripDepth / 2.0F});
+    float farthest = 0.0F; // the most it was off its lane's line
+    for (int step = 0; step < 10 * kSimHz; ++step) {
+        stepLone(world, lone);
+        farthest = std::max(farthest, std::abs(rightOfLane(lone, world.carPosition(lone.car))));
+    }
+    MESSAGE("farthest off the lane's line: " << farthest);
+    CHECK(farthest > kMaxLaneError);
+    CHECK_FALSE(world.trafficStranded(lone.car));
+    CHECK(std::abs(rightOfLane(lone, world.carPosition(lone.car))) < 0.3F);
+    CHECK(speedOf(world, lone.car) > 0.9F * kStripLimit);
+}

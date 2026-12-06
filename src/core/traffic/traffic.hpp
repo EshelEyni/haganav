@@ -92,6 +92,8 @@ inline constexpr float kTrafficDespawnSlack = 30.0F; // meters
 // kTrafficContactMemorySteps steps after a touch, is excused until it is
 // back on its lane. It slows down to steer back, so that can take longer
 // than the touch memory. A car that drifts off on its own is a bug.
+// The memory only counts down while the car moves. A car that waits in a
+// queue can be pushed off its line, and it only drifts out once it drives.
 inline constexpr float kMaxLaneError = 1.5F; // meters
 inline constexpr int kTrafficContactMemorySteps = 2 * kSimHz;
 
@@ -183,8 +185,8 @@ private:
         std::size_t car = 0; // the index in Cars
         // The AI driver, while the car is on the streets.
         std::optional<TrafficAgent> agent;
-        // Steps left until a touch is too long ago to excuse the car for
-        // going off its lane (see kMaxLaneError).
+        // Steps of driving left until a touch is too long ago to excuse the
+        // car for going off its lane (see kMaxLaneError).
         int contactStepsLeft = 0;
         // True while the car is off its lane because of a touch.
         bool offLaneExcused = false;
