@@ -396,4 +396,14 @@ bool PhysicsWorld::bullet(b2BodyId body) const {
     return owns(body) && b2Body_IsBullet(body);
 }
 
+bool PhysicsWorld::touchesAnything(b2BodyId body) const {
+    if (!owns(body)) {
+        return false;
+    }
+    // Box2D copies the touching contacts into an array that the caller
+    // gives it, up to the array's size. One is enough to answer the question.
+    std::array<b2ContactData, 1> contacts{};
+    return b2Body_GetContactData(body, contacts.data(), static_cast<int>(contacts.size())) > 0;
+}
+
 } // namespace haganav::core

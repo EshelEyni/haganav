@@ -29,6 +29,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -73,7 +74,8 @@ inline constexpr float kPedestrianSpeedTolerance = 0.01F; // meters per second
 // A person counts as "pushed" when Box2D moved them farther from the spot
 // their controls aimed at than this speed allows in one step. A push from
 // behind moves them faster. A wall or a standing player in the way moves
-// them slower, or to the side. All three count.
+// them slower, or to the side. All three count. So does any car that the
+// world's limit (see beforeStep()) keeps them out of.
 inline constexpr float kPushedSpeed = 1.0F; // meters per second
 
 // A push excuses a person for being off the sidewalk this long.
@@ -88,21 +90,16 @@ inline constexpr float kSidewalkReach = 0.8F; // meters
 // the step after that pass, and a car can throw them. 10 m is plenty.
 inline constexpr float kDespawnSlack = 10.0F; // meters
 
-// Where people appear and leave in one step: around `center`, the camera
-// focus, for a camera `cameraDistance` meters up. The camera focus is part
-// of the simulation, so this stays deterministic. It is the center of the
-// view, so even the driving camera, which looks ahead of the car, never
-// sees a person appear.
-struct SpawnView {
-    Vec2 center;
-    float cameraDistance = 0.0F;
-};
-
 class Pedestrians {
 public:
     // A test the world passes in: true if a circle touches a solid, a car
     // or the player. A new person must keep clear of all of them.
     using Blocked = std::function<bool(Vec2 center, float radius)>;
+    // Another test the world passes in. It slows the velocities that would
+    // take a person into a car: a person cannot push a car. velocities[k]
+    // belongs to the person at centers[k] (see Cars::limitApproaches()).
+    using LimitMoves =
+        std::function<void(std::span<const Vec2> centers, std::span<Vec2> velocities)>;
 
     // Adds one body for each of the kMaxPedestrians slots to `physics`. Every
     // slot starts inactive, with its body turned off at `restSpot`. Box2D
@@ -149,10 +146,12 @@ public:
 
     // Call it just before the physics step. It removes people who are too
     // far from `view.center`, adds new ones in the spawn ring, and gives
-    // each active person the velocity their brain asks for.
+    // each active person the velocity their brain asks for, after `limit`
+    // has slowed it.
     // On the first call the pool fills up at once, from kFirstFillInner
     // out. Later calls add at most kMaxSpawnsPerStep people.
-    void beforeStep(PhysicsWorld& physics, SpawnView view, const Blocked& blocked, float dt);
+    void beforeStep(PhysicsWorld& physics, SpawnView view, const Blocked& blocked,
+                    const LimitMoves& limit, float dt);
 
     // Call it just after the physics step. It reads where each active body
     // went, moves the walk cycles on, and notes who was pushed.

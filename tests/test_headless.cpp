@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <limits>
+#include <numbers>
 #include <optional>
 #include <string>
 #include <vector>
@@ -102,6 +103,8 @@ TEST_CASE("the JSON summary has the key fields") {
     CHECK(json.find("\"drive_frames\":0,") != std::string::npos);
     // The test scene has no pedestrians.
     CHECK(json.find("\"pedestrians\":0,\"peak_pedestrians\":0,") != std::string::npos);
+    // Nor AI cars.
+    CHECK(json.find("\"traffic_cars\":0,\"peak_traffic_cars\":0,") != std::string::npos);
     CHECK(json.find("\"camera\":[") != std::string::npos);
     CHECK(json.find("\"player\":[") != std::string::npos);
     CHECK(json.find("\"crate\":[") != std::string::npos);
@@ -167,6 +170,29 @@ TEST_CASE("the seek runs at the nearest car and presses E only in range") {
     CHECK_FALSE(stop.enterExit);
     CHECK(stop.move.x == 0.0F);
     CHECK(stop.move.y == 0.0F);
+}
+
+TEST_CASE("the seek runs at the nearest parked car, past a nearer AI car") {
+    World world;
+    // An AI car 3 m east of the start: much nearer than car 0. An AI drives
+    // it, so the player may not take it.
+    const std::size_t ai = world.carCount() - kMaxTrafficCars;
+    const Vec2 aiAt{3.0F + kCarHalfSize.y, 0.0F};
+    world.activateCar(ai, aiAt, std::numbers::pi_v<float> / 2.0F, 5);
+    const Vec2 car = world.carPosition(kNearCar);
+    const InputState seek = scriptedInput(kSeekStart + 1, world);
+    const float length = std::hypot(car.x, car.y); // the start is the origin
+    CHECK(seek.move.x == doctest::Approx(car.x / length));
+    CHECK(seek.move.y == doctest::Approx(car.y / length));
+
+    // 1 m west of the AI car's side, far from car 0. The seek presses E,
+    // as it does next to any car. But the AI car keeps its driver.
+    world.placePlayer({aiAt.x - kCarHalfSize.y - 1.0F, aiAt.y});
+    const InputState beside = scriptedInput(kSeekStart + 1, world);
+    CHECK(beside.enterExit);
+    world.update(beside);
+    CHECK_FALSE(world.playerCar().has_value());
+    CHECK(world.carActive(ai));
 }
 
 TEST_CASE("in a car, the script waits, drives hard, then stops and presses E") {
@@ -336,6 +362,39 @@ TEST_CASE("a full script cycle in a city with no pedestrian nearby fails") {
     CHECK(report.peakPedestrians == 0);
     REQUIRE(report.violations.size() == 3);
     CHECK(report.violations[2] == "no pedestrians in a full script cycle");
+
+    // With the rule off (main() does this for --player-at), the same run is ok.
+    World freeStart(map);
+    const HeadlessReport allowed = runHeadless(freeStart, kScriptCycleFrames, {}, false);
+    CHECK(allowed.ok);
+    CHECK(allowed.violations.empty());
+}
+
+TEST_CASE("a full script cycle in a city with no AI car nearby fails") {
+    // A big empty city with a square of two-way streets, far from the
+    // start. AI cars may drive there, but it is out of the script's reach,
+    // so no AI car ever appears.
+    CityMap map = emptyCity(500.0F);
+    map.graph.nodes = {{300.0F, 300.0F}, {450.0F, 300.0F}, {450.0F, 450.0F}, {300.0F, 450.0F}};
+    for (std::size_t k = 0; k < 4; ++k) {
+        const std::size_t next = (k + 1) % 4;
+        Road road;
+        road.kind = "residential";
+        road.drivable = true;
+        road.width = 6.0F;
+        road.points = {map.graph.nodes[k], map.graph.nodes[next]};
+        map.roads.push_back(road);
+        map.graph.edges.push_back({.from = k, .to = next, .length = 150.0F, .road = k});
+        map.graph.edges.push_back({.from = next, .to = k, .length = 150.0F, .road = k});
+    }
+
+    World world(map);
+    REQUIRE(world.hasTrafficLanes());
+    const HeadlessReport report = runHeadless(world, kScriptCycleFrames);
+    CHECK_FALSE(report.ok);
+    CHECK(report.peakTrafficCars == 0);
+    REQUIRE_FALSE(report.violations.empty());
+    CHECK(report.violations.back() == "no traffic in a full script cycle");
 
     // With the rule off (main() does this for --player-at), the same run is ok.
     World freeStart(map);

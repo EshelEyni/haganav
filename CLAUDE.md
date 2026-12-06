@@ -71,7 +71,7 @@ build\debug\haganav.exe --headless --frames 600   # run 600 sim frames, no windo
 Game controls (keep this list in step with `src/game/window_app.cpp` and the README):
 
 - `WASD` or the arrow keys walk. Hold Left `Shift` to run.
-- `E` gets into a car next to the player. In a car, `E` gets out, but only below 2 m/s.
+- `E` gets into a car next to the player, but never into a car that an AI drives. In a car, `E` gets out, but only below 2 m/s.
 - In a car, `W` or `Up` is the gas. `S` or `Down` brakes, and then reverses. `A`/`D` or `Left`/`Right` steer.
 - In a car, hold `Space` for the handbrake. In a fast turn the rear slides out, and the car drifts. Let go, and the tires grip again.
 - The mouse wheel zooms.
@@ -172,7 +172,7 @@ A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` ru
   The player follows a fixed script, `scriptedInput(frame, world)`. One cycle (`kScriptCycleFrames`) is 41 s:
   - On foot, 22 s: walk a square, run a square, then run out one way and back.
     The run out often hits a wall. Each cycle runs out a different way.
-  - Seek, 6 s: run straight at the nearest car, and press E once a car is within `kEnterRange` (1.5 m).
+  - Seek, 6 s: run straight at the nearest parked car (never an AI car), and press E once a car is within `kEnterRange` (1.5 m).
   - Drive, 10 s: full throttle, a hard right turn at speed (the car slides), 1 s more of that turn with the
     handbrake pulled (the car drifts), the brake (it stops, then reverses), and the gas with a hard left turn.
     The car often hits a wall. A player still on foot keeps seeking.
@@ -189,7 +189,7 @@ A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` ru
   - It stays inside the play area, and its walk cycle stays in range.
   While the player drives, the on-foot checks are skipped. The player's position is then the car's,
   and the car checks cover it. The player is on foot with its body on, or in exactly one existing car with its body off.
-  After every step, headless mode also checks each car:
+  After every step, headless mode also checks each active car. An inactive traffic car is out of the world, so it gets no checks:
   - It stays inside the play area, and its position and heading are finite.
   - It is never inside a solid. Its box, made `kSolidOverlapTolerance` smaller on every side, must not touch one.
     Only buildings, garden walls and the city edge count. Trunks and poles do not, because a car drives through them
@@ -201,11 +201,18 @@ A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` ru
     `Cars::overlapDepth()` takes any circle, so pedestrians can use the same check.
     Every car is a Box2D bullet, so Box2D sweeps a fast car against moving bodies too, such as a person.
     A car at top speed then stops at a person's side. Box2D does not sweep a bullet against another bullet, so car against car is not swept.
+  In a city, headless mode also checks the AI cars:
+  - At most `kMaxTrafficCars` (40) are active.
+  - None is more than `kTrafficDespawnSlack` (30 m) past the despawn distance ("AI car N is past the despawn ring").
+  - A car that is not stranded stays within `kMaxLaneError` (1.5 m) of its lane ("AI car N left its lane").
+    A car that touched something in the last 2 s is excused until it is back on its lane.
   From the default start, a run of a full cycle must touch a wall on foot and drive a car.
   Otherwise it fails with "the player never touched a solid in a full script cycle"
-  or "the player never drove in a full script cycle". With `--player-at`, `main()` prints a note instead.
+  or "the player never drove in a full script cycle". In a city with AI lanes, it must also see an AI car,
+  or it fails with "no traffic in a full script cycle". With `--player-at`, `main()` prints a note instead.
 - Headless mode prints one line: `HEADLESS_RESULT`, then JSON. The JSON holds `ok`, the frame counts,
   `wall_contact_frames` (steps on foot that touch a solid), `drive_frames` (steps in a car),
+  `pedestrians` and `traffic_cars` (active at the end) with their `peak_` counts,
   the final `"camera":[x,y]` and `"player":[x,y]`, the test-scene `"crate"` (or `null`), and the `violations`.
 
 ### Tests

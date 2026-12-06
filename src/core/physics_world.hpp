@@ -212,6 +212,14 @@ public:
     // is not in this world.
     [[nodiscard]] bool bullet(b2BodyId body) const;
 
+    // True if the body touched something at the end of the last step(): a
+    // wall, a car, a person, any other shape. Box2D keeps a list of contacts
+    // for each body, and this asks it for one that touches. Box2D counts two
+    // shapes as touching a little before they meet, once they are closer
+    // than about 2 cm. False for a body that is turned off (Box2D drops its
+    // contacts), and for a body that is not in this world.
+    [[nodiscard]] bool touchesAnything(b2BodyId body) const;
+
     // Every body that Box2D moved in the last step(): each awake body that
     // can move. Box2D lists them itself as it steps. So with thousands of
     // sleeping bodies, this is much cheaper than asking each body where it

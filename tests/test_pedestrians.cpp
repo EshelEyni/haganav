@@ -19,6 +19,7 @@
 #include <cmath>
 #include <cstddef>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -156,7 +157,8 @@ std::vector<std::size_t> activePeople(const World& world) {
 void stepAlone(Pedestrians& people, PhysicsWorld& physics, Vec2 center) {
     people.beforeStep(
         physics, SpawnView{center, kCameraStartDistance},
-        [](Vec2 /*center*/, float /*radius*/) { return false; }, kStep);
+        [](Vec2 /*center*/, float /*radius*/) { return false; },
+        [](std::span<const Vec2> /*centers*/, std::span<Vec2> /*velocities*/) {}, kStep);
     physics.step(kStep);
     people.afterStep(physics, kStep);
 }
