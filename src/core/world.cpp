@@ -469,13 +469,12 @@ void World::movePedestrians(std::span<const CarView> cars) {
     // and `cars` holds it.
     std::optional<Threat> player;
     if (!playerCar_) {
-        player = Threat{
-            .position = playerPosition_, .velocity = physics_.velocity(player_), .radius = kPlayerRadius};
+        player = Threat{.position = playerPosition_,
+                        .velocity = physics_.velocity(player_),
+                        .radius = kPlayerRadius};
     }
-    const Pedestrians::Lookout lookout{
-        .cars = cars,
-        .player = player,
-        .carTouches = [this](const TurnedBox& box) { return cars_.touchesBox(box); }};
+    const auto carTouches = [this](const TurnedBox& box) { return cars_.touchesBox(box); };
+    const Pedestrians::Lookout lookout{.cars = cars, .player = player, .carTouches = carTouches};
     pedestrians_->beforeStep(physics_, SpawnView{cameraFocus_, cameraDistance_}, blocked, limit,
                              lookout, kStep);
 }

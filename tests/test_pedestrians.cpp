@@ -542,9 +542,9 @@ TEST_CASE("the player runs into a pedestrian: a push, never a knockdown, and the
         REQUIRE(stepQuiet(world, chase).empty());
         stepped = stepped || world.pedestrianState(person) == WalkerState::Dodge;
         // Box2D keeps two touching bodies a hair apart. 1 cm is a touch.
-        pushed = pushed || distanceBetween(world.pedestrianPosition(person),
-                                           world.playerPosition()) <=
-                               kPlayerRadius + kPedestrianRadius + 0.01F;
+        pushed =
+            pushed || distanceBetween(world.pedestrianPosition(person), world.playerPosition()) <=
+                          kPlayerRadius + kPedestrianRadius + 0.01F;
         // The player on foot never knocks anyone down.
         REQUIRE(world.pedestrianState(person) != WalkerState::Down);
     }
@@ -729,8 +729,7 @@ TEST_CASE("with no car near, pedestrians cross after the shortest wait") {
     for (int step = 0; step < 30 * kSimHz; ++step) {
         REQUIRE(stepQuiet(world, InputState{}).empty());
         for (std::size_t i = 0; i < world.pedestrianCount(); ++i) {
-            if (world.pedestrianActive(i) &&
-                world.pedestrianState(i) == WalkerState::WaitToCross) {
+            if (world.pedestrianActive(i) && world.pedestrianState(i) == WalkerState::WaitToCross) {
                 ++waited[i];
             } else if (waited[i] > 0) {
                 CHECK(world.pedestrianState(i) == WalkerState::Cross);
@@ -750,7 +749,8 @@ TEST_CASE("with no car near, pedestrians cross after the shortest wait") {
     CHECK(*std::ranges::max_element(waited) <= kMostSteps);
 }
 
-TEST_CASE("the player's car drives at a pedestrian at 15 m/s: they jump clear, or fall and get up") {
+TEST_CASE(
+    "the player's car drives at a pedestrian at 15 m/s: they jump clear, or fall and get up") {
     const CityMap map = gridCity();
     const WalkNetwork network = gridNetwork(map);
     World world(map);
@@ -821,6 +821,37 @@ TEST_CASE("a car at 10 m/s that a person cannot escape knocks them down, and the
     REQUIRE(world.pedestrianState(person) == WalkerState::Down);
     CHECK(world.knockdowns() == before + 1);
     checkFallAndGetUp(world, network, person);
+}
+
+TEST_CASE("a car that keeps pushing a person knocks them down only once") {
+    World world(gridCity());
+    REQUIRE(stepQuiet(world, InputState{}).empty());
+    const std::size_t car = getInParkedCar(world);
+    clearTraffic(world);
+    const std::optional<std::size_t> pick = midBlockWalker(world);
+    REQUIRE(pick);
+    const std::size_t person = *pick;
+    sendOthersAway(world, person); // the car hits nobody else
+    // Head on at 4 m/s, a little over kKnockSpeed, from 0.5 m. The car
+    // knocks the person down, then keeps pushing them along while they lie
+    // down and while they get up.
+    const Vec2 at = world.pedestrianPosition(person);
+    const Vec2 ahead = facingOf(world, person);
+    const float from = kCarHalfSize.x + kPedestrianRadius + 0.5F;
+    aimCar(world, car, {at.x + (ahead.x * from), at.y + (ahead.y * from)}, {-ahead.x, -ahead.y},
+           4.0F);
+    bool pushedWhileUp = false;
+    for (int step = 0; step < 5 * kSimHz; ++step) {
+        REQUIRE(stepQuiet(world, holdSpeed(world, 4.0F)).empty());
+        const bool touching = gapToCar(world, car, world.pedestrianPosition(person)) <=
+                              kPedestrianRadius + kKnockTouchMargin;
+        pushedWhileUp =
+            pushedWhileUp || (touching && world.pedestrianState(person) == WalkerState::GetUp);
+    }
+    // The car moved the person along at its own speed. So when they got
+    // up, it was not hitting them any more, only pushing.
+    CHECK(pushedWhileUp);
+    CHECK(world.knockdowns() == 1);
 }
 
 TEST_CASE("a car that touches a pedestrian at 1 m/s only pushes them") {

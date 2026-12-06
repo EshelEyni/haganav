@@ -138,8 +138,7 @@ void Pedestrians::beforeStep(PhysicsWorld& physics, SpawnView view, const Blocke
     }
 }
 
-void Pedestrians::afterStep(const PhysicsWorld& physics, std::span<const CarView> cars,
-                            float dt) {
+void Pedestrians::afterStep(const PhysicsWorld& physics, std::span<const CarView> cars, float dt) {
     for (Slot& slot : slots_) {
         if (!slot.active) {
             continue;
@@ -194,8 +193,7 @@ bool Pedestrians::crossingClear(std::size_t link, const Lookout& lookout) const 
     }
     // The few moving cars first. The test of every car is slower, and it
     // only runs when no car is coming.
-    return !carComing(lookout.cars, *strip) &&
-           !(lookout.carTouches && lookout.carTouches(*strip));
+    return !carComing(lookout.cars, *strip) && !(lookout.carTouches && lookout.carTouches(*strip));
 }
 
 void Pedestrians::despawn(PhysicsWorld& physics, const SpawnRing& ring, float viewRadius) {
