@@ -24,11 +24,6 @@ namespace haganav::core {
 
 namespace {
 
-// Both pedals down and the wheel straight. The brake wins over the gas, so
-// the car brakes to a stop and stays there. It never reverses (see
-// stepCarMotion()).
-constexpr DriveInput kHoldStop{.throttle = 1.0F, .brake = 1.0F, .steer = 0.0F, .handbrake = 0.0F};
-
 constexpr float kInfinity = std::numeric_limits<float>::infinity();
 
 // kStrandedHeadingDegrees in radians, the unit std::atan2 works in.
@@ -41,20 +36,6 @@ constexpr float kDirectionReach = 0.5F; // meters
 // nothing real. That never happens on a proper map. If it did, the window
 // could grow forever without getting longer, so the path ends there.
 constexpr float kMinGrowth = 0.01F; // meters
-
-// The distance along the path to each of its points.
-std::vector<float> stationsOf(std::span<const PathPoint> path) {
-    std::vector<float> stations;
-    stations.reserve(path.size());
-    float total = 0.0F;
-    for (std::size_t i = 0; i < path.size(); ++i) {
-        if (i > 0) {
-            total += lengthOf(sub(path[i].point, path[i - 1].point));
-        }
-        stations.push_back(total);
-    }
-    return stations;
-}
 
 // Adds `piece` to the end of the path. Its first point is the path's last
 // point (routes.hpp joins its paths that way), so that point is not added
@@ -76,18 +57,47 @@ void join(std::vector<PathPoint>& path, std::span<const PathPoint> piece) {
 // window. It gives false when there is no way on.
 bool addNextLane(TrafficAgent& agent, const Routes& routes) {
     const std::size_t last = agent.lanesAhead.empty() ? agent.edge : agent.lanesAhead.back().edge;
-    const std::optional<std::size_t> next = pickNextEdge(routes, last, agent.rng);
-    if (!next) {
+    const std::optional<WayOn> way = pickWayOn(routes, last, agent.rng);
+    if (!way) {
         return false;
     }
-    const std::vector<PathPoint> turn = turnPath(routes, last, *next);
-    const std::vector<PathPoint> lane = lanePath(routes, *next);
+    const std::vector<PathPoint> turn = turnPath(routes, last, way->to, way->through);
+    const std::vector<PathPoint> lane = lanePath(routes, way->to);
     if (turn.empty() || lane.empty()) {
-        return false; // not reached: a picked edge always has both
+        return false; // not reached: a picked way always has both
     }
+    // The one-point lanes on the way have no path of their own. Each one
+    // starts at the turn's point closest to the lane's middle point. The
+    // search for each one starts where the one before it starts, so they
+    // come in driving order.
+    std::vector<std::size_t> starts; // an index into `turn` for each one-point lane
+    std::size_t from = 0;
+    for (const std::size_t onePoint : way->through) {
+        const std::vector<PathPoint> middle = lanePath(routes, onePoint); // just one point
+        if (middle.empty()) {
+            return false; // not reached: turnPath() checked every lane on the way
+        }
+        const auto gap = [&](std::size_t j) {
+            return lengthOf(sub(turn[j].point, middle.front().point));
+        };
+        std::size_t closest = from;
+        for (std::size_t j = from + 1; j < turn.size(); ++j) {
+            if (gap(j) < gap(closest)) {
+                closest = j;
+            }
+        }
+        starts.push_back(closest);
+        from = closest;
+    }
+    // The turn starts at the path's last point. join() does not add that
+    // point again, so turn[j] lands at agent.path[turnStart + j].
+    const std::size_t turnStart = agent.path.empty() ? 0 : agent.path.size() - 1;
     join(agent.path, turn);
+    for (std::size_t k = 0; k < starts.size(); ++k) {
+        agent.lanesAhead.push_back({.edge = way->through[k], .firstPoint = turnStart + starts[k]});
+    }
     // The turn's last point is the lane's first point.
-    agent.lanesAhead.push_back({.edge = *next, .firstPoint = agent.path.size() - 1});
+    agent.lanesAhead.push_back({.edge = way->to, .firstPoint = agent.path.size() - 1});
     join(agent.path, lane);
     return true;
 }
@@ -107,7 +117,7 @@ void extendWindow(TrafficAgent& agent, const Routes& routes, float along, float 
 }
 
 // Drops the points more than kWindowBehind behind `along`. `stations` are
-// the path's stations from stationsOf(). It gives how far the path's start
+// the path's stations from pathStations(). It gives how far the path's start
 // moved, so the caller can shift its own distances by that much.
 float dropBehind(TrafficAgent& agent, std::span<const float> stations, float along) {
     // The first point to keep. The last two points always stay, so the path
@@ -145,6 +155,13 @@ float headingError(std::span<const PathPoint> path, float along, float heading) 
     return std::abs(std::atan2(cross, dot(direction, nose)));
 }
 
+// Gives up, for good. It gives the input a stranded car holds from now on.
+DriveInput strand(TrafficAgent& agent, StrandCause cause) {
+    agent.stranded = true;
+    agent.strandCause = cause;
+    return kHoldStop;
+}
+
 } // namespace
 
 TrafficAgent startAgent(const Routes& routes, std::size_t edge, float station, std::uint32_t seed) {
@@ -154,14 +171,14 @@ TrafficAgent startAgent(const Routes& routes, std::size_t edge, float station, s
     agent.path = lanePath(routes, edge);
     const std::optional<LaneTrim> trim = routes.trim(edge);
     if (agent.path.empty() || !trim) {
-        agent.stranded = true; // no lane to follow
+        (void)strand(agent, StrandCause::BadInput); // no lane to follow
         return agent;
     }
     // The lane path starts trim->start meters along the lane.
     const float laneLength = pathLength(agent.path);
     const float along =
         std::isfinite(station) ? std::clamp(station - trim->start, 0.0F, laneLength) : 0.0F;
-    const float moved = dropBehind(agent, stationsOf(agent.path), along);
+    const float moved = dropBehind(agent, pathStations(agent.path), along);
     agent.along = along - moved;
     extendWindow(agent, routes, agent.along, kMinWindowAhead);
     return agent;
@@ -178,12 +195,11 @@ DriveInput stepAgent(TrafficAgent& agent, const Routes& routes, const CarMotion&
     const std::optional<PathProjection> here =
         closestOnPath(agent.path, position, searchAround(agent.along));
     if (!here || !isFinite(now.velocity) || !std::isfinite(now.heading)) {
-        agent.stranded = true; // nothing the car can follow
-        return kHoldStop;
+        return strand(agent, StrandCause::BadInput); // nothing the car can follow
     }
 
     // 1. Move on to each lane the car has reached.
-    const std::vector<float> stations = stationsOf(agent.path);
+    const std::vector<float> stations = pathStations(agent.path);
     while (!agent.lanesAhead.empty() &&
            stations[agent.lanesAhead.front().firstPoint] <= here->distance) {
         agent.edge = agent.lanesAhead.front().edge;
@@ -220,9 +236,14 @@ DriveInput stepAgent(TrafficAgent& agent, const Routes& routes, const CarMotion&
     const bool turnedAway = headingError(agent.path, along, now.heading) > kStrandedHeading;
     const bool stoppedAtEnd = endGap <= stopDistance && endGap < kStrandedEndGap &&
                               lengthOf(now.velocity) <= kCarStopSpeed;
-    if (offLane || turnedAway || stoppedAtEnd) {
-        agent.stranded = true;
-        return kHoldStop;
+    if (offLane) {
+        return strand(agent, StrandCause::OffPath);
+    }
+    if (turnedAway) {
+        return strand(agent, StrandCause::TurnedAway);
+    }
+    if (stoppedAtEnd) {
+        return strand(agent, StrandCause::DeadEnd);
     }
     return command.input;
 }

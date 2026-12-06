@@ -9,10 +9,6 @@ namespace haganav::core {
 
 namespace {
 
-// Both pedals down and the wheel straight. The brake wins over the gas, so
-// the car brakes to a stop and stays there (see stepCarMotion()).
-constexpr DriveInput kHoldStop{.throttle = 1.0F, .brake = 1.0F, .steer = 0.0F, .handbrake = 0.0F};
-
 constexpr DriverCommand kHeldStop{.input = kHoldStop, .lateralError = 0.0F, .targetSpeed = 0.0F};
 
 // True when the driver can trust the path: every point and every speed cap

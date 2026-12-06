@@ -19,6 +19,7 @@
 #include <limits>
 #include <optional>
 #include <span>
+#include <vector>
 
 namespace haganav::core {
 
@@ -53,6 +54,11 @@ struct PathRange {
 
 // The path's length in meters: the sum of its segments.
 [[nodiscard]] float pathLength(std::span<const PathPoint> path);
+
+// How far along the path each of its points is, in meters: 0 for the first
+// point, and pathLength() for the last. It measures the segments the same
+// way as closestOnPath(), so the two always agree.
+[[nodiscard]] std::vector<float> pathStations(std::span<const PathPoint> path);
 
 // The point `distance` meters along the path. A distance below zero or past
 // the length goes on straight along the end segment. An empty path gives

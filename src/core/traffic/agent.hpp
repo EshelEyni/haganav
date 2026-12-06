@@ -61,16 +61,35 @@ inline constexpr float kStrandedOffset = 2.0F; // meters
 inline constexpr float kStrandedHeadingDegrees = 60.0F;
 inline constexpr float kStrandedEndGap = 2.0F; // meters
 
+// Why an agent gave up. A test or a debug view can count them.
+enum class StrandCause : std::uint8_t {
+    None,       // not stranded
+    BadInput,   // no lane to follow, or a car that is not a finite number
+    OffPath,    // more than kStrandedOffset from its spot on the path
+    TurnedAway, // the nose more than kStrandedHeadingDegrees from the path
+    DeadEnd,    // stopped at the end of a path with no way on
+};
+
 // A lane in the window, after the one the car is on.
 struct WindowLane {
     std::size_t edge = 0;
-    std::size_t firstPoint = 0; // the index in TrafficAgent::path where its lane path starts
+    // The index in TrafficAgent::path where the car counts as on this lane.
+    // For a lane with a real path, that is where its lane path starts. A
+    // one-point lane has no path of its own: a turn drives through it (see
+    // WayOn). Its first point is the turn's point closest to the lane's
+    // middle point.
+    std::size_t firstPoint = 0;
 };
 
 struct TrafficAgent {
-    // The edge whose lane the car follows now. On the turn into the next
-    // lane, it is still the edge the car came from. It moves on once the car
-    // reaches the start of the next lane's path.
+    // The edge whose lane the car follows now. It moves on to the next lane
+    // in lanesAhead once the car reaches that lane's first point. So on a
+    // turn, it is still the edge the car came from. On a turn through
+    // one-point lanes, it steps through each of them part way along the
+    // turn, and then on to the lane after them at the turn's end. While
+    // `edge` is a one-point lane, the car is on the turn's curve, between
+    // that lane's middle point and the next lane. It may be several meters
+    // from that lane's own line.
     std::size_t edge = 0;
     // The path window around and ahead of the car. It joins lane paths and
     // turn paths end to start, so its points are at most kPathStep apart.
@@ -86,6 +105,7 @@ struct TrafficAgent {
     // ends there for good, and the car stops at its end.
     bool pathEnds = false;
     bool stranded = false;
+    StrandCause strandCause = StrandCause::None; // why `stranded` is true
 };
 
 // Starts an agent for a car that stands on `edge`, `station` meters along

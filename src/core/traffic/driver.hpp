@@ -82,6 +82,13 @@ inline constexpr float kBrakeSlack = 0.3F; // meters per second
 // drivePath()).
 inline constexpr float kHoldTargetSpeed = 0.3F; // meters per second
 
+// Both pedals down and the wheel straight. The brake wins over the gas, so
+// the car brakes to a stop and stays there. It never reverses (see
+// stepCarMotion()). The driver and the traffic agent both hold a car still
+// with it.
+inline constexpr DriveInput kHoldStop{
+    .throttle = 1.0F, .brake = 1.0F, .steer = 0.0F, .handbrake = 0.0F};
+
 // --- The driver ---------------------------------------------------------------
 
 struct DriverCommand {
