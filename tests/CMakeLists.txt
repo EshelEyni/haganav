@@ -46,6 +46,7 @@ add_executable(haganav_tests
     test_traffic.cpp
     test_traffic_agent.cpp
     test_traffic_driver.cpp
+    test_traffic_gap.cpp
     test_traffic_path.cpp
     test_traffic_routes.cpp
     test_triangulate.cpp

@@ -388,7 +388,24 @@ TEST_CASE("after the first step the pedestrians stand on sidewalks, clear of sol
 
 TEST_CASE("pedestrians walk the sidewalks for 20 s with clean invariants") {
     World world(gridCity());
-    CHECK(runChecked(world, InputState{}, 20 * kSimHz).empty());
+    // The last half second runs one step at a time. It notes everyone who
+    // touches another person then (see below).
+    constexpr int kBumpSteps = kSimHz / 2;
+    CHECK(runChecked(world, InputState{}, (20 * kSimHz) - kBumpSteps).empty());
+    std::vector<bool> bumped(world.pedestrianCount(), false);
+    for (int step = 0; step < kBumpSteps; ++step) {
+        CHECK(runChecked(world, InputState{}, 1).empty());
+        const std::vector<std::size_t> active = activePeople(world);
+        for (const std::size_t a : active) {
+            for (const std::size_t b : active) {
+                const float apart =
+                    distanceBetween(world.pedestrianPosition(a), world.pedestrianPosition(b));
+                if (a != b && apart < (2.0F * kPedestrianRadius) + 0.01F) {
+                    bumped[a] = true;
+                }
+            }
+        }
+    }
     CHECK(world.activePedestrianCount() == kMaxPedestrians);
     for (const std::size_t i : activePeople(world)) {
         CAPTURE(i);
@@ -409,8 +426,15 @@ TEST_CASE("pedestrians walk the sidewalks for 20 s with clean invariants") {
         // Everyone else is on the move: their legs swing, and they moved one
         // step's worth of walking (1.3 to 1.9 m/s, a little more on bends).
         CHECK(world.pedestrianWalk(i).stride > 0.0F);
-        CHECK(moved > 1.0F * kStep);
         CHECK(moved < kPedestrianRunSpeed * kStep);
+        // But two people on one sidewalk can bump. A faster walker pushes a
+        // slower one ahead of their place. That one then stands for up to
+        // about 0.4 s, until the place catches up (followPlace() in
+        // walker.cpp). So the lowest speed only holds for a person who
+        // touched nobody in the last half second.
+        if (!bumped[i]) {
+            CHECK(moved > 1.0F * kStep);
+        }
     }
 }
 
