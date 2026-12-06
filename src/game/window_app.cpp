@@ -253,6 +253,8 @@ int runWindowed(core::World& world, const core::CityMap* map, const core::CityPr
     // The pedestrians of one frame, in one mesh. It lives outside the loop,
     // so each frame refills the same memory instead of asking for new.
     core::MeshData pedestrians;
+    // Their GPU buffer, with room for the most pedestrians ever drawn.
+    StreamingMesh pedestrianBuffer(3 * core::kPersonTriangles * core::kMaxDrawnPedestrians);
     float pendingZoom = 0.0F;
     // An F3 press waits here for the next sim step, like the wheel. A frame
     // may run no step at all, and then the press would be lost.
@@ -333,7 +335,7 @@ int runWindowed(core::World& world, const core::CityMap* map, const core::CityPr
             city->draw(camera, cars.shadows);
             BeginMode3D(camera);
             drawTriangles(cars.parked);
-            drawTriangles(pedestrians);
+            pedestrianBuffer.draw(pedestrians);
             drawTriangles(cars.playerCar);
             drawHiddenPlayer(figure);
             drawTriangles(figure);
@@ -347,7 +349,7 @@ int runWindowed(core::World& world, const core::CityMap* map, const core::CityPr
             BeginMode3D(camera);
             drawWorld(world, alpha);
             drawTriangles(cars.parked);
-            drawTriangles(pedestrians); // empty: the test scene has none
+            pedestrianBuffer.draw(pedestrians); // empty: the test scene has none
             drawTriangles(cars.playerCar);
             drawTriangles(figure);
             EndMode3D();

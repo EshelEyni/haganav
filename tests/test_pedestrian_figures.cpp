@@ -234,15 +234,16 @@ TEST_CASE("buildPedestrianFigures puts every figure in one mesh") {
     CHECK(all.triangleCount() == poses.size() * one);
     CHECK(all.positions.size() == all.colors.size());
     CHECK(all.positions.size() == all.uvs.size());
-    // The figures come in the order of the poses.
-    const MeshData first = buildPedestrianFigure(poses.front());
-    MeshData head;
-    head.positions.assign(all.positions.begin(),
-                          all.positions.begin() +
-                              static_cast<std::ptrdiff_t>(first.positions.size()));
-    head.colors.assign(all.colors.begin(),
-                       all.colors.begin() + static_cast<std::ptrdiff_t>(first.colors.size()));
-    CHECK(sameMesh(head, first));
+    // The figures come in the order of the poses. Each one is exactly the
+    // figure buildPedestrianFigure() makes, though it is built another way.
+    MeshData expected;
+    for (const PedestrianPose& pose : poses) {
+        const MeshData figure = buildPedestrianFigure(pose);
+        expected.positions.insert(expected.positions.end(), figure.positions.begin(),
+                                  figure.positions.end());
+        expected.colors.insert(expected.colors.end(), figure.colors.begin(), figure.colors.end());
+    }
+    CHECK(sameMesh(all, expected));
     CHECK(buildPedestrianFigures({}).positions.empty());
 }
 

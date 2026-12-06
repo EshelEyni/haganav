@@ -13,11 +13,31 @@ namespace {
 // Lying flat is a quarter turn backward.
 constexpr float kQuarterTurn = std::numbers::pi_v<float> / 2.0F;
 
-// Adds the triangles of `from` to the end of `to`.
-void append(MeshData& to, const MeshData& from) {
-    to.positions.insert(to.positions.end(), from.positions.begin(), from.positions.end());
-    to.uvs.insert(to.uvs.end(), from.uvs.begin(), from.uvs.end());
-    to.colors.insert(to.colors.end(), from.colors.begin(), from.colors.end());
+// The person mesh inputs for one pedestrian: its shape, and where it
+// stands. buildPedestrianFigure() and buildPedestrianFigures() share them,
+// so the two always draw a pedestrian the same way.
+struct FigureInputs {
+    PersonShape shape;
+    PersonPlacement placement;
+};
+
+FigureInputs figureInputs(const PedestrianPose& pose) {
+    FigureInputs in{.shape = {.colors = pedestrianColors(pose.look)},
+                    .placement = {.position = pose.position,
+                                  .facing = pose.facing,
+                                  .scale = kPedestrianFigureScale}};
+    // Bad input (NaN or below 0) counts as standing. The test `down > 0` is
+    // false for NaN, because every comparison with NaN is false.
+    const float down = pose.down > 0.0F ? std::min(pose.down, 1.0F) : 0.0F;
+    if (down > 0.0F) {
+        // A falling or lying person does not walk. Its limbs rest in the
+        // neutral pose (phase 0, stride 0).
+        in.shape.tipBack = down * kQuarterTurn;
+    } else {
+        in.shape.walkPhase = pose.walk.phase;
+        in.shape.stride = pose.walk.stride;
+    }
+    return in;
 }
 
 } // namespace
@@ -51,18 +71,12 @@ PersonColors pedestrianColors(std::uint32_t look) {
 }
 
 MeshData buildPedestrianFigure(const PedestrianPose& pose) {
-    const PersonColors colors = pedestrianColors(pose.look);
-    // Bad input (NaN or below 0) counts as standing. The test `down > 0` is
-    // false for NaN, because every comparison with NaN is false.
-    const float down = pose.down > 0.0F ? std::min(pose.down, 1.0F) : 0.0F;
-    if (down > 0.0F) {
-        // A falling or lying person does not walk. Its limbs rest in the
-        // neutral pose (phase 0, stride 0).
-        return placeMesh(buildTippedPersonMesh(0.0F, 0.0F, colors, down * kQuarterTurn),
-                         pose.position, pose.facing, kPedestrianFigureScale);
-    }
-    return placeMesh(buildPersonMesh(pose.walk.phase, pose.walk.stride, colors), pose.position,
-                     pose.facing, kPedestrianFigureScale);
+    const FigureInputs in = figureInputs(pose);
+    const PersonShape& shape = in.shape;
+    const PersonPlacement& at = in.placement;
+    return placeMesh(
+        buildTippedPersonMesh(shape.walkPhase, shape.stride, shape.colors, shape.tipBack),
+        at.position, at.facing, at.scale);
 }
 
 MeshData buildPedestrianFigures(std::span<const PedestrianPose> poses) {
@@ -76,19 +90,22 @@ void buildPedestrianFigures(std::span<const PedestrianPose> poses, MeshData& mes
     mesh.positions.clear();
     mesh.uvs.clear();
     mesh.colors.clear();
-    for (const PedestrianPose& pose : poses) {
-        const MeshData figure = buildPedestrianFigure(pose);
-        if (mesh.positions.empty()) {
+    for (std::size_t i = 0; i < poses.size(); ++i) {
+        const FigureInputs in = figureInputs(poses[i]);
+        // The figure goes straight into `mesh`, placed in the world. That
+        // gives the same triangles as buildPedestrianFigure(), without the
+        // two meshes it makes on the way.
+        addPlacedPerson(mesh, in.shape, in.placement);
+        if (i == 0) {
             // Every figure is built from the same parts. So the first one
             // tells how much room they all need. reserve() asks for it once,
             // instead of letting each vector grow step by step. It does
             // nothing when the vector already holds that much.
-            const std::size_t corners = figure.positions.size() * poses.size();
+            const std::size_t corners = mesh.positions.size() * poses.size();
             mesh.positions.reserve(corners);
             mesh.uvs.reserve(corners);
             mesh.colors.reserve(corners);
         }
-        append(mesh, figure);
     }
 }
 
