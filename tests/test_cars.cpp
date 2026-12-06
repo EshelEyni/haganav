@@ -819,3 +819,104 @@ TEST_CASE("a driver for an inactive car is skipped") {
     CHECK(cars.speed(physics, traffic) == 0.0F);
     CHECK_FALSE(physics.enabled(cars.body(traffic)));
 }
+
+TEST_CASE("activate() says no to a place or heading that is not finite, and the car stays off") {
+    PhysicsWorld physics;
+    Cars cars;
+    addTwoParkedAndPool(physics, cars, 1);
+    const std::size_t traffic = kParked;
+    constexpr float kInfinity = std::numeric_limits<float>::infinity();
+    CHECK_FALSE(cars.activate(physics, traffic, {kNaN, 0.0F}, 0.0F, 7));
+    CHECK_FALSE(cars.activate(physics, traffic, {0.0F, kInfinity}, 0.0F, 7));
+    CHECK_FALSE(cars.activate(physics, traffic, {30.0F, 0.0F}, kNaN, 7));
+    // Box2D cannot put a body there. So the car stays off, at its rest spot,
+    // instead of turning on there.
+    CHECK_FALSE(cars.active(traffic));
+    CHECK_FALSE(physics.enabled(cars.body(traffic)));
+    CHECK(cars.position(traffic).x == doctest::Approx(kRestSpot.x));
+    CHECK_FALSE(cars.bodyProblem(physics, traffic).has_value());
+    // A parked car is always on, so it says no to that too.
+    CHECK_FALSE(cars.activate(physics, 0, {50.0F, 50.0F}, 1.0F, 9));
+    // A good place works.
+    CHECK(cars.activate(physics, traffic, {30.0F, 0.0F}, 0.0F, 7));
+    CHECK(cars.active(traffic));
+}
+
+TEST_CASE("touchesBox finds a turned box that touches an active car, and a broken box") {
+    PhysicsWorld physics;
+    Cars cars;
+    addTwoParkedAndPool(physics, cars, 1);
+    // Car 0 stands at the origin, facing east. A box of the same size,
+    // turned north, just past its east end, touches nothing.
+    const float clear = kCarHalfSize.x + kCarHalfSize.y + 0.01F;
+    CHECK_FALSE(cars.touchesBox({{clear, 0.0F}, kCarHalfSize, kPi / 2.0F}));
+    CHECK(cars.touchesBox({{clear - 0.02F, 0.0F}, kCarHalfSize, kPi / 2.0F}));
+    // Turned 45 degrees, the box reaches farther, so it touches from
+    // farther away.
+    CHECK(cars.touchesBox({{clear, 0.0F}, kCarHalfSize, kPi / 4.0F}));
+    // An inactive car is out of the world.
+    CHECK_FALSE(cars.touchesBox({kRestSpot, kCarHalfSize, 0.0F}));
+    // A box with a value that is not a number is never called free.
+    CHECK(cars.touchesBox({{kNaN, 0.0F}, kCarHalfSize, 0.0F}));
+    CHECK(cars.touchesBox({{500.0F, 0.0F}, kCarHalfSize, kNaN}));
+}
+
+TEST_CASE("limitApproach stops a circle wedged between two cars") {
+    // Car 0 faces east at the origin. Car 2, turned 45 degrees, stands
+    // north-east of it, so their sides make a wedge that opens to the west.
+    PhysicsWorld physics;
+    Cars cars;
+    addTwoParkedAndPool(physics, cars, 1);
+    const std::size_t turned = kParked;
+    constexpr Vec2 kTurnedAt{3.5F, 3.2F};
+    REQUIRE(cars.activate(physics, turned, kTurnedAt, kPi / 4.0F, 3));
+    constexpr float kRadius = 0.45F;
+    // In the wedge: just touching car 0's north side, and 1 cm from car 2.
+    const Vec2 center{1.58F, kCarHalfSize.y + kRadius};
+    REQUIRE(cars.overlapDepth(center, kRadius) <= 0.001F);
+    // Whatever way the circle runs, it may not head into either car faster
+    // than it can close the gap to that car in one step.
+    const std::array<TurnedBox, 2> boxes{TurnedBox{{0.0F, 0.0F}, kCarHalfSize, 0.0F},
+                                         TurnedBox{kTurnedAt, kCarHalfSize, kPi / 4.0F}};
+    for (int k = 0; k < 16; ++k) {
+        const float angle = static_cast<float>(k) * kPi / 8.0F;
+        const Vec2 wanted{7.0F * std::cos(angle), 7.0F * std::sin(angle)};
+        const Vec2 limited = cars.limitApproach(center, kRadius, wanted, kStep);
+        CAPTURE(k);
+        for (const TurnedBox& box : boxes) {
+            const Vec2 nearest = nearestOnBox(center, box);
+            const Vec2 away{center.x - nearest.x, center.y - nearest.y};
+            const float distance = std::hypot(away.x, away.y);
+            const float inward = -((limited.x * away.x) + (limited.y * away.y)) / distance;
+            CHECK(inward <= (std::max(distance - kRadius, 0.0F) / kStep) + 0.01F);
+        }
+    }
+}
+
+TEST_CASE("limitApproaches gives limitApproach for each circle, in one pass") {
+    PhysicsWorld physics;
+    Cars cars;
+    addTwoParkedAndPool(physics, cars, 1);
+    constexpr float kRadius = 0.3F;
+    // Beside car 0, beside car 1, far from both, and one that is not a number.
+    // The first two are 5 cm and 2 cm from a car.
+    const std::vector<Vec2> centers{{-kCarHalfSize.x - 0.35F, 0.0F},
+                                    {0.0F, 20.0F + kCarHalfSize.y + 0.32F},
+                                    {200.0F, 200.0F},
+                                    {kNaN, 0.0F}};
+    const std::vector<Vec2> wanted{{6.0F, 0.0F}, {1.0F, -5.0F}, {-3.0F, 2.0F}, {4.0F, 0.0F}};
+    std::vector<Vec2> velocities = wanted;
+    cars.limitApproaches(centers, kRadius, velocities, kStep);
+    for (std::size_t k = 0; k < centers.size(); ++k) {
+        CAPTURE(k);
+        // The same arithmetic, so the same bits.
+        const Vec2 one = cars.limitApproach(centers[k], kRadius, wanted[k], kStep);
+        CHECK(velocities[k].x == one.x);
+        CHECK(velocities[k].y == one.y);
+    }
+    // The first two were slowed. The other two kept their velocity.
+    CHECK(velocities[0].x < wanted[0].x);
+    CHECK(velocities[1].y > wanted[1].y);
+    CHECK(velocities[2].x == wanted[2].x);
+    CHECK(velocities[3].x == wanted[3].x);
+}

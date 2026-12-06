@@ -51,6 +51,7 @@ add_library(haganav_core STATIC
     core/traffic/lanes.cpp
     core/traffic/path.cpp
     core/traffic/routes.cpp
+    core/traffic/traffic.cpp
     core/walk_cycle.cpp
     core/world.cpp
 )

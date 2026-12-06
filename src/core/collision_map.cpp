@@ -190,6 +190,46 @@ bool circleTouchesBox(Vec2 center, float radius, const TurnedBox& box) {
     return !(distanceToBox(center, box) > radius);
 }
 
+namespace {
+
+// How far a box reaches along a direction: the smallest and the largest
+// "shadow" its corners cast on that direction.
+struct Shadow {
+    float min = 0.0F;
+    float max = 0.0F;
+};
+
+Shadow shadowAlong(const std::array<Vec2, 4>& corners, Vec2 direction) {
+    constexpr float kInf = std::numeric_limits<float>::infinity();
+    Shadow shadow{.min = kInf, .max = -kInf};
+    for (const Vec2 c : corners) {
+        const float along = (c.x * direction.x) + (c.y * direction.y);
+        shadow.min = std::min(shadow.min, along);
+        shadow.max = std::max(shadow.max, along);
+    }
+    return shadow;
+}
+
+} // namespace
+
+bool boxTouchesBox(const TurnedBox& a, const TurnedBox& b) {
+    const std::array<Vec2, 4> cornersA = boxCorners(a);
+    const std::array<Vec2, 4> cornersB = boxCorners(b);
+    const std::array<Vec2, 4> directions{{
+        {std::cos(a.heading), std::sin(a.heading)},
+        {-std::sin(a.heading), std::cos(a.heading)},
+        {std::cos(b.heading), std::sin(b.heading)},
+        {-std::sin(b.heading), std::cos(b.heading)},
+    }};
+    return std::ranges::none_of(directions, [&](Vec2 direction) {
+        const Shadow shadowA = shadowAlong(cornersA, direction);
+        const Shadow shadowB = shadowAlong(cornersB, direction);
+        // A gap on this direction. Every compare with NaN is false, so a
+        // broken box never shows a gap and counts as touching.
+        return shadowA.max < shadowB.min || shadowB.max < shadowA.min;
+    });
+}
+
 CollisionMap::CollisionMap(Vec2 boundsMin, Vec2 boundsMax)
     : boundsMin_(boundsMin), boundsMax_(boundsMax),
       grid_(GrowingBox{boundsMin, boundsMax}, kCellSize) {

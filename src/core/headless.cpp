@@ -91,7 +91,7 @@ std::optional<std::size_t> nearestCar(const World& world, Vec2 point) {
     return best;
 }
 
-// The seek: run straight at the nearest car's center. The car's side stops
+// The seek: run straight at the nearest parked car's center. The car's side stops
 // the player, and there the car is in range. Press E as soon as any car is
 // within kEnterRange. The game then puts the player in the closest car,
 // which may be another one than the target.
@@ -212,6 +212,7 @@ HeadlessReport runHeadless(World& world, std::uint64_t frames, const ExtraCheck&
             ++report.wallContactFrames;
         }
         report.peakPedestrians = std::max(report.peakPedestrians, world.activePedestrianCount());
+        report.peakTrafficCars = std::max(report.peakTrafficCars, world.activeTrafficCount());
         auto broken = world.checkInvariants();
         // An empty std::function is "false", so this only runs when a check was given.
         if (extraCheck) {
@@ -233,8 +234,10 @@ HeadlessReport runHeadless(World& world, std::uint64_t frames, const ExtraCheck&
     // steals a car. A full cycle with no contact means "not inside a solid"
     // was never really tested. A full cycle with no drive means the cars
     // were never really tested. In a city with sidewalks, a full cycle with
-    // no pedestrian means their rules were never really tested. Any one of
-    // them fails the run. The test scene has no sidewalks.
+    // no pedestrian means their rules were never really tested, and in a
+    // city with usable lanes, a full cycle with no AI car means the same for
+    // the traffic. Any one of them fails the run. The test scene has no
+    // sidewalks and no lanes.
     if (requireContactAndDrive && report.ok && report.framesRun >= kScriptCycleFrames) {
         if (report.wallContactFrames == 0) {
             report.violations.emplace_back(
@@ -246,9 +249,13 @@ HeadlessReport runHeadless(World& world, std::uint64_t frames, const ExtraCheck&
         if (world.hasSidewalks() && report.peakPedestrians == 0) {
             report.violations.emplace_back("no pedestrians in a full script cycle");
         }
+        if (world.hasTrafficLanes() && report.peakTrafficCars == 0) {
+            report.violations.emplace_back("no traffic in a full script cycle");
+        }
         report.ok = report.violations.empty();
     }
     report.pedestrians = world.activePedestrianCount();
+    report.trafficCars = world.activeTrafficCount();
     report.finalCameraFocus = world.cameraFocus();
     report.finalPlayerPosition = world.playerPosition();
     report.finalCratePosition = world.cratePosition();
@@ -270,11 +277,12 @@ std::string toJson(const HeadlessReport& report) {
     return std::format(R"({{"ok":{},"frames_requested":{},"frames_run":{},)"
                        R"("wall_contact_frames":{},"drive_frames":{},)"
                        R"("pedestrians":{},"peak_pedestrians":{},)"
+                       R"("traffic_cars":{},"peak_traffic_cars":{},)"
                        R"("camera":[{},{}],"player":[{},{}],"crate":{},"violations":[{}]}})",
                        report.ok, report.framesRequested, report.framesRun,
                        report.wallContactFrames, report.driveFrames, report.pedestrians,
-                       report.peakPedestrians, jsonNumber(report.finalCameraFocus.x),
-                       jsonNumber(report.finalCameraFocus.y),
+                       report.peakPedestrians, report.trafficCars, report.peakTrafficCars,
+                       jsonNumber(report.finalCameraFocus.x), jsonNumber(report.finalCameraFocus.y),
                        jsonNumber(report.finalPlayerPosition.x),
                        jsonNumber(report.finalPlayerPosition.y), crate, violations);
 }

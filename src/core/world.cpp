@@ -9,12 +9,14 @@
 #include "core/people/walker.hpp"
 #include "core/player.hpp"
 #include "core/spawn.hpp"
+#include "core/spawn_ring.hpp"
+#include "core/traffic/traffic.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <limits>
 #include <numbers>
+#include <span>
 #include <stdexcept>
 #include <string_view>
 
@@ -62,46 +64,6 @@ bool touchesTestScene(std::span<const Building> buildings, Vec2 center, float ra
     });
 }
 
-// How far a box reaches along a direction: the smallest and the largest
-// "shadow" its corners cast on that direction.
-struct Shadow {
-    float min = 0.0F;
-    float max = 0.0F;
-};
-
-Shadow shadowAlong(const std::array<Vec2, 4>& corners, Vec2 direction) {
-    constexpr float kInf = std::numeric_limits<float>::infinity();
-    Shadow shadow{.min = kInf, .max = -kInf};
-    for (const Vec2 c : corners) {
-        const float along = (c.x * direction.x) + (c.y * direction.y);
-        shadow.min = std::min(shadow.min, along);
-        shadow.max = std::max(shadow.max, along);
-    }
-    return shadow;
-}
-
-// True if two turned boxes touch. Two boxes miss each other exactly when
-// their shadows on some direction leave a gap (the "separating axis test").
-// For two boxes, only four directions can show such a gap: along and across
-// each box. So the test looks at those four. Just touching counts.
-bool boxesTouch(const TurnedBox& a, const TurnedBox& b) {
-    const std::array<Vec2, 4> cornersA = boxCorners(a);
-    const std::array<Vec2, 4> cornersB = boxCorners(b);
-    const std::array<Vec2, 4> directions{{
-        {std::cos(a.heading), std::sin(a.heading)},
-        {-std::sin(a.heading), std::cos(a.heading)},
-        {std::cos(b.heading), std::sin(b.heading)},
-        {-std::sin(b.heading), std::cos(b.heading)},
-    }};
-    return std::ranges::none_of(directions, [&](Vec2 direction) {
-        const Shadow shadowA = shadowAlong(cornersA, direction);
-        const Shadow shadowB = shadowAlong(cornersB, direction);
-        // A gap on this direction. Every compare with NaN is false, so a
-        // broken box never shows a gap and counts as touching.
-        return shadowA.max < shadowB.min || shadowB.max < shadowA.min;
-    });
-}
-
 // The test scene's version of CollisionMap::overlapsBox(): true if a turned
 // box touches a building box, or reaches the walls at the edge of the test
 // area.
@@ -117,9 +79,9 @@ bool boxTouchesTestScene(std::span<const Building> buildings, const TurnedBox& b
         return true;
     }
     return std::ranges::any_of(buildings, [&box](const Building& b) {
-        return boxesTouch(box, TurnedBox{.center = b.center,
-                                         .halfSize = {b.size.x / 2.0F, b.size.y / 2.0F},
-                                         .heading = 0.0F});
+        return boxTouchesBox(box, TurnedBox{.center = b.center,
+                                            .halfSize = {b.size.x / 2.0F, b.size.y / 2.0F},
+                                            .heading = 0.0F});
     });
 }
 
@@ -202,10 +164,14 @@ World::World(const CityMap& map, const CityProps& props)
 
     // The parked cars stand along the curbs. They are the first bodies that
     // can move, so they come after every static shape.
-    cars_.add(physics_, placeParkedCars(map, *solids_, kCarHalfSize, kParkedCarSeed));
+    const std::vector<ParkedCar> parked =
+        placeParkedCars(map, *solids_, kCarHalfSize, kParkedCarSeed);
+    cars_.add(physics_, parked);
     // The traffic pool comes after them. Its cars wait, turned off, at the
     // south-west corner. Nothing touches them there, and nothing draws them.
+    // The traffic's lanes keep clear of the parked cars. It adds no bodies.
     cars_.addTrafficPool(physics_, kMaxTrafficCars, areaMin_);
+    traffic_.emplace(map, parked, cars_.trafficCars());
 
     // The player starts on the sidewalk closest to the city center (the map
     // origin, or as close as the bounds allow). Cars park in the road, not
@@ -273,6 +239,16 @@ void World::activateCar(std::size_t i, Vec2 at, float heading, std::uint32_t loo
 
 void World::deactivateCar(std::size_t i) {
     cars_.deactivate(physics_, i);
+}
+
+void World::setCarBodyOn(std::size_t i, bool on) {
+    physics_.setEnabled(cars_.body(i), on);
+}
+
+std::size_t World::activeTrafficCount() const {
+    const std::span<const std::size_t> pool = cars_.trafficCars();
+    return static_cast<std::size_t>(
+        std::ranges::count_if(pool, [this](std::size_t i) { return cars_.active(i); }));
 }
 
 void World::placePedestrian(std::size_t i, Vec2 at) {
@@ -372,30 +348,18 @@ void World::update(const InputState& input) {
 void World::stepMovers(Vec2 walk, bool run, DriveInput drive) {
     // --- Before the physics step: every mover gets its velocity. ---
 
-    // The list of every car with a driver in this step. For now that is
-    // only the player's car. The traffic AI will add its cars to it.
+    // The list of every car with a driver in this step: the player's car,
+    // and each AI car.
     std::vector<Cars::Driver> drivers;
     if (playerCar_) {
         drivers.push_back({.car = *playerCar_, .input = drive});
     } else {
         controlPlayer(walk, run);
     }
+    driveTraffic(drivers);
     // Nobody drives the other cars, so each awake one gets its parking brake.
     cars_.beforeStep(physics_, kStep, drivers);
-    if (pedestrians_) {
-        // People appear and leave around the camera focus, the center of
-        // the view (see SpawnView). The spot for a new person must be clear
-        // of solids, cars and the player on foot. The player in a car is
-        // the car, and touchesCar() covers it.
-        const auto blocked = [this](Vec2 center, float radius) {
-            const bool touchesPlayer =
-                !playerCar_ && std::hypot(center.x - playerPosition_.x,
-                                          center.y - playerPosition_.y) <= radius + kPlayerRadius;
-            return touchesPlayer || touchesSolid(center, radius) || touchesCar(center, radius);
-        };
-        pedestrians_->beforeStep(physics_, SpawnView{cameraFocus_, cameraDistance_}, blocked,
-                                 kStep);
-    }
+    movePedestrians();
     // A body may push the player at any moment in the step. So look for
     // pushers both before and after the step, each with its own speeds.
     // In a car the player has no body, so nothing pushes it.
@@ -408,6 +372,9 @@ void World::stepMovers(Vec2 walk, bool run, DriveInput drive) {
 
     // --- After the physics step: each mover reads where it went. ---
     cars_.afterStep(physics_);
+    if (traffic_) {
+        traffic_->afterStep(physics_, cars_);
+    }
     if (pedestrians_) {
         pedestrians_->afterStep(physics_, kStep);
     }
@@ -416,6 +383,63 @@ void World::stepMovers(Vec2 walk, bool run, DriveInput drive) {
     } else {
         walkPlayer(pushBefore);
     }
+}
+
+void World::driveTraffic(std::vector<Cars::Driver>& drivers) {
+    if (!traffic_) {
+        return; // the test scene has no traffic
+    }
+    // Cars appear and leave around the camera focus, the center of the
+    // view (see SpawnView), as people do. Trunks and poles do not stop a
+    // car, so a new car may stand over one.
+    const auto touchesSolid = [this](const TurnedBox& box) { return carTouchesSolid(box); };
+    traffic_->beforeStep(physics_, cars_, SpawnView{cameraFocus_, cameraDistance_},
+                         trafficSurroundings(), touchesSolid, drivers);
+}
+
+TrafficSurroundings World::trafficSurroundings() const {
+    TrafficSurroundings around;
+    // The player's body is off in a car, so the car gives the velocity.
+    const Vec2 playerVelocity =
+        playerCar_ ? cars_.velocity(physics_, *playerCar_) : physics_.velocity(player_);
+    around.player = {
+        .position = playerPosition_, .velocity = playerVelocity, .radius = kPlayerRadius};
+    around.playerCar = playerCar_;
+    for (std::size_t i = 0; i < pedestrianCount(); ++i) {
+        if (!pedestrianActive(i)) {
+            continue;
+        }
+        // How far the person really moved in the last step, over the step's
+        // length. A person who just appeared has not moved yet: 0.
+        const Vec2 at = pedestrianPosition(i);
+        const Vec2 before = previousPedestrianPosition(i);
+        around.pedestrians.push_back(
+            {.position = at,
+             .velocity = {(at.x - before.x) / kStep, (at.y - before.y) / kStep},
+             .radius = kPedestrianRadius});
+    }
+    return around;
+}
+
+void World::movePedestrians() {
+    if (!pedestrians_) {
+        return; // the test scene has no pedestrians
+    }
+    // People appear and leave around the camera focus, the center of the
+    // view (see SpawnView). The spot for a new person must be clear of
+    // solids, cars and the player on foot. The player in a car is the car,
+    // and touchesCar() covers it.
+    const auto blocked = [this](Vec2 center, float radius) {
+        const bool touchesPlayer =
+            !playerCar_ && std::hypot(center.x - playerPosition_.x, center.y - playerPosition_.y) <=
+                               radius + kPlayerRadius;
+        return touchesPlayer || touchesSolid(center, radius) || touchesCar(center, radius);
+    };
+    const auto limit = [this](std::span<const Vec2> centers, std::span<Vec2> velocities) {
+        cars_.limitApproaches(centers, kPedestrianRadius, velocities, kStep);
+    };
+    pedestrians_->beforeStep(physics_, SpawnView{cameraFocus_, cameraDistance_}, blocked, limit,
+                             kStep);
 }
 
 void World::controlPlayer(Vec2 walk, bool run) {
@@ -643,6 +667,29 @@ void World::checkCars(std::vector<std::string>& broken) const {
     }
 }
 
+void World::checkTraffic(std::vector<std::string>& broken) const {
+    // The pool has kMaxTrafficCars slots, so this only breaks if the pool
+    // grows by mistake.
+    if (activeTrafficCount() > kMaxTrafficCars) {
+        broken.emplace_back("more than kMaxTrafficCars AI cars are active");
+    }
+    if (!traffic_) {
+        return; // the test scene has no traffic
+    }
+    // The message names the car by its index, as checkCars() does.
+    const auto report = [&broken](std::size_t i, std::string_view rule) {
+        broken.push_back("AI car " + std::to_string(i) + " " + std::string(rule));
+    };
+    for (const std::size_t i : cars_.trafficCars()) {
+        if (traffic_->pastDespawn(cars_, i)) {
+            report(i, "is past the despawn ring");
+        }
+        if (traffic_->leftLane(i)) {
+            report(i, "left its lane");
+        }
+    }
+}
+
 void World::checkPedestrians(std::vector<std::string>& broken) const {
     if (!pedestrians_) {
         return; // the test scene has no pedestrians
@@ -772,6 +819,7 @@ std::vector<std::string> World::checkInvariants() const {
         }
     }
     checkCars(broken);
+    checkTraffic(broken);
     checkPedestrians(broken);
     // Test scene: every building plus four walls plus the crate.
     // City: one static body holds every solid shape, and one body for each

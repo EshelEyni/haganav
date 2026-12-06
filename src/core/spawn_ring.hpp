@@ -46,6 +46,16 @@ struct SpawnRing {
     float despawn = 0.0F; // remove anything farther than this
 };
 
+// Where things appear and leave in one step: around `center`, the camera
+// focus, for a camera `cameraDistance` meters up. The camera focus is part
+// of the simulation, so this stays deterministic. It is the center of the
+// view, so even the driving camera, which looks ahead of the car, never
+// sees a person or a car appear. Pedestrians and traffic both use it.
+struct SpawnView {
+    Vec2 center;
+    float cameraDistance = 0.0F;
+};
+
 // The ring for AI cars, for a camera `cameraDistance` meters up. Use the
 // world's camera distance: it is part of the simulation state, so the ring
 // stays deterministic.

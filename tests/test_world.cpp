@@ -1048,6 +1048,21 @@ TEST_CASE("an active traffic car gets the usual car checks, and an inactive one 
     CHECK(reports(world.checkInvariants(), car + " is inside a solid"));
 }
 
+TEST_CASE("an AI car whose body disagrees with its active flag is reported") {
+    World world;
+    const std::string car = "car " + std::to_string(kFirstTraffic);
+    // Inactive, but its body is on.
+    world.setCarBodyOn(kFirstTraffic, true);
+    CHECK(reports(world.checkInvariants(), car + " is inactive, but its body is turned on"));
+    world.setCarBodyOn(kFirstTraffic, false);
+    CHECK(world.checkInvariants().empty());
+    // Active, but its body is off.
+    world.activateCar(kFirstTraffic, {5.5F, -20.0F}, kNorth, 5);
+    CHECK(world.checkInvariants().empty());
+    world.setCarBodyOn(kFirstTraffic, false);
+    CHECK(reports(world.checkInvariants(), car + " is active, but its body is turned off"));
+}
+
 TEST_CASE("the test scene has no pedestrians") {
     World world;
     CHECK(world.pedestrianCount() == 0);

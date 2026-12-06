@@ -127,9 +127,12 @@ public:
 
     // Turns traffic car `i` on, standing still at `at`, turned to `heading`.
     // `look` picks its color (see ParkedCar::look). Like place(), it does
-    // not check for solids, and it sets the previous state too. It does
-    // nothing for a parked car, which is always on.
-    void activate(PhysicsWorld& physics, std::size_t i, Vec2 at, float heading, std::uint32_t look);
+    // not check for solids, and it sets the previous state too. Returns
+    // true if the car is on now. It does nothing, and returns false, for a
+    // parked car, which is always on, and for a place or heading that is
+    // not a finite number. Box2D cannot move a body there, so the car
+    // stays off instead of turning on at its old spot.
+    bool activate(PhysicsWorld& physics, std::size_t i, Vec2 at, float heading, std::uint32_t look);
 
     // Stops traffic car `i` and turns its body off. The car stays where it
     // was, but it is out of the world (see active()). It does nothing for a
@@ -198,6 +201,11 @@ public:
     // True if a circle touches a car. Just touching counts.
     [[nodiscard]] bool touches(Vec2 center, float radius) const;
 
+    // True if a turned box touches a car, such as the box of a new traffic
+    // car. Just touching counts, and so does a box with a value that is not
+    // finite.
+    [[nodiscard]] bool touchesBox(const TurnedBox& box) const;
+
     // How deep a circle reaches into the cars, in meters: the most that any
     // car's box overlaps it. 0 if it touches no car. It takes any circle, so
     // it works for the player and for any other person.
@@ -241,8 +249,18 @@ public:
     // the velocity that heads into a car. The circle then stops at the car's
     // side, the way it stops at a wall. Velocity along the car's side stays,
     // so the circle slides past. A circle already touching a car gets no
-    // speed into it at all.
+    // speed into it at all. Between two cars, the slide along one must not
+    // head into the other, so it checks the cars again after a cut. A
+    // circle wedged between cars stops.
     [[nodiscard]] Vec2 limitApproach(Vec2 center, float radius, Vec2 velocity, float dt) const;
+
+    // limitApproach() for many circles of the same radius at once. It
+    // changes velocities[k], the velocity of the circle at centers[k], in
+    // place. Like overlapDepths(), it makes one pass over all the cars, not
+    // one for each circle. The world limits all its pedestrians with it.
+    // If the spans differ in size, the extra entries are left alone.
+    void limitApproaches(std::span<const Vec2> centers, float radius, std::span<Vec2> velocities,
+                         float dt) const;
 
 private:
     struct Car {

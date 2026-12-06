@@ -70,7 +70,7 @@ float Pedestrians::controlSpeed(std::size_t i) const {
 }
 
 void Pedestrians::beforeStep(PhysicsWorld& physics, SpawnView view, const Blocked& blocked,
-                             float dt) {
+                             const LimitMoves& limit, float dt) {
     for (Slot& slot : slots_) {
         slot.previousPosition = slot.position;
         slot.previousFacing = slot.facing;
@@ -93,12 +93,34 @@ void Pedestrians::beforeStep(PhysicsWorld& physics, SpawnView view, const Blocke
     // In this step nothing threatens anyone, every crossing is clear, and
     // nobody is knocked down. #198 fills these in.
     const WalkerSurroundings around{};
+    std::vector<Vec2> places;
+    std::vector<Vec2> controls;
     for (Slot& slot : slots_) {
         if (!slot.active) {
             continue;
         }
         slot.control = stepWalker(slot.walker, network_, slot.position, around, slot.rng, dt);
         slot.facing = slot.walker.facing;
+        places.push_back(slot.position);
+        controls.push_back(slot.control);
+    }
+    // A person cannot push a car, just as the player cannot. Box2D alone
+    // would let a person who walks into a car hold it back, because the
+    // brain sets their speed again in every step. Then a moving car can
+    // sink into them.
+    limit(places, controls);
+    auto control = controls.begin();
+    for (Slot& slot : slots_) {
+        if (!slot.active) {
+            continue;
+        }
+        // A car in the way counts as a push, as a wall does (see
+        // kPushedSpeed). The person may slide along its side, off the
+        // sidewalk.
+        if (distanceBetween(slot.control, *control) > 0.0F) {
+            slot.pushedStepsLeft = kPushedMemorySteps;
+        }
+        slot.control = *control++;
         physics.setVelocity(slot.body, slot.control);
     }
 }

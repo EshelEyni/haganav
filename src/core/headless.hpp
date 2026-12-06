@@ -31,6 +31,10 @@ struct HeadlessReport {
     // pedestrians. The test scene has none.
     std::size_t pedestrians = 0;
     std::size_t peakPedestrians = 0;
+    // The same for the AI traffic cars. A city run with a peak of 0 never
+    // tested the traffic. The test scene has none.
+    std::size_t trafficCars = 0;
+    std::size_t peakTrafficCars = 0;
     Vec2 finalCameraFocus;
     Vec2 finalPlayerPosition;
     std::optional<Vec2> finalCratePosition; // empty in city mode
@@ -57,9 +61,10 @@ inline constexpr std::uint64_t kScriptCycleFrames =
 //    - run one way for 3 s, then back for 3 s. The way turns each cycle:
 //      north, west, south, then east. In most places one of them pushes the
 //      player into a building or the city edge for a while.
-// 2. Seek, 6 s: run straight toward the nearest car. Press E (get in) once
-//    a car is within kEnterRange. A player who gets in early waits in the
-//    car, with no pedal down, until the drive starts.
+// 2. Seek, 6 s: run straight toward the nearest parked car. Press E (get
+//    in) once a car is within kEnterRange. E never takes a car with an AI
+//    driver, so the seek ignores the AI cars. A player who gets in early
+//    waits in the car, with no pedal down, until the drive starts.
 // 3. Drive, 10 s: full throttle, then a hard right turn at speed (the car
 //    slides), then 1 s more of that turn with the handbrake (the car
 //    drifts), then the brake (it stops the car, and then drives it
@@ -99,8 +104,10 @@ using ExtraCheck = std::function<std::vector<std::string>(const World&, std::uin
 //   A run with no contact did not really test the collisions, and a run
 //   with no drive did not test the cars. In a city with sidewalks, at least
 //   one pedestrian must have been active too, or the run did not test the
-//   pedestrians. A start the user picked (--player-at) may be far from any
-//   wall, car or sidewalk, so main() turns the rule off for it.
+//   pedestrians. In a city with usable lanes, at least one AI car must have
+//   been active, or the run did not test the traffic. A start the user
+//   picked (--player-at) may be far from any wall, car, sidewalk or lane,
+//   so main() turns the rule off for it.
 [[nodiscard]] HeadlessReport runHeadless(World& world, std::uint64_t frames,
                                          const ExtraCheck& extraCheck = {},
                                          bool requireContactAndDrive = true);
