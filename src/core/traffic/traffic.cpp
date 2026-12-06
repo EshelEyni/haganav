@@ -35,17 +35,16 @@ float distanceBetween(Vec2 a, Vec2 b) {
 // Marks an edge that is in no group yet.
 constexpr std::size_t kNoGroup = std::numeric_limits<std::size_t>::max();
 
-// The edges a car on `edge` may drive into next: each usable edge out of
-// the edge's end node, except the way back. pickNextEdge() picks from the
-// same edges.
+// The lanes a car on `edge` may drive into next: the usable lane at the end
+// of each way on from it (Routes::waysOn()). pickWayOn() picks from the
+// same ways. A way skips the one-point lanes it drives through, so no way
+// ends on one. So a one-point lane is never in the big group, and no car
+// appears on one.
 std::vector<std::size_t> nextEdges(const Routes& routes, std::size_t edge) {
     std::vector<std::size_t> next;
-    const std::optional<std::size_t> reverse = routes.reverseOf(edge);
-    for (const std::size_t out : routes.outEdges(routes.edges()[edge].to)) {
-        // An optional compares as "not equal" to every number while it is
-        // empty. So a one-way road loses no edge here.
-        if (routes.usable(out) && reverse != out) {
-            next.push_back(out);
+    for (const WayOn& way : routes.waysOn(edge)) {
+        if (routes.usable(way.to)) {
+            next.push_back(way.to);
         }
     }
     return next;
