@@ -34,6 +34,7 @@ add_library(haganav_core STATIC
     core/map/triangulate.cpp
     core/map/walls_and_lamps.cpp
     core/options.cpp
+    core/people/car_awareness.cpp
     core/people/pedestrian_figures.cpp
     core/people/pedestrians.cpp
     core/people/walk_network.cpp

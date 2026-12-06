@@ -3,6 +3,7 @@
 #include "core/camera_rig.hpp"
 #include "core/car.hpp"
 #include "core/fixed_timestep.hpp"
+#include "core/people/car_awareness.hpp"
 #include "core/people/pedestrian_size.hpp"
 #include "core/people/pedestrians.hpp"
 #include "core/people/walk_network.hpp"
@@ -359,7 +360,16 @@ void World::stepMovers(Vec2 walk, bool run, DriveInput drive) {
     driveTraffic(drivers);
     // Nobody drives the other cars, so each awake one gets its parking brake.
     cars_.beforeStep(physics_, kStep, drivers);
-    movePedestrians();
+    // The cars that move in this step, with the velocities they just got.
+    // A sleeping car stands still, so the pedestrians need only these. The
+    // test scene has no pedestrians, so it skips the work.
+    std::vector<std::size_t> moving;
+    if (pedestrians_) {
+        const std::span<const std::size_t> awake = cars_.awakeCars();
+        moving.assign(awake.begin(), awake.end());
+    }
+    std::vector<CarView> carViews = viewCars(moving);
+    movePedestrians(carViews);
     // A body may push the player at any moment in the step. So look for
     // pushers both before and after the step, each with its own speeds.
     // In a car the player has no body, so nothing pushes it.
@@ -376,7 +386,12 @@ void World::stepMovers(Vec2 walk, bool run, DriveInput drive) {
         traffic_->afterStep(physics_, cars_);
     }
     if (pedestrians_) {
-        pedestrians_->afterStep(physics_, kStep);
+        // Where each car went, but with the velocity it had in the step. It
+        // hit anyone at that speed. Box2D may have slowed it in the hit.
+        for (std::size_t k = 0; k < moving.size(); ++k) {
+            carViews[k].box = {cars_.position(moving[k]), kCarHalfSize, cars_.heading(moving[k])};
+        }
+        pedestrians_->afterStep(physics_, carViews, kStep);
     }
     if (playerCar_) {
         ridePlayer(*playerCar_);
@@ -421,7 +436,18 @@ TrafficSurroundings World::trafficSurroundings() const {
     return around;
 }
 
-void World::movePedestrians() {
+std::vector<CarView> World::viewCars(std::span<const std::size_t> moving) const {
+    std::vector<CarView> views;
+    views.reserve(moving.size());
+    for (const std::size_t i : moving) {
+        views.push_back({.box = {cars_.position(i), kCarHalfSize, cars_.heading(i)},
+                         .velocity = cars_.velocity(physics_, i),
+                         .turnRate = physics_.angularVelocity(cars_.body(i))});
+    }
+    return views;
+}
+
+void World::movePedestrians(std::span<const CarView> cars) {
     if (!pedestrians_) {
         return; // the test scene has no pedestrians
     }
@@ -438,8 +464,19 @@ void World::movePedestrians() {
     const auto limit = [this](std::span<const Vec2> centers, std::span<Vec2> velocities) {
         cars_.limitApproaches(centers, kPedestrianRadius, velocities, kStep);
     };
+    // The player on foot may make people step aside. controlPlayer() just
+    // set the body's velocity for this step. A player in a car is that car,
+    // and `cars` holds it.
+    std::optional<Threat> player;
+    if (!playerCar_) {
+        player = Threat{.position = playerPosition_,
+                        .velocity = physics_.velocity(player_),
+                        .radius = kPlayerRadius};
+    }
+    const auto carTouches = [this](const TurnedBox& box) { return cars_.touchesBox(box); };
+    const Pedestrians::Lookout lookout{.cars = cars, .player = player, .carTouches = carTouches};
     pedestrians_->beforeStep(physics_, SpawnView{cameraFocus_, cameraDistance_}, blocked, limit,
-                             kStep);
+                             lookout, kStep);
 }
 
 void World::controlPlayer(Vec2 walk, bool run) {
@@ -522,8 +559,11 @@ void World::getOut(std::size_t car) {
 }
 
 std::optional<Vec2> World::findExitSpot(std::size_t i) const {
+    // A person on the spot counts too. Box2D would push them apart, and
+    // the player would land on top of someone.
     const auto blocked = [this](Vec2 p) {
-        return touchesSolid(p, kSpawnClearance) || touchesCar(p, kSpawnClearance);
+        return touchesSolid(p, kSpawnClearance) || touchesCar(p, kSpawnClearance) ||
+               (pedestrians_ && pedestrians_->touches(p, kSpawnClearance));
     };
     const std::array<Vec2, 2> doors =
         exitSpots(TurnedBox{cars_.position(i), kCarHalfSize, cars_.heading(i)}, kSpawnClearance);

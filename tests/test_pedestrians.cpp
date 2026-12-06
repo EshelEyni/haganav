@@ -1,23 +1,29 @@
 #include "core/camera_rig.hpp"
 #include "core/car.hpp"
+#include "core/cars.hpp"
 #include "core/collision_map.hpp"
 #include "core/fixed_timestep.hpp"
 #include "core/input.hpp"
 #include "core/map/city_map.hpp"
+#include "core/math.hpp"
+#include "core/people/car_awareness.hpp"
 #include "core/people/pedestrian_size.hpp"
 #include "core/people/pedestrians.hpp"
 #include "core/people/walk_network.hpp"
 #include "core/people/walker.hpp"
 #include "core/physics_world.hpp"
 #include "core/player.hpp"
+#include "core/spawn.hpp"
 #include "core/spawn_ring.hpp"
 #include "core/world.hpp"
 
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <string>
@@ -153,14 +159,177 @@ std::vector<std::size_t> activePeople(const World& world) {
     return active;
 }
 
+// Turns every AI car off. Some tests need streets with no AI traffic, so
+// they know which car comes when. The traffic sees a car that was turned
+// off as gone, and a new one appears far away in the next step. Each test
+// turns them off again after every step.
+void clearTraffic(World& world) {
+    for (std::size_t i = 0; i < world.carCount(); ++i) {
+        if (world.carIsTraffic(i) && world.carActive(i)) {
+            world.deactivateCar(i);
+        }
+    }
+}
+
+// One step with no AI traffic. Returns the broken rules, or an empty list.
+std::vector<std::string> stepQuiet(World& world, const InputState& input) {
+    world.update(input);
+    clearTraffic(world);
+    return world.checkInvariants();
+}
+
+// The player gets into the parked car closest to x = 0. It stands on the
+// primary road at y = 0. Returns the car's index.
+std::size_t getInParkedCar(World& world) {
+    std::optional<std::size_t> car;
+    for (std::size_t i = 0; i < world.carCount(); ++i) {
+        const bool closer =
+            !car || std::abs(world.carPosition(i).x) < std::abs(world.carPosition(*car).x);
+        if (!world.carIsTraffic(i) && closer) {
+            car = i;
+        }
+    }
+    REQUIRE(car);
+    const Vec2 parked = world.carPosition(*car);
+    REQUIRE(std::abs(parked.y) < 6.0F);
+    REQUIRE(std::abs(parked.x) < 60.0F);
+    world.placePlayer({parked.x, parked.y - (std::copysign(2.0F, parked.y))});
+    InputState pressE;
+    pressE.enterExit = true;
+    world.update(pressE);
+    REQUIRE(world.playerCar() == car);
+    return *car;
+}
+
+// How fast car `i` moved in the last step, in meters per second.
+float carSpeed(const World& world, std::size_t i) {
+    return distanceBetween(world.previousCarPosition(i), world.carPosition(i)) / kStep;
+}
+
+// The pedals that keep the player's car near `speed`: the gas below it,
+// nothing above it. The car then rolls slower again by itself.
+InputState holdSpeed(const World& world, float speed) {
+    InputState input;
+    if (world.playerCar() && carSpeed(world, *world.playerCar()) < speed) {
+        input.drive.throttle = 1.0F;
+    }
+    return input;
+}
+
+// Both pedals: the car stops and stays put.
+InputState brakes() {
+    InputState input;
+    input.drive = DriveInput{.throttle = 1.0F, .brake = 1.0F};
+    return input;
+}
+
+// Puts car `i` at `at`, facing `way` (a unit vector), and moving that way at
+// `speed`.
+void aimCar(World& world, std::size_t i, Vec2 at, Vec2 way, float speed) {
+    world.placeCar(i, at, std::atan2(way.y, way.x), {way.x * speed, way.y * speed});
+}
+
+// How far the person at `at` is from the box of car `i`.
+float gapToCar(const World& world, std::size_t i, Vec2 at) {
+    return distanceToBox(at, {world.carPosition(i), kCarHalfSize, world.carHeading(i)});
+}
+
+// A person who walks along a straight sidewalk, well away from the
+// junctions.
+std::optional<std::size_t> midBlockWalker(const World& world) {
+    const auto midBlock = [](float v) {
+        const float fromStreet = std::abs(std::remainder(v, kBlock));
+        return fromStreet > 20.0F && fromStreet < 40.0F;
+    };
+    for (const std::size_t i : activePeople(world)) {
+        const Vec2 at = world.pedestrianPosition(i);
+        if (world.pedestrianState(i) == WalkerState::Walk && (midBlock(at.x) || midBlock(at.y))) {
+            return i;
+        }
+    }
+    return std::nullopt;
+}
+
+// The crossing link with an end within 0.6 m of `p`: the spot where a
+// person waits to cross is kKeepRight from the end of the link.
+std::optional<std::size_t> crossingNear(const WalkNetwork& network, Vec2 p) {
+    const auto links = network.links();
+    for (std::size_t i = 0; i < links.size(); ++i) {
+        const WalkLink& link = links[i];
+        if (link.kind == WalkLinkKind::Crossing &&
+            (distanceBetween(link.points.front(), p) < 0.6F ||
+             distanceBetween(link.points.back(), p) < 0.6F)) {
+            return i;
+        }
+    }
+    return std::nullopt;
+}
+
+// Person `person` was just knocked down by the player's car. The car
+// brakes. Checks that the person lies down for kDownSeconds, lies still
+// once the car has stopped, gets up, and walks on along the network, with
+// clean invariants all the while.
+void checkFallAndGetUp(World& world, const WalkNetwork& network, std::size_t person) {
+    REQUIRE(world.pedestrianState(person) == WalkerState::Down);
+    int downSteps = 1; // this step
+    std::optional<Vec2> settled;
+    while (world.pedestrianState(person) == WalkerState::Down && downSteps < 10 * kSimHz) {
+        REQUIRE(stepQuiet(world, brakes()).empty());
+        ++downSteps;
+        // The car stops within about a second. From 1.5 s on, the person
+        // lies still.
+        if (downSteps == 3 * kSimHz / 2) {
+            settled = world.pedestrianPosition(person);
+        }
+        if (settled) {
+            CHECK(distanceBetween(*settled, world.pedestrianPosition(person)) < 0.05F);
+        }
+    }
+    // The step that ends Down counts too, so allow one step either way.
+    CHECK(std::abs(downSteps - static_cast<int>(kDownSeconds * kSimHz)) <= 2);
+    CHECK(world.pedestrianState(person) == WalkerState::GetUp);
+    // They get up unhurt, walk back to the network, and on along it.
+    for (int step = 0; step < 8 * kSimHz && world.pedestrianState(person) != WalkerState::Walk;
+         ++step) {
+        REQUIRE(stepQuiet(world, brakes()).empty());
+        REQUIRE(world.pedestrianState(person) != WalkerState::Down);
+    }
+    CHECK(world.pedestrianState(person) == WalkerState::Walk);
+    REQUIRE(stepQuiet(world, brakes()).empty());
+    CHECK(offNetwork(network, world.pedestrianPosition(person)) <= kKeepRight + 0.05F);
+    CHECK(world.pedestrianDown(person) == 0.0F);
+}
+
+// Sends every active person except `keep` far away, to the corner of the
+// city farthest from the camera. On the next step they are past the
+// despawn ring, so they leave. New people then appear in the spawn ring,
+// at least 55 m from the camera. So the street near `keep` is empty for a
+// few seconds, and a test car hits nobody else.
+void sendOthersAway(World& world, std::size_t keep) {
+    const Vec2 camera = world.cameraFocus();
+    const Vec2 far{camera.x > 0.0F ? world.areaMin().x + 5.0F : world.areaMax().x - 5.0F,
+                   camera.y > 0.0F ? world.areaMin().y + 5.0F : world.areaMax().y - 5.0F};
+    for (const std::size_t i : activePeople(world)) {
+        if (i != keep) {
+            world.placePedestrian(i, far);
+        }
+    }
+}
+
+// The way person `i` faces, as a unit vector.
+Vec2 facingOf(const World& world, std::size_t i) {
+    return {std::cos(world.pedestrianFacing(i)), std::sin(world.pedestrianFacing(i))};
+}
+
 // One step of a Pedestrians pool on its own, with nothing else in the way.
 void stepAlone(Pedestrians& people, PhysicsWorld& physics, Vec2 center) {
     people.beforeStep(
         physics, SpawnView{center, kCameraStartDistance},
         [](Vec2 /*center*/, float /*radius*/) { return false; },
-        [](std::span<const Vec2> /*centers*/, std::span<Vec2> /*velocities*/) {}, kStep);
+        [](std::span<const Vec2> /*centers*/, std::span<Vec2> /*velocities*/) {},
+        Pedestrians::Lookout{}, kStep);
     physics.step(kStep);
-    people.afterStep(physics, kStep);
+    people.afterStep(physics, {}, kStep);
 }
 
 } // namespace
@@ -219,26 +388,53 @@ TEST_CASE("after the first step the pedestrians stand on sidewalks, clear of sol
 
 TEST_CASE("pedestrians walk the sidewalks for 20 s with clean invariants") {
     World world(gridCity());
-    CHECK(runChecked(world, InputState{}, 20 * kSimHz).empty());
+    // The last half second runs one step at a time. It notes everyone who
+    // touches another person then (see below).
+    constexpr int kBumpSteps = kSimHz / 2;
+    CHECK(runChecked(world, InputState{}, (20 * kSimHz) - kBumpSteps).empty());
+    std::vector<bool> bumped(world.pedestrianCount(), false);
+    for (int step = 0; step < kBumpSteps; ++step) {
+        CHECK(runChecked(world, InputState{}, 1).empty());
+        const std::vector<std::size_t> active = activePeople(world);
+        for (const std::size_t a : active) {
+            for (const std::size_t b : active) {
+                const float apart =
+                    distanceBetween(world.pedestrianPosition(a), world.pedestrianPosition(b));
+                if (a != b && apart < (2.0F * kPedestrianRadius) + 0.01F) {
+                    bumped[a] = true;
+                }
+            }
+        }
+    }
     CHECK(world.activePedestrianCount() == kMaxPedestrians);
     for (const std::size_t i : activePeople(world)) {
         CAPTURE(i);
-        // An AI car keeps a gap to what is ahead of it (#197). So it may
-        // stand still on a crossing: in a queue, or in a jam at a junction,
-        // until AI cars take turns there (#199). People do not look out for
-        // cars yet (#198), so a person who crosses there walks into its side
-        // and stays.
-        if (world.pedestrianState(i) == WalkerState::Cross &&
-            world.touchesCar(world.pedestrianPosition(i), kPedestrianRadius + 0.05F)) {
+        const WalkerState state = world.pedestrianState(i);
+        const float moved =
+            distanceBetween(world.previousPedestrianPosition(i), world.pedestrianPosition(i));
+        // The AI cars drive these streets too. A person who waits at a
+        // crossing for them stands still. One who steps out of a car's way
+        // runs.
+        if (state == WalkerState::WaitToCross) {
+            CHECK(moved < 0.01F * kStep);
+            continue;
+        }
+        CHECK(moved <= (kPedestrianRunSpeed + kPedestrianSpeedTolerance) * kStep);
+        if (state == WalkerState::Dodge) {
             continue;
         }
         // Everyone else is on the move: their legs swing, and they moved one
         // step's worth of walking (1.3 to 1.9 m/s, a little more on bends).
         CHECK(world.pedestrianWalk(i).stride > 0.0F);
-        const float moved =
-            distanceBetween(world.previousPedestrianPosition(i), world.pedestrianPosition(i));
-        CHECK(moved > 1.0F * kStep);
         CHECK(moved < kPedestrianRunSpeed * kStep);
+        // But two people on one sidewalk can bump. A faster walker pushes a
+        // slower one ahead of their place. That one then stands for up to
+        // about 0.4 s, until the place catches up (followPlace() in
+        // walker.cpp). So the lowest speed only holds for a person who
+        // touched nobody in the last half second.
+        if (!bumped[i]) {
+            CHECK(moved > 1.0F * kStep);
+        }
     }
 }
 
@@ -335,24 +531,12 @@ TEST_CASE("the body count stays the same before and after spawns and despawns") 
     }
 }
 
-TEST_CASE("the player pushes a pedestrian off the sidewalk, and they walk back") {
+TEST_CASE("the player runs into a pedestrian: a push, never a knockdown, and they walk on") {
     const CityMap map = gridCity();
     const WalkNetwork network = gridNetwork(map);
     World world(map);
-    world.update(InputState{});
-    // A person on a straight sidewalk, well away from the junctions.
-    const auto midBlock = [](float v) {
-        const float fromStreet = std::abs(std::remainder(v, kBlock));
-        return fromStreet > 20.0F && fromStreet < 40.0F;
-    };
-    std::optional<std::size_t> pick;
-    for (const std::size_t i : activePeople(world)) {
-        const Vec2 at = world.pedestrianPosition(i);
-        if (world.pedestrianState(i) == WalkerState::Walk && (midBlock(at.x) || midBlock(at.y))) {
-            pick = i;
-            break;
-        }
-    }
+    REQUIRE(stepQuiet(world, InputState{}).empty());
+    const std::optional<std::size_t> pick = midBlockWalker(world);
     REQUIRE(pick);
     const std::size_t person = *pick;
     const Vec2 at = world.pedestrianPosition(person);
@@ -366,33 +550,40 @@ TEST_CASE("the player pushes a pedestrian off the sidewalk, and they walk back")
     const float gap = kPlayerRadius + kPedestrianRadius + 0.3F;
     world.placePlayer({at.x - (out.x * gap), at.y - (out.y * gap)});
 
-    // The player runs into the person and keeps after them, until they are
-    // 1.5 m off the line. The person walks on along their line all the
-    // while, so the player aims at their center in every step.
-    float farthest = 0.0F;
-    for (int step = 0; step < 2 * kSimHz && farthest < 1.5F; ++step) {
+    // The player runs after the person for 2 s, at their center in every
+    // step. A running player is a threat, so the person steps aside, again
+    // and again. The player still catches them, and pushes them.
+    bool stepped = false;
+    bool pushed = false;
+    for (int step = 0; step < 2 * kSimHz; ++step) {
         const Vec2 now = world.pedestrianPosition(person);
         const Vec2 player = world.playerPosition();
         const Vec2 aim{now.x - player.x, now.y - player.y};
         const float length = std::hypot(aim.x, aim.y);
-        InputState shove;
-        shove.move = {aim.x / length, aim.y / length};
-        shove.run = true;
-        world.update(shove);
-        REQUIRE(world.checkInvariants().empty());
-        farthest = std::max(farthest, offNetwork(network, world.pedestrianPosition(person)));
+        InputState chase;
+        chase.move = {aim.x / length, aim.y / length};
+        chase.run = true;
+        REQUIRE(stepQuiet(world, chase).empty());
+        stepped = stepped || world.pedestrianState(person) == WalkerState::Dodge;
+        // Box2D keeps two touching bodies a hair apart. 1 cm is a touch.
+        pushed =
+            pushed || distanceBetween(world.pedestrianPosition(person), world.playerPosition()) <=
+                          kPlayerRadius + kPedestrianRadius + 0.01F;
+        // The player on foot never knocks anyone down.
+        REQUIRE(world.pedestrianState(person) != WalkerState::Down);
     }
-    CHECK(farthest >= 1.5F);
+    CHECK(stepped);
+    CHECK(pushed);
+    CHECK(world.knockdowns() == 0);
 
-    // The player goes back the way it came, out of the person's way. The
-    // person walks back to the network, and on along it.
-    InputState back;
-    back.move = {-out.x, -out.y};
-    REQUIRE(runChecked(world, back, kSimHz / 2).empty());
-    CHECK(runChecked(world, InputState{}, 6 * kSimHz).empty());
+    // The player stops. The person walks back to the network, and on along it.
+    for (int step = 0; step < 6 * kSimHz; ++step) {
+        REQUIRE(stepQuiet(world, InputState{}).empty());
+    }
     CHECK(world.pedestrianActive(person));
     CHECK(world.pedestrianState(person) == WalkerState::Walk);
     CHECK(offNetwork(network, world.pedestrianPosition(person)) <= kKeepRight + 0.05F);
+    CHECK(world.knockdowns() == 0);
 }
 
 TEST_CASE("pedestrians who walk into a standing player slide round with clean invariants") {
@@ -420,31 +611,16 @@ TEST_CASE("the player's car hits a group of pedestrians at 30 m/s with no overla
     world.update(InputState{});
     // The parked car closest to the start stands on the primary road at
     // y = 0. The player gets in.
-    std::optional<std::size_t> car;
-    for (std::size_t i = 0; i < world.carCount(); ++i) {
-        const bool closer =
-            !car || std::abs(world.carPosition(i).x) < std::abs(world.carPosition(*car).x);
-        if (!world.carIsTraffic(i) && closer) {
-            car = i;
-        }
-    }
-    REQUIRE(car);
-    const Vec2 parked = world.carPosition(*car);
-    REQUIRE(std::abs(parked.y) < 6.0F);
-    REQUIRE(std::abs(parked.x) < 60.0F);
-    world.placePlayer({parked.x, parked.y - (std::copysign(2.0F, parked.y))});
-    InputState pressE;
-    pressE.enterExit = true;
-    world.update(pressE);
-    REQUIRE(world.playerCar() == car);
+    const std::size_t car = getInParkedCar(world);
 
     // The car drives east at top speed, in the lane south of the center
-    // line. Five people stand 15 m ahead of it in a tight group.
-    world.placeCar(*car, {-40.0F, -2.0F}, 0.0F, {kCarTopSpeed, 0.0F});
+    // line. Five people stand 5.5 m ahead of it in a tight group, too
+    // close to step aside in time.
+    world.placeCar(car, {-40.0F, -2.0F}, 0.0F, {kCarTopSpeed, 0.0F});
     const std::vector<std::size_t> people = activePeople(world);
     REQUIRE(people.size() >= 5);
     const std::vector<Vec2> group{
-        {-25.0F, -2.0F}, {-25.0F, -2.7F}, {-25.0F, -1.3F}, {-24.3F, -2.35F}, {-24.3F, -1.65F}};
+        {-34.5F, -2.0F}, {-34.5F, -2.7F}, {-34.5F, -1.3F}, {-33.8F, -2.35F}, {-33.8F, -1.65F}};
     for (std::size_t k = 0; k < group.size(); ++k) {
         world.placePedestrian(people[k], group[k]);
     }
@@ -456,8 +632,11 @@ TEST_CASE("the player's car hits a group of pedestrians at 30 m/s with no overla
     // The car really hit them: it pushed on into the spot where they stood.
     // It slows down hard on the way. Each person's brain sets their
     // velocity again in every step, so a person soaks up the car's push.
-    // #198 changes what a hit does.
-    CHECK(world.carPosition(*car).x > group.front().x);
+    // A person in front had no time to step aside, so the hit knocked
+    // them down.
+    CHECK(world.carPosition(car).x > group.front().x);
+    CHECK(world.knockdowns() >= 1);
+    CHECK(world.knockdowns() <= group.size());
 }
 
 TEST_CASE("a person who gave up on the network leaves once out of view") {
@@ -490,4 +669,372 @@ TEST_CASE("a person who gave up on the network leaves once out of view") {
     CHECK((!world.pedestrianActive(person) ||
            distanceBetween(world.pedestrianPosition(person), lost) > 1.0F));
     CHECK(world.checkInvariants().empty());
+}
+
+TEST_CASE("a pedestrian waits at a crossing while a car comes at 10 m/s, and crosses after it") {
+    const CityMap map = gridCity();
+    const WalkNetwork network = gridNetwork(map);
+    World world(map);
+    REQUIRE(stepQuiet(world, InputState{}).empty());
+    const std::size_t car = getInParkedCar(world);
+    clearTraffic(world);
+    // The first person who stops at a crossing. Every step is checked, so
+    // they have only just stopped.
+    std::optional<std::size_t> waiting;
+    for (int step = 0; step < 30 * kSimHz && !waiting; ++step) {
+        REQUIRE(stepQuiet(world, brakes()).empty());
+        for (const std::size_t i : activePeople(world)) {
+            if (world.pedestrianState(i) == WalkerState::WaitToCross) {
+                waiting = i;
+                break;
+            }
+        }
+    }
+    REQUIRE(waiting);
+    const std::size_t person = *waiting;
+    // Nobody else may bump them off their spot, or walk in front of the car.
+    sendOthersAway(world, person);
+    const std::optional<std::size_t> link = crossingNear(network, world.pedestrianPosition(person));
+    REQUIRE(link);
+    const WalkLink& crossing = network.links()[*link];
+    const Vec2 center = lerp(crossing.points.front(), crossing.points.back(), 0.5F);
+
+    // The crossing is on an arm of a junction. The car comes along that
+    // road from 30 m out, toward the junction, at 10 m/s, in its lane.
+    const Vec2 junction{std::round(center.x / kBlock) * kBlock,
+                        std::round(center.y / kBlock) * kBlock};
+    const float armLength = distanceBetween(junction, center);
+    REQUIRE(armLength > 1.0F);
+    const Vec2 away{(center.x - junction.x) / armLength, (center.y - junction.y) / armLength};
+    const Vec2 drive{-away.x, -away.y};
+    const Vec2 right{drive.y, -drive.x};
+    constexpr float kFrom = 30.0F;
+    constexpr float kLane = 1.5F; // meters right of the center line
+    aimCar(world, car,
+           {center.x + (away.x * kFrom) + (right.x * kLane),
+            center.y + (away.y * kFrom) + (right.y * kLane)},
+           drive, 10.0F);
+
+    // The car has passed once its rear is off the strip.
+    constexpr float kPassed = (kCrossingStripWidth / 2.0F) + kCarHalfSize.x;
+    std::optional<int> passedAt;
+    std::optional<int> crossedAt;
+    float fastest = 0.0F;
+    for (int step = 0; step < 6 * kSimHz && !crossedAt; ++step) {
+        REQUIRE(stepQuiet(world, passedAt ? brakes() : holdSpeed(world, 10.0F)).empty());
+        const Vec2 c = world.carPosition(car);
+        const float past = ((c.x - center.x) * drive.x) + ((c.y - center.y) * drive.y);
+        const WalkerState state = world.pedestrianState(person);
+        if (!passedAt) {
+            // Until the car has passed, the person waits at the curb.
+            REQUIRE(state == WalkerState::WaitToCross);
+            fastest = std::max(fastest, carSpeed(world, car));
+            if (past > kPassed) {
+                passedAt = step;
+            }
+        } else if (state == WalkerState::Cross) {
+            crossedAt = step;
+        }
+    }
+    REQUIRE(passedAt);
+    CHECK(fastest > 9.5F);
+    CHECK(fastest < 10.5F);
+    // The person crosses right after the car has passed.
+    REQUIRE(crossedAt);
+    CHECK(*crossedAt - *passedAt <= kSimHz / 4);
+}
+
+TEST_CASE("a pedestrian waits while a stopped car stands on the crossing, and crosses after") {
+    const CityMap map = gridCity();
+    const WalkNetwork network = gridNetwork(map);
+    World world(map);
+    REQUIRE(stepQuiet(world, InputState{}).empty());
+    const std::size_t car = getInParkedCar(world);
+    clearTraffic(world);
+    // The first person who stops at a crossing, as in the test above.
+    std::optional<std::size_t> waiting;
+    for (int step = 0; step < 30 * kSimHz && !waiting; ++step) {
+        REQUIRE(stepQuiet(world, brakes()).empty());
+        for (const std::size_t i : activePeople(world)) {
+            if (world.pedestrianState(i) == WalkerState::WaitToCross) {
+                waiting = i;
+                break;
+            }
+        }
+    }
+    REQUIRE(waiting);
+    const std::size_t person = *waiting;
+    sendOthersAway(world, person);
+    const std::optional<std::size_t> link = crossingNear(network, world.pedestrianPosition(person));
+    REQUIRE(link);
+    const WalkLink& crossing = network.links()[*link];
+    const Vec2 center = lerp(crossing.points.front(), crossing.points.back(), 0.5F);
+    const Vec2 junction{std::round(center.x / kBlock) * kBlock,
+                        std::round(center.y / kBlock) * kBlock};
+    const float armLength = distanceBetween(junction, center);
+    REQUIRE(armLength > 1.0F);
+    const Vec2 away{(center.x - junction.x) / armLength, (center.y - junction.y) / armLength};
+    const Vec2 right{-away.y, away.x}; // right of a car that drives to the junction
+    constexpr float kLane = 1.5F;      // meters right of the center line
+
+    // The car stands still in its lane, across the middle of the strip. It
+    // is not coming, so only the "a car stands on it" rule keeps the
+    // person at the curb.
+    world.placeCar(car, {center.x + (right.x * kLane), center.y + (right.y * kLane)},
+                   std::atan2(-away.y, -away.x), {});
+    for (int step = 0; step < 3 * kSimHz; ++step) {
+        REQUIRE(stepQuiet(world, brakes()).empty());
+        REQUIRE(carSpeed(world, car) < 0.1F);
+        REQUIRE(world.pedestrianState(person) == WalkerState::WaitToCross);
+    }
+
+    // The car goes 40 m down the road, away from the junction. The
+    // crossing is clear, and the person crosses.
+    constexpr float kGone = 40.0F;
+    world.placeCar(car,
+                   {center.x + (away.x * kGone) + (right.x * kLane),
+                    center.y + (away.y * kGone) + (right.y * kLane)},
+                   std::atan2(-away.y, -away.x), {});
+    bool crossed = false;
+    for (int step = 0; step < kSimHz && !crossed; ++step) {
+        REQUIRE(stepQuiet(world, brakes()).empty());
+        crossed = world.pedestrianState(person) == WalkerState::Cross;
+    }
+    CHECK(crossed);
+}
+
+TEST_CASE("with no car near, pedestrians cross after the shortest wait") {
+    World world(gridCity());
+    // No AI car drives, and the parked cars stand away from the junctions.
+    // Count the steps each person waits at a crossing.
+    std::vector<int> waited(world.pedestrianCount(), 0);
+    std::vector<int> waits; // one entry for each finished wait
+    for (int step = 0; step < 30 * kSimHz; ++step) {
+        REQUIRE(stepQuiet(world, InputState{}).empty());
+        for (std::size_t i = 0; i < world.pedestrianCount(); ++i) {
+            if (world.pedestrianActive(i) && world.pedestrianState(i) == WalkerState::WaitToCross) {
+                ++waited[i];
+            } else if (waited[i] > 0) {
+                CHECK(world.pedestrianState(i) == WalkerState::Cross);
+                waits.push_back(waited[i]);
+                waited[i] = 0;
+            }
+        }
+    }
+    REQUIRE(waits.size() >= 10);
+    // kMinWaitSeconds is 30 steps. A float sum of 30 steps can fall a hair
+    // short of 0.5 s, so allow one step more.
+    constexpr int kMostSteps = static_cast<int>(kMinWaitSeconds * kSimHz) + 1;
+    for (const int wait : waits) {
+        CHECK(wait <= kMostSteps);
+    }
+    // Nobody is still waiting longer than that.
+    CHECK(*std::ranges::max_element(waited) <= kMostSteps);
+}
+
+TEST_CASE(
+    "the player's car drives at a pedestrian at 15 m/s: they jump clear, or fall and get up") {
+    const CityMap map = gridCity();
+    const WalkNetwork network = gridNetwork(map);
+    World world(map);
+    REQUIRE(stepQuiet(world, InputState{}).empty());
+    const std::size_t car = getInParkedCar(world);
+    clearTraffic(world);
+    const std::optional<std::size_t> pick = midBlockWalker(world);
+    REQUIRE(pick);
+    const std::size_t person = *pick;
+    sendOthersAway(world, person); // the car hits nobody else
+    // The car comes head on, along the person's sidewalk, from 25 m ahead.
+    const Vec2 at = world.pedestrianPosition(person);
+    const Vec2 ahead = facingOf(world, person);
+    aimCar(world, car, {at.x + (ahead.x * 25.0F), at.y + (ahead.y * 25.0F)}, {-ahead.x, -ahead.y},
+           15.0F);
+
+    bool stepped = false;
+    bool touched = false;
+    bool knocked = false;
+    float fastest = 0.0F;
+    for (int step = 0; step < 3 * kSimHz && !knocked; ++step) {
+        // The car keeps 15 m/s until it is 5 m past the person, then brakes.
+        const Vec2 toPerson{world.pedestrianPosition(person).x - world.carPosition(car).x,
+                            world.pedestrianPosition(person).y - world.carPosition(car).y};
+        const bool past = (toPerson.x * -ahead.x) + (toPerson.y * -ahead.y) < -5.0F;
+        REQUIRE(stepQuiet(world, past ? brakes() : holdSpeed(world, 15.0F)).empty());
+        fastest = std::max(fastest, carSpeed(world, car));
+        const Vec2 now = world.pedestrianPosition(person);
+        stepped = stepped || world.pedestrianState(person) == WalkerState::Dodge;
+        touched = touched || gapToCar(world, car, now) <= kPedestrianRadius + kKnockTouchMargin;
+        knocked = world.pedestrianState(person) == WalkerState::Down;
+    }
+    CHECK(fastest > 14.5F);
+    if (knocked) {
+        MESSAGE("the car knocked the person down");
+        CHECK(world.knockdowns() >= 1);
+        checkFallAndGetUp(world, network, person);
+    } else {
+        MESSAGE("the person jumped clear");
+        CHECK(stepped);
+        CHECK_FALSE(touched);
+    }
+}
+
+TEST_CASE("a car at 10 m/s that a person cannot escape knocks them down, and they get up") {
+    const CityMap map = gridCity();
+    const WalkNetwork network = gridNetwork(map);
+    World world(map);
+    REQUIRE(stepQuiet(world, InputState{}).empty());
+    const std::size_t car = getInParkedCar(world);
+    clearTraffic(world);
+    const std::optional<std::size_t> pick = midBlockWalker(world);
+    REQUIRE(pick);
+    const std::size_t person = *pick;
+    sendOthersAway(world, person); // the car hits nobody else
+    // Head on, with the front bumper 1 m from the person. A step aside
+    // takes longer than the 0.1 s the car needs.
+    const Vec2 at = world.pedestrianPosition(person);
+    const Vec2 ahead = facingOf(world, person);
+    const float from = kCarHalfSize.x + kPedestrianRadius + 1.0F;
+    aimCar(world, car, {at.x + (ahead.x * from), at.y + (ahead.y * from)}, {-ahead.x, -ahead.y},
+           10.0F);
+    const std::uint64_t before = world.knockdowns();
+    for (int step = 0; step < kSimHz && world.pedestrianState(person) != WalkerState::Down;
+         ++step) {
+        REQUIRE(stepQuiet(world, holdSpeed(world, 10.0F)).empty());
+    }
+    REQUIRE(world.pedestrianState(person) == WalkerState::Down);
+    CHECK(world.knockdowns() == before + 1);
+    checkFallAndGetUp(world, network, person);
+}
+
+TEST_CASE("a car that keeps pushing a person knocks them down only once") {
+    World world(gridCity());
+    REQUIRE(stepQuiet(world, InputState{}).empty());
+    const std::size_t car = getInParkedCar(world);
+    clearTraffic(world);
+    const std::optional<std::size_t> pick = midBlockWalker(world);
+    REQUIRE(pick);
+    const std::size_t person = *pick;
+    sendOthersAway(world, person); // the car hits nobody else
+    // Head on at 4 m/s, a little over kKnockSpeed, from 0.5 m. The car
+    // knocks the person down, then keeps pushing them along while they lie
+    // down and while they get up.
+    const Vec2 at = world.pedestrianPosition(person);
+    const Vec2 ahead = facingOf(world, person);
+    const float from = kCarHalfSize.x + kPedestrianRadius + 0.5F;
+    aimCar(world, car, {at.x + (ahead.x * from), at.y + (ahead.y * from)}, {-ahead.x, -ahead.y},
+           4.0F);
+    bool pushedWhileUp = false;
+    for (int step = 0; step < 5 * kSimHz; ++step) {
+        REQUIRE(stepQuiet(world, holdSpeed(world, 4.0F)).empty());
+        const bool touching = gapToCar(world, car, world.pedestrianPosition(person)) <=
+                              kPedestrianRadius + kKnockTouchMargin;
+        pushedWhileUp =
+            pushedWhileUp || (touching && world.pedestrianState(person) == WalkerState::GetUp);
+    }
+    // The car moved the person along at its own speed. So when they got
+    // up, it was not hitting them any more, only pushing.
+    CHECK(pushedWhileUp);
+    CHECK(world.knockdowns() == 1);
+}
+
+TEST_CASE("a second fast hit on a person who lies down does not count") {
+    World world(gridCity());
+    REQUIRE(stepQuiet(world, InputState{}).empty());
+    const std::size_t car = getInParkedCar(world);
+    clearTraffic(world);
+    const std::optional<std::size_t> pick = midBlockWalker(world);
+    REQUIRE(pick);
+    const std::size_t person = *pick;
+    sendOthersAway(world, person); // the car hits nobody else
+    const Vec2 ahead = facingOf(world, person);
+    const float from = kCarHalfSize.x + kPedestrianRadius + 1.0F;
+    // The car comes at the person at 10 m/s, from 1 m in front of them, along
+    // `ahead`. They cannot step aside in time.
+    const auto hit = [&]() {
+        const Vec2 at = world.pedestrianPosition(person);
+        aimCar(world, car, {at.x + (ahead.x * from), at.y + (ahead.y * from)}, {-ahead.x, -ahead.y},
+               10.0F);
+    };
+    hit();
+    for (int step = 0; step < kSimHz && world.pedestrianState(person) != WalkerState::Down;
+         ++step) {
+        REQUIRE(stepQuiet(world, holdSpeed(world, 10.0F)).empty());
+    }
+    REQUIRE(world.pedestrianState(person) == WalkerState::Down);
+    const std::uint64_t first = world.knockdowns();
+    // 2.5 s after the fall, past the 2 s limit, the car hits them again,
+    // while they still lie down.
+    int downSteps = 1;
+    for (; downSteps < 5 * kSimHz / 2; ++downSteps) {
+        REQUIRE(stepQuiet(world, brakes()).empty());
+    }
+    REQUIRE(world.pedestrianState(person) == WalkerState::Down);
+    hit();
+    bool touched = false;
+    for (int step = 0; step < kSimHz / 4 && !touched; ++step, ++downSteps) {
+        REQUIRE(stepQuiet(world, holdSpeed(world, 10.0F)).empty());
+        touched = gapToCar(world, car, world.pedestrianPosition(person)) <=
+                  kPedestrianRadius + kKnockTouchMargin;
+        if (touched) {
+            CHECK(carSpeed(world, car) > 2.0F * kKnockSpeed);
+        }
+    }
+    REQUIRE(touched);
+    REQUIRE(world.pedestrianState(person) == WalkerState::Down);
+    // The second hit only pushes them. They get up on time, and only the
+    // first hit counts.
+    while (world.pedestrianState(person) == WalkerState::Down && downSteps < 10 * kSimHz) {
+        REQUIRE(stepQuiet(world, brakes()).empty());
+        ++downSteps;
+    }
+    CHECK(std::abs(downSteps - static_cast<int>(kDownSeconds * kSimHz)) <= 2);
+    CHECK(world.pedestrianState(person) == WalkerState::GetUp);
+    CHECK(world.knockdowns() == first);
+}
+
+TEST_CASE("a car that touches a pedestrian at 1 m/s only pushes them") {
+    World world(gridCity());
+    REQUIRE(stepQuiet(world, InputState{}).empty());
+    const std::size_t car = getInParkedCar(world);
+    clearTraffic(world);
+    const std::optional<std::size_t> pick = midBlockWalker(world);
+    REQUIRE(pick);
+    const std::size_t person = *pick;
+    sendOthersAway(world, person); // the car touches nobody else
+    // The car creeps at them, head on, from 1.5 m. They walk into it.
+    const Vec2 at = world.pedestrianPosition(person);
+    const Vec2 ahead = facingOf(world, person);
+    const float from = kCarHalfSize.x + kPedestrianRadius + 1.5F;
+    aimCar(world, car, {at.x + (ahead.x * from), at.y + (ahead.y * from)}, {-ahead.x, -ahead.y},
+           1.0F);
+    bool touched = false;
+    for (int step = 0; step < 4 * kSimHz; ++step) {
+        REQUIRE(stepQuiet(world, holdSpeed(world, 1.0F)).empty());
+        CHECK(carSpeed(world, car) < 1.5F);
+        touched = touched || gapToCar(world, car, world.pedestrianPosition(person)) <=
+                                 kPedestrianRadius + kKnockTouchMargin;
+        // 1 m/s is no threat, so they do not step aside, and no knock.
+        REQUIRE(world.pedestrianState(person) != WalkerState::Dodge);
+        REQUIRE(world.pedestrianState(person) != WalkerState::Down);
+    }
+    CHECK(touched);
+    CHECK(world.knockdowns() == 0);
+}
+
+TEST_CASE("the player never gets out of a car on top of a pedestrian") {
+    World world(gridCity());
+    REQUIRE(stepQuiet(world, InputState{}).empty());
+    const std::size_t car = getInParkedCar(world);
+    clearTraffic(world);
+    // A person stands right on the spot beside the driver's door.
+    const Vec2 door = exitSpots({world.carPosition(car), kCarHalfSize, world.carHeading(car)},
+                                kSpawnClearance)[0];
+    const std::size_t person = activePeople(world).front();
+    world.placePedestrian(person, door);
+    InputState pressE;
+    pressE.enterExit = true;
+    REQUIRE(stepQuiet(world, pressE).empty());
+    REQUIRE_FALSE(world.playerCar());
+    // The player got out at a spot clear of where the person stood.
+    CHECK(distanceBetween(world.playerPosition(), door) > kSpawnClearance + kPedestrianRadius);
 }
