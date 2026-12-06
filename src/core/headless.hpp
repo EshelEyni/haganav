@@ -35,6 +35,9 @@ struct HeadlessReport {
     // tested the traffic. The test scene has none.
     std::size_t trafficCars = 0;
     std::size_t peakTrafficCars = 0;
+    // How many times a car knocked a pedestrian down in the run (see
+    // World::knockdowns()). The test scene has no pedestrians, so it is 0.
+    std::uint64_t knockdowns = 0;
     Vec2 finalCameraFocus;
     Vec2 finalPlayerPosition;
     std::optional<Vec2> finalCratePosition; // empty in city mode
