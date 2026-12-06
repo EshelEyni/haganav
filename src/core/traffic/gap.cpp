@@ -51,40 +51,84 @@ float gapLookAhead(float speed) {
 
 GapCorridor::GapCorridor(std::span<const PathPoint> path, Vec2 position, PathRange search,
                          float lookAhead) {
-    const std::optional<PathProjection> here = closestOnPath(path, position, search);
-    if (!here || !std::isfinite(lookAhead) || !(lookAhead > 0.0F)) {
-        return; // the car is not on its path: the corridor stays empty
+    // "Not" on purpose: a NaN fails each of these tests.
+    if (!isFinite(position) || !std::isfinite(lookAhead) || !(lookAhead > 0.0F) ||
+        !(search.from <= search.to)) {
+        return; // the corridor stays empty
     }
-    front_ = here->distance + kCarHalfSize.x;
-    end_ = front_ + lookAhead;
-
-    // Keep the segments from the one under the front bumper to the one
-    // where the look-ahead ends.
+    // 1. Every segment with a length, up to the farthest station that the
+    //    corridor could need.
+    const float farthest = search.to + kCarHalfSize.x + lookAhead;
+    segments_.reserve(path.size());
+    bool wholePath = true; // false when the loop stops before the path's end
     float station = 0.0F;
-    std::optional<Segment> last; // the path's last segment with a length
-    for (std::size_t i = 0; i + 1 < path.size() && station <= end_; ++i) {
-        const Vec2 step = sub(path[i + 1].point, path[i].point);
-        const float length = lengthOf(step);
+    for (std::size_t i = 0; i + 1 < path.size(); ++i) {
+        if (station > farthest) {
+            wholePath = false;
+            break;
+        }
+        const Vec2 a = path[i].point;
+        const Vec2 b = path[i + 1].point;
+        if (!isFinite(a) || !isFinite(b)) {
+            segments_.clear(); // a broken path: nothing to follow
+            return;
+        }
+        const Vec2 step = sub(b, a);
+        // std::sqrt, not std::hypot: hypot guards against overflow, which a
+        // step of about a meter never needs, and it is much slower.
+        const float length = std::sqrt(dot(step, step));
         if (!(length > 0.0F)) {
             continue; // two points at the same place: no direction
         }
-        last = Segment{.start = path[i].point,
-                       .direction = scaled(step, 1.0F / length),
-                       .length = length,
-                       .station = station};
-        if (station + length >= front_) {
-            segments_.push_back(*last);
-        }
+        segments_.push_back({.start = a,
+                             .direction = scaled(step, 1.0F / length),
+                             .length = length,
+                             .station = station});
         station += length;
     }
-    // A car past the end of its path: the path goes on straight along its
-    // last segment, as in path.hpp.
-    if (segments_.empty() && last) {
-        segments_.push_back(*last);
+
+    // 2. The car's spot: the closest point to it in `search`, found the way
+    //    closestOnPath() finds it. The path goes on straight past its first
+    //    and its last point.
+    const std::size_t count = segments_.size();
+    float bestSquared = kInfinity;
+    float spot = 0.0F;
+    for (std::size_t k = 0; k < count; ++k) {
+        const Segment& s = segments_[k];
+        if (k != 0 && s.station > search.to) {
+            break; // this segment and every later one start past the search
+        }
+        const bool pathEnd = wholePath && k + 1 == count;
+        const float lowest = std::max((k == 0) ? -kInfinity : 0.0F, search.from - s.station);
+        const float highest = std::min(pathEnd ? kInfinity : s.length, search.to - s.station);
+        if (lowest > highest) {
+            continue; // no part of this segment is in the search
+        }
+        const float along = std::clamp(dot(sub(position, s.start), s.direction), lowest, highest);
+        const Vec2 away = sub(position, add(s.start, scaled(s.direction, along)));
+        const float squared = dot(away, away);
+        if (squared < bestSquared) {
+            bestSquared = squared;
+            spot = s.station + along;
+        }
     }
-    if (segments_.empty()) {
-        return; // not reached: closestOnPath() found the car on a segment
+    if (!(bestSquared < kInfinity)) {
+        segments_.clear(); // no path, or none of it in the search
+        return;
     }
+    front_ = spot + kCarHalfSize.x;
+    end_ = front_ + lookAhead;
+
+    // 3. Keep the segments from the one under the front bumper to the one
+    //    where the look-ahead ends. A car past the end of its path keeps the
+    //    last segment: the path goes on straight along it.
+    const auto firstKept = std::ranges::partition_point(
+        segments_, [this](const Segment& s) { return s.station + s.length < front_; });
+    segments_.erase(segments_.begin(), std::min(firstKept, std::prev(segments_.end())));
+    const auto pastEnd = std::ranges::partition_point(
+        segments_, [this](const Segment& s) { return s.station <= end_; });
+    segments_.erase(std::max(pastEnd, std::next(segments_.begin())), segments_.end());
+
     for (const Segment& s : segments_) {
         bounds_.add(s.start);
         bounds_.add(add(s.start, scaled(s.direction, s.length)));
