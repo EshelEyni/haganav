@@ -48,6 +48,7 @@ add_library(haganav_core STATIC
     core/text/label_font.cpp
     core/traffic/agent.cpp
     core/traffic/driver.cpp
+    core/traffic/gap.cpp
     core/traffic/lanes.cpp
     core/traffic/path.cpp
     core/traffic/routes.cpp

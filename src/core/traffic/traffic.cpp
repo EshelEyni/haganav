@@ -2,9 +2,11 @@
 
 #include "core/car.hpp"
 #include "core/cars.hpp"
+#include "core/map/mesh_helpers.hpp"
 #include "core/map/prop_geometry.hpp"
 #include "core/spawn_ring.hpp"
 #include "core/traffic/agent.hpp"
+#include "core/traffic/gap.hpp"
 #include "core/traffic/lanes.hpp"
 #include "core/traffic/routes.hpp"
 
@@ -21,8 +23,7 @@ namespace haganav::core {
 
 namespace {
 
-// In #195 no car stops for anything but the end of its path. The gap
-// keeping (#197) will work out a real stop from the surroundings.
+// The stop distance of a car with nothing ahead of it: no stop.
 constexpr float kNoStop = std::numeric_limits<float>::infinity();
 
 // The grid cell size for the graph nodes, in meters.
@@ -172,7 +173,8 @@ GridIndex<Traffic::NodeCell> Traffic::nodeGrid(std::span<const Vec2> nodes) {
 Traffic::Traffic(const CityMap& map, std::span<const ParkedCar> parked,
                  std::span<const std::size_t> pool)
     : routes_(map, buildLanes(map, parked, kCarHalfSize)), spawnLines_(findSpawnLines(routes_)),
-      nodes_(nodeGrid(map.graph.nodes)) {
+      nodes_(nodeGrid(map.graph.nodes)),
+      carGrid_(GrowingBox{map.city.boundsMin, map.city.boundsMax}) {
     slots_.reserve(pool.size());
     for (const std::size_t car : pool) {
         slots_.push_back(Slot{.car = car});
@@ -193,7 +195,7 @@ void Traffic::beforeStep(PhysicsWorld& physics, Cars& cars, SpawnView view,
         spawn(physics, cars, around, touchesSolid, kTrafficFirstFillInner, kTrafficFirstFillTries);
         filled_ = true;
     }
-    drive(physics, cars, drivers);
+    drive(physics, cars, around, drivers);
 }
 
 void Traffic::afterStep(const PhysicsWorld& physics, const Cars& cars) {
@@ -226,10 +228,10 @@ void Traffic::despawn(PhysicsWorld& physics, Cars& cars, float viewRadius) {
         const Vec2 at = cars.position(slot.car);
         // shouldDespawn() also says yes to a place that is not finite.
         const bool tooFar = shouldDespawn(at, spawnCenter_, ring_);
-        const bool strandedOutOfView =
-            slot.agent && slot.agent->stranded &&
-            distanceBetween(at, spawnCenter_) > viewRadius + kStrandedViewMargin;
-        if (tooFar || strandedOutOfView) {
+        const bool stuck = slot.agent && (slot.agent->stranded || isBlocked(slot.wait));
+        const bool stuckOutOfView =
+            stuck && distanceBetween(at, spawnCenter_) > viewRadius + kStrandedViewMargin;
+        if (tooFar || stuckOutOfView) {
             cars.deactivate(physics, slot.car);
             slot.agent.reset();
         }
@@ -279,11 +281,14 @@ void Traffic::spawn(PhysicsWorld& physics, Cars& cars, const TrafficSurroundings
         free->agent = std::move(agent);
         free->contactStepsLeft = 0;
         free->offLaneExcused = false;
+        free->wait = {};
     }
 }
 
 void Traffic::drive(const PhysicsWorld& physics, const Cars& cars,
-                    std::vector<Cars::Driver>& drivers) {
+                    const TrafficSurroundings& around, std::vector<Cars::Driver>& drivers) {
+    // Cars moved in the last step, and some appeared or left just now.
+    carGrid_.update(cars);
     for (Slot& slot : slots_) {
         if (!slot.agent) {
             continue;
@@ -292,10 +297,61 @@ void Traffic::drive(const PhysicsWorld& physics, const Cars& cars,
         const CarMotion now{.velocity = cars.velocity(physics, slot.car),
                             .heading = cars.heading(slot.car),
                             .turnRate = physics.angularVelocity(cars.body(slot.car))};
-        const DriveInput input =
-            stepAgent(*slot.agent, routes_, now, cars.position(slot.car), kNoStop);
+        const Vec2 position = cars.position(slot.car);
+        const std::optional<Obstacle> ahead = nearestAhead(slot, cars, around, position, now);
+        noteWait(slot.wait, lengthOf(now.velocity) <= kCarStopSpeed, ahead);
+        // The car must always be able to stop kStandstillGap short of the
+        // obstacle. A gap shorter than that gives a stop distance below
+        // zero: the driver then stops as fast as it can.
+        const float stopDistance = ahead ? ahead->gap - kStandstillGap : kNoStop;
+        const DriveInput input = stepAgent(*slot.agent, routes_, now, position, stopDistance);
         drivers.push_back({.car = slot.car, .input = input});
     }
+}
+
+std::optional<Obstacle> Traffic::nearestAhead(const Slot& slot, const Cars& cars,
+                                              const TrafficSurroundings& around, Vec2 position,
+                                              const CarMotion& now) {
+    const TrafficAgent& agent = *slot.agent;
+    // The agent looks for the car near its spot from the last step. The
+    // corridor starts from the same spot, so both follow the same part of
+    // the path.
+    const float speed = forwardSpeed(now.velocity, now.heading);
+    const GapCorridor corridor(
+        agent.path, position,
+        {.from = agent.along - kSearchBehind, .to = agent.along + kSearchAhead},
+        gapLookAhead(speed));
+    if (corridor.empty()) {
+        return std::nullopt; // the agent strands this car in this step
+    }
+    std::optional<Obstacle> nearest;
+    const auto consider = [&nearest](std::optional<float> gap, Vec2 center) {
+        if (gap && (!nearest || *gap < nearest->gap)) {
+            nearest = Obstacle{.gap = *gap, .center = center};
+        }
+    };
+
+    // Cars: only those filed near the corridor. No part of a car is farther
+    // from its center than half its diagonal.
+    const float carReach = kGapCorridorHalfWidth + lengthOf(kCarHalfSize);
+    nearbyCars_.clear();
+    carGrid_.carsNear(corridor.bounds().grown(carReach), nearbyCars_);
+    for (const std::size_t i : nearbyCars_) {
+        if (i == slot.car) {
+            continue; // the car itself
+        }
+        const Vec2 at = cars.position(i);
+        consider(corridor.gapTo(TurnedBox{at, kCarHalfSize, cars.heading(i)}), at);
+    }
+    // People. The player in a car is that car, which the grid holds.
+    if (!around.playerCar) {
+        consider(corridor.gapTo(around.player.position, around.player.radius),
+                 around.player.position);
+    }
+    for (const TrafficPerson& person : around.pedestrians) {
+        consider(corridor.gapTo(person.position, person.radius), person.position);
+    }
+    return nearest;
 }
 
 bool Traffic::nearNode(Vec2 p) const {
