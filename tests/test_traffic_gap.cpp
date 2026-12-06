@@ -119,6 +119,10 @@ TEST_CASE("a car across the lane counts from its near side") {
     const float corner = 30.0F - ((kCarHalfSize.x + kCarHalfSize.y) * std::sqrt(0.5F));
     CHECK(corridor.gapTo(carAt({30.0F, 0.0F}, kPi / 4.0F)).value_or(-1.0F) ==
           doctest::Approx(corner - kFront).epsilon(0.001));
+    // Right across the line: every corner is 2.2 m out, so only the edges
+    // that cross the corridor's sides find it.
+    CHECK(corridor.gapTo(carAt({30.0F, 0.0F}, kPi / 2.0F)).value_or(-1.0F) ==
+          doctest::Approx(30.0F - kCarHalfSize.y - kFront));
 }
 
 TEST_CASE("only the part between the front bumper and the look-ahead counts") {
