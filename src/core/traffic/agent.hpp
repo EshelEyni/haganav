@@ -73,13 +73,23 @@ enum class StrandCause : std::uint8_t {
 // A lane in the window, after the one the car is on.
 struct WindowLane {
     std::size_t edge = 0;
-    std::size_t firstPoint = 0; // the index in TrafficAgent::path where its lane path starts
+    // The index in TrafficAgent::path where the car counts as on this lane.
+    // For a lane with a real path, that is where its lane path starts. A
+    // one-point lane has no path of its own: a turn drives through it (see
+    // WayOn). Its first point is the turn's point closest to the lane's
+    // middle point.
+    std::size_t firstPoint = 0;
 };
 
 struct TrafficAgent {
-    // The edge whose lane the car follows now. On the turn into the next
-    // lane, it is still the edge the car came from. It moves on once the car
-    // reaches the start of the next lane's path.
+    // The edge whose lane the car follows now. It moves on to the next lane
+    // in lanesAhead once the car reaches that lane's first point. So on a
+    // turn, it is still the edge the car came from. On a turn through
+    // one-point lanes, it steps through each of them part way along the
+    // turn, and then on to the lane after them at the turn's end. While
+    // `edge` is a one-point lane, the car is on the turn's curve, between
+    // that lane's middle point and the next lane. It may be several meters
+    // from that lane's own line.
     std::size_t edge = 0;
     // The path window around and ahead of the car. It joins lane paths and
     // turn paths end to start, so its points are at most kPathStep apart.

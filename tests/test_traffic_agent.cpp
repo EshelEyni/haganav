@@ -296,12 +296,14 @@ TEST_CASE("a car moved 3 m sideways is stranded, and holds both pedals from then
         car.step(stepAgent(agent, routes, car.motion, car.position, kInf));
     }
     REQUIRE_FALSE(agent.stranded);
+    CHECK(agent.strandCause == StrandCause::None);
 
     // Something shoves the car 3 m to its left.
     const Vec2 left{-std::sin(car.motion.heading), std::cos(car.motion.heading)};
     const Vec2 onLane = car.position;
     checkHeldStop(stepAgent(agent, routes, car.motion, add(onLane, scaled(left, 3.0F)), kInf));
     CHECK(agent.stranded);
+    CHECK(agent.strandCause == StrandCause::OffPath);
     CHECK(agent.lateralError == doctest::Approx(3.0F).epsilon(0.05));
     // Back on its lane, it still holds.
     checkHeldStop(stepAgent(agent, routes, car.motion, onLane, kInf));
@@ -312,17 +314,18 @@ TEST_CASE("a car whose nose turns more than 60 degrees from its path is stranded
     const Routes routes = routesFor(map);
     const std::size_t start = edgeBetween(map, kStartFrom, kStartTo);
     TestCar car = carOnLane(routes, start, kStartStation);
-    const auto strandedAt = [&](float degrees) {
+    const auto causeAt = [&](float degrees) {
         TrafficAgent agent = startAgent(routes, start, kStartStation, 1);
         CarMotion turned = car.motion;
         turned.heading += degrees * kPi / 180.0F;
         (void)stepAgent(agent, routes, turned, car.position, kInf);
-        return agent.stranded;
+        CHECK(agent.stranded == (agent.strandCause != StrandCause::None));
+        return agent.strandCause;
     };
-    CHECK_FALSE(strandedAt(45.0F));
-    CHECK_FALSE(strandedAt(-45.0F));
-    CHECK(strandedAt(90.0F));
-    CHECK(strandedAt(-75.0F));
+    CHECK(causeAt(45.0F) == StrandCause::None);
+    CHECK(causeAt(-45.0F) == StrandCause::None);
+    CHECK(causeAt(90.0F) == StrandCause::TurnedAway);
+    CHECK(causeAt(-75.0F) == StrandCause::TurnedAway);
 }
 
 TEST_CASE("on a single road with no way on, the car stops before its end and is stranded") {
@@ -357,6 +360,7 @@ TEST_CASE("on a single road with no way on, the car stops before its end and is 
     CHECK(fastest > kSpeedLimitStreet - 0.5F); // it really drove
     CHECK(agent.pathEnds);
     CHECK(agent.stranded);
+    CHECK(agent.strandCause == StrandCause::DeadEnd);
     CHECK(speedWhenStranded >= 0.0F);
     CHECK(speedWhenStranded <= kCarStopSpeed);
     CHECK(farthestBumper < end);
@@ -471,7 +475,9 @@ TEST_CASE("a car drives through a lane too short for its own path, on one curve"
 
     // The car follows the loop for 120 s. A lap is 600 m and takes about
     // 70 s, so the car passes the short street twice. Its edge goes through
-    // the short street each time, in order.
+    // the short street each time, in order. The edge steps on to the short
+    // street in the middle of the turn, near that street's middle point at
+    // (100, 2). The turn itself starts 6.5 m before J and ends 6.5 m after K.
     TrafficAgent agent = startAgent(routes, toJ, 20.0F, 1);
     TestCar car = carOnLane(routes, toJ, 20.0F);
     std::vector<std::size_t> edges{agent.edge};
@@ -480,6 +486,10 @@ TEST_CASE("a car drives through a lane too short for its own path, on one curve"
         car.step(stepAgent(agent, routes, car.motion, car.position, kInf));
         REQUIRE_FALSE(agent.stranded);
         worstError = std::max(worstError, std::abs(agent.lateralError));
+        if (agent.edge == jToK && edges.back() != jToK) {
+            CHECK(car.position.x > 98.0F);
+            CHECK(car.position.x < 102.0F);
+        }
         if (agent.edge != edges.back()) {
             edges.push_back(agent.edge);
         }
@@ -498,6 +508,7 @@ TEST_CASE("an edge with no lane, or a car that is not a number, gives a stranded
     constexpr std::size_t kNoSuchEdge = 999;
     TrafficAgent lost = startAgent(routes, kNoSuchEdge, 0.0F, 1);
     CHECK(lost.stranded);
+    CHECK(lost.strandCause == StrandCause::BadInput);
     CHECK(lost.path.empty());
     checkHeldStop(stepAgent(lost, routes, {}, {}, kInf));
 
@@ -507,6 +518,7 @@ TEST_CASE("an edge with no lane, or a car that is not a number, gives a stranded
     const float nan = std::numeric_limits<float>::quiet_NaN();
     checkHeldStop(stepAgent(agent, routes, car.motion, {nan, 0.0F}, kInf));
     CHECK(agent.stranded);
+    CHECK(agent.strandCause == StrandCause::BadInput);
 }
 
 // One AI car on every usable lane of Rosh HaAyin. Each starts at rest in

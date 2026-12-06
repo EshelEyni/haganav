@@ -3,6 +3,7 @@
 #include "core/art/mulberry32.hpp"
 #include "core/map/city_map.hpp"
 #include "core/map/mesh_helpers.hpp"
+#include "core/map/street_index.hpp"
 #include "core/math.hpp"
 #include "core/traffic/lanes.hpp"
 #include "core/traffic/path.hpp"
@@ -240,35 +241,9 @@ std::array<Vec2, 4> turnControls(LinePlace start, LinePlace end) {
             sub(end.point, scaled(end.direction, handle)), end.point};
 }
 
-// The radius of the tightest bend on the curve, in meters.
-float tightestRadius(const std::array<Vec2, 4>& controls) {
-    constexpr int kSamples = 32;
-    const Vec2 d0 = sub(controls[1], controls[0]);
-    const Vec2 d1 = sub(controls[2], controls[1]);
-    const Vec2 d2 = sub(controls[3], controls[2]);
-    float tightest = kInfinity;
-    for (int k = 0; k <= kSamples; ++k) {
-        const float t = static_cast<float>(k) / static_cast<float>(kSamples);
-        const float u = 1.0F - t;
-        const Vec2 velocity =
-            scaled(add(add(scaled(d0, u * u), scaled(d1, 2.0F * u * t)), scaled(d2, t * t)), 3.0F);
-        const Vec2 accel = scaled(add(scaled(sub(d1, d0), u), scaled(sub(d2, d1), t)), 6.0F);
-        const float speed = lengthOf(velocity);
-        const float bend = std::abs(cross(velocity, accel));
-        if (bend > 0.0F) {
-            tightest = std::min(tightest, speed * speed * speed / bend);
-        } else if (!(speed > 0.0F)) {
-            return 0.0F;
-        }
-    }
-    return tightest;
-}
-
-// The turn's curve, as points evenly spaced along it, at most kPathStep
-// apart. The first and last points are exactly `start` and `end`.
-std::vector<Vec2> turnLine(LinePlace start, LinePlace end) {
-    const std::array<Vec2, 4> controls = turnControls(start, end);
-
+// The curve, as points evenly spaced along it, at most kPathStep apart. The
+// first and last points are exactly its first and last control points.
+std::vector<Vec2> curveLine(const std::array<Vec2, 4>& controls) {
     // Equal steps of t do not give equal steps along the curve. So first
     // draw the curve as a fine line, then walk along that line in equal
     // steps. The curve is never longer than its control polygon, so this
@@ -287,14 +262,98 @@ std::vector<Vec2> turnLine(LinePlace start, LinePlace end) {
     const float length = stations.back();
 
     const int pieces = std::max(1, static_cast<int>(std::ceil(length / kPathStep)));
-    std::vector<Vec2> line{start.point};
+    std::vector<Vec2> line{controls[0]};
     line.reserve(static_cast<std::size_t>(pieces) + 1);
     for (int k = 1; k < pieces; ++k) {
         const float station = length * static_cast<float>(k) / static_cast<float>(pieces);
         line.push_back(pointAt(fine, stations, station));
     }
-    line.push_back(end.point);
+    line.push_back(controls[3]);
     return line;
+}
+
+// The curves joined into one line. Each curve starts on the last point of
+// the one before, so that point is not added twice.
+std::vector<Vec2> chainLine(std::span<const std::array<Vec2, 4>> curves) {
+    std::vector<Vec2> line;
+    for (const std::array<Vec2, 4>& curve : curves) {
+        const std::vector<Vec2> piece = curveLine(curve);
+        line.insert(line.end(), line.empty() ? piece.begin() : std::next(piece.begin()),
+                    piece.end());
+    }
+    return line;
+}
+
+// The shortest distance from a point to a line of points.
+float distanceToLine(Vec2 p, std::span<const Vec2> line) {
+    float nearest = line.empty() ? kInfinity : lengthOf(sub(p, line.front()));
+    for (std::size_t i = 1; i < line.size(); ++i) {
+        nearest = std::min(nearest, distanceToSegment(p, line[i - 1], line[i]));
+    }
+    return nearest;
+}
+
+// True when the curve never strays more than kThroughGap from the guide
+// line, and passes within kThroughGap of each of the guide's inner points.
+bool staysNear(const std::array<Vec2, 4>& curve, std::span<const Vec2> guide) {
+    std::vector<Vec2> samples;
+    samples.reserve(static_cast<std::size_t>(kRadiusSamples) + 1);
+    for (int k = 0; k <= kRadiusSamples; ++k) {
+        samples.push_back(
+            bezierAt(curve, static_cast<float>(k) / static_cast<float>(kRadiusSamples)));
+    }
+    const auto onGuide = [&](Vec2 p) { return distanceToLine(p, guide) <= kThroughGap; };
+    const auto onCurve = [&](Vec2 p) { return distanceToLine(p, samples) <= kThroughGap; };
+    return std::ranges::all_of(samples, onGuide) &&
+           std::ranges::all_of(guide.subspan(1, guide.size() - 2), onCurve);
+}
+
+// The curves of a turn, in driving order: from `start`, through the middle
+// point of each one-point lane, to `end`. See turnPath().
+std::vector<std::array<Vec2, 4>> turnCurves(LinePlace start, std::span<const LinePlace> middles,
+                                            LinePlace end) {
+    const std::array<Vec2, 4> one = turnControls(start, end);
+    if (middles.empty()) {
+        return {one};
+    }
+    // The guide: the line from the turn's start, through each middle point,
+    // to its end.
+    std::vector<Vec2> guide{start.point};
+    for (const LinePlace& middle : middles) {
+        guide.push_back(middle.point);
+    }
+    guide.push_back(end.point);
+    if (staysNear(one, guide)) {
+        return {one};
+    }
+    // A chain of curves, one from each guide point to the next. At a middle
+    // point, the chain runs the way from the point before to the point after
+    // (a "Catmull-Rom" direction). The lane's own way could point well off
+    // the car's way, and make a hook. When the two points are the same,
+    // there is no such way, so the chain runs the lane's own way.
+    std::vector<LinePlace> places{start};
+    for (std::size_t i = 0; i < middles.size(); ++i) {
+        const Vec2 across = sub(guide[i + 2], guide[i]);
+        const bool hasWay = lengthOf(across) >= kMinSegment;
+        places.push_back(
+            {.point = middles[i].point, .direction = hasWay ? unit(across) : middles[i].direction});
+    }
+    places.push_back(end);
+    std::vector<std::array<Vec2, 4>> curves;
+    curves.reserve(places.size() - 1);
+    for (std::size_t i = 0; i + 1 < places.size(); ++i) {
+        curves.push_back(turnControls(places[i], places[i + 1]));
+    }
+    return curves;
+}
+
+// The radius of the tightest bend of all the curves, in meters.
+float tightestOf(std::span<const std::array<Vec2, 4>> curves) {
+    float tightest = kInfinity;
+    for (const std::array<Vec2, 4>& curve : curves) {
+        tightest = std::min(tightest, tightestRadius(curve));
+    }
+    return tightest;
 }
 
 // The same line, with each corner sharper than kSharpTurnDegrees rounded
@@ -319,7 +378,7 @@ std::vector<Vec2> roundedCorners(std::span<const Vec2> line) {
                               .direction = unit(before)};
         const LinePlace end{.point = add(line[i], scaled(unit(after), cut)),
                             .direction = unit(after)};
-        const std::vector<Vec2> curve = turnLine(start, end);
+        const std::vector<Vec2> curve = curveLine(turnControls(start, end));
         // When the corner before took the other half of the segment, the
         // curve starts on the last point. That point is not added twice.
         const bool sameStart = lengthOf(sub(curve.front(), rounded.back())) < kMinSegment;
@@ -336,6 +395,41 @@ bool allFinite(std::span<const Vec2> points) {
 }
 
 } // namespace
+
+float tightestRadius(const std::array<Vec2, 4>& controls) {
+    // The curve's velocity and acceleration at t, from the Bezier formula's
+    // first and second derivatives. A circle that bends like the curve at t
+    // has radius |velocity|^3 / |velocity x acceleration|.
+    const Vec2 d0 = sub(controls[1], controls[0]);
+    const Vec2 d1 = sub(controls[2], controls[1]);
+    const Vec2 d2 = sub(controls[3], controls[2]);
+    float tightest = kInfinity;
+    Vec2 before{}; // the velocity at the sample before
+    for (int k = 0; k <= kRadiusSamples; ++k) {
+        const float t = static_cast<float>(k) / static_cast<float>(kRadiusSamples);
+        const float u = 1.0F - t;
+        const Vec2 velocity =
+            scaled(add(add(scaled(d0, u * u), scaled(d1, 2.0F * u * t)), scaled(d2, t * t)), 3.0F);
+        const Vec2 accel = scaled(add(scaled(sub(d1, d0), u), scaled(sub(d2, d1), t)), 6.0F);
+        // A velocity that turns a quarter turn or more from one sample to the
+        // next means the curve stopped and turned back in between. That is a
+        // point with no radius at all, even if no sample lands on it. A curve
+        // along one straight line that doubles back is like that, and its
+        // cross product below is 0 everywhere.
+        if (k > 0 && !(dot(before, velocity) > 0.0F)) {
+            return 0.0F;
+        }
+        before = velocity;
+        const float speed = lengthOf(velocity);
+        const float bend = std::abs(cross(velocity, accel));
+        if (bend > 0.0F) {
+            tightest = std::min(tightest, speed * speed * speed / bend);
+        } else if (!(speed > 0.0F)) {
+            return 0.0F; // the curve stops here
+        }
+    }
+    return tightest;
+}
 
 Routes::Routes(const CityMap& map, std::vector<Lane> lanes)
     : lanes_(std::move(lanes)), edges_(map.graph.edges), facts_(edges_.size()),
@@ -462,6 +556,18 @@ Routes::Routes(const CityMap& map, std::vector<Lane> lanes)
     const auto isOnePoint = [this](std::size_t e) {
         return !(facts_[e].trim.end > facts_[e].trim.start);
     };
+    // Adds a way, unless the edge already has a way to the same lane through
+    // as few one-point lanes or fewer. A second way to the same lane would
+    // make pickWayOn() pick that lane twice as often.
+    const auto addWay = [this](std::size_t e, WayOn way) {
+        std::vector<WayOn>& ways = facts_[e].waysOn;
+        const auto same = std::ranges::find(ways, way.to, &WayOn::to);
+        if (same == ways.end()) {
+            ways.push_back(std::move(way));
+        } else if (way.through.size() < same->through.size()) {
+            *same = std::move(way);
+        }
+    };
     for (std::size_t e = 0; e < edges_.size(); ++e) {
         if (!facts_[e].hasLane) {
             continue;
@@ -475,10 +581,17 @@ Routes::Routes(const CityMap& map, std::vector<Lane> lanes)
                     continue; // a U-turn
                 }
                 if (!isOnePoint(next)) {
-                    const float radius =
-                        tightestRadius(turnControls(ends[e].end, ends[next].start));
-                    if (radius >= kMinTurnRadius) {
-                        facts_[e].waysOn.push_back({.to = next, .through = at.through});
+                    // The same curves turnPath() draws for this way.
+                    std::vector<LinePlace> middles;
+                    middles.reserve(at.through.size());
+                    for (const std::size_t lane : at.through) {
+                        middles.push_back(ends[lane].start);
+                    }
+                    const std::vector<std::array<Vec2, 4>> curves =
+                        turnCurves(ends[e].end, middles, ends[next].start);
+                    const float needed = curves.size() > 1 ? kMinChainRadius : kMinTurnRadius;
+                    if (tightestOf(curves) >= needed) {
+                        addWay(e, {.to = next, .through = at.through});
                     }
                 } else if (lanes_[next].aiAllowed && at.through.size() < kMaxThroughLanes) {
                     WayOn further{.to = next, .through = at.through};
@@ -585,11 +698,18 @@ std::vector<PathPoint> turnPath(const Routes& routes, std::size_t inEdge, std::s
     // Each edge must start where the one before it ends. The lowest speed
     // limit of them all is the turn's limit.
     float limit = std::min(routes.lanes()[inEdge].speedLimit, routes.lanes()[outEdge].speedLimit);
+    std::vector<LinePlace> middles;
+    middles.reserve(through.size());
     std::size_t last = inEdge;
     for (const std::size_t edge : through) {
-        if (!routes.trim(edge) || routes.edges()[last].to != routes.edges()[edge].from) {
+        const std::optional<LaneTrim> trim = routes.trim(edge);
+        // Each `through` edge must be a one-point lane. A turn over a lane
+        // with a real path would skip that path.
+        if (!trim || trim->end > trim->start ||
+            routes.edges()[last].to != routes.edges()[edge].from) {
             return {};
         }
+        middles.push_back(endsOf(routes.lanes()[edge].points, *trim).start);
         limit = std::min(limit, routes.lanes()[edge].speedLimit);
         last = edge;
     }
@@ -599,7 +719,7 @@ std::vector<PathPoint> turnPath(const Routes& routes, std::size_t inEdge, std::s
     if (turnAngle(in->end.direction, out->start.direction) > kSharpTurn) {
         limit = std::min(limit, kSharpTurnSpeed);
     }
-    return withCaps(turnLine(in->end, out->start), limit);
+    return withCaps(chainLine(turnCurves(in->end, middles, out->start)), limit);
 }
 
 std::optional<WayOn> pickWayOn(const Routes& routes, std::size_t edge, Mulberry32& rng) {

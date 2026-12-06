@@ -66,16 +66,35 @@ bool addNextLane(TrafficAgent& agent, const Routes& routes) {
     if (turn.empty() || lane.empty()) {
         return false; // not reached: a picked way always has both
     }
+    // The one-point lanes on the way have no path of their own. Each one
+    // starts at the turn's point closest to the lane's middle point. The
+    // search for each one starts where the one before it starts, so they
+    // come in driving order.
+    std::vector<std::size_t> starts; // an index into `turn` for each one-point lane
+    std::size_t from = 0;
+    for (const std::size_t onePoint : way->through) {
+        const std::vector<PathPoint> middle = lanePath(routes, onePoint); // just one point
+        if (middle.empty()) {
+            return false; // not reached: turnPath() checked every lane on the way
+        }
+        const auto gap = [&](std::size_t j) {
+            return lengthOf(sub(turn[j].point, middle.front().point));
+        };
+        std::size_t closest = from;
+        for (std::size_t j = from + 1; j < turn.size(); ++j) {
+            if (gap(j) < gap(closest)) {
+                closest = j;
+            }
+        }
+        starts.push_back(closest);
+        from = closest;
+    }
     // The turn starts at the path's last point. join() does not add that
-    // point again.
+    // point again, so turn[j] lands at agent.path[turnStart + j].
     const std::size_t turnStart = agent.path.empty() ? 0 : agent.path.size() - 1;
     join(agent.path, turn);
-    // The one-point lanes on the way have no path of their own. Each one
-    // starts part way along the turn, in even steps, so they come in order.
-    const std::size_t count = way->through.size();
-    for (std::size_t k = 0; k < count; ++k) {
-        const std::size_t step = (turn.size() - 1) * (k + 1) / (count + 1);
-        agent.lanesAhead.push_back({.edge = way->through[k], .firstPoint = turnStart + step});
+    for (std::size_t k = 0; k < starts.size(); ++k) {
+        agent.lanesAhead.push_back({.edge = way->through[k], .firstPoint = turnStart + starts[k]});
     }
     // The turn's last point is the lane's first point.
     agent.lanesAhead.push_back({.edge = way->to, .firstPoint = agent.path.size() - 1});
