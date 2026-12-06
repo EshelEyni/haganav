@@ -1,8 +1,11 @@
 #include "core/car.hpp"
+#include "core/collision_map.hpp"
 #include "core/fixed_timestep.hpp"
 #include "core/input.hpp"
 #include "core/map/city_map.hpp"
+#include "core/map/city_props.hpp"
 #include "core/map/mesh_helpers.hpp"
+#include "core/map/parked_cars.hpp"
 #include "core/math.hpp"
 #include "core/traffic/agent.hpp"
 #include "core/traffic/lanes.hpp"
@@ -16,7 +19,9 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <limits>
+#include <map>
 #include <numbers>
 #include <optional>
 #include <utility>
@@ -132,6 +137,19 @@ TestCar carOnLane(const Routes& routes, std::size_t edge, float station) {
     }
     FAIL("the lane has no segment");
     return {};
+}
+
+// A car at rest on the agent's path, at its spot, facing along the path.
+// On a lane with a sharp corner, the path rounds the corner off. A car that
+// stood right on the corner of the lane itself would stand off its path,
+// facing the wrong way.
+TestCar carOnPath(const TrafficAgent& agent) {
+    TestCar car;
+    car.position = pointAlongPath(agent.path, agent.along);
+    const Vec2 direction = sub(pointAlongPath(agent.path, agent.along + 0.5F),
+                               pointAlongPath(agent.path, agent.along - 0.5F));
+    car.motion.heading = std::atan2(direction.y, direction.x);
+    return car;
 }
 
 // What a long drive saw. Each "worst" is over every step.
@@ -278,12 +296,14 @@ TEST_CASE("a car moved 3 m sideways is stranded, and holds both pedals from then
         car.step(stepAgent(agent, routes, car.motion, car.position, kInf));
     }
     REQUIRE_FALSE(agent.stranded);
+    CHECK(agent.strandCause == StrandCause::None);
 
     // Something shoves the car 3 m to its left.
     const Vec2 left{-std::sin(car.motion.heading), std::cos(car.motion.heading)};
     const Vec2 onLane = car.position;
     checkHeldStop(stepAgent(agent, routes, car.motion, add(onLane, scaled(left, 3.0F)), kInf));
     CHECK(agent.stranded);
+    CHECK(agent.strandCause == StrandCause::OffPath);
     CHECK(agent.lateralError == doctest::Approx(3.0F).epsilon(0.05));
     // Back on its lane, it still holds.
     checkHeldStop(stepAgent(agent, routes, car.motion, onLane, kInf));
@@ -294,17 +314,18 @@ TEST_CASE("a car whose nose turns more than 60 degrees from its path is stranded
     const Routes routes = routesFor(map);
     const std::size_t start = edgeBetween(map, kStartFrom, kStartTo);
     TestCar car = carOnLane(routes, start, kStartStation);
-    const auto strandedAt = [&](float degrees) {
+    const auto causeAt = [&](float degrees) {
         TrafficAgent agent = startAgent(routes, start, kStartStation, 1);
         CarMotion turned = car.motion;
         turned.heading += degrees * kPi / 180.0F;
         (void)stepAgent(agent, routes, turned, car.position, kInf);
-        return agent.stranded;
+        CHECK(agent.stranded == (agent.strandCause != StrandCause::None));
+        return agent.strandCause;
     };
-    CHECK_FALSE(strandedAt(45.0F));
-    CHECK_FALSE(strandedAt(-45.0F));
-    CHECK(strandedAt(90.0F));
-    CHECK(strandedAt(-75.0F));
+    CHECK(causeAt(45.0F) == StrandCause::None);
+    CHECK(causeAt(-45.0F) == StrandCause::None);
+    CHECK(causeAt(90.0F) == StrandCause::TurnedAway);
+    CHECK(causeAt(-75.0F) == StrandCause::TurnedAway);
 }
 
 TEST_CASE("on a single road with no way on, the car stops before its end and is stranded") {
@@ -339,6 +360,7 @@ TEST_CASE("on a single road with no way on, the car stops before its end and is 
     CHECK(fastest > kSpeedLimitStreet - 0.5F); // it really drove
     CHECK(agent.pathEnds);
     CHECK(agent.stranded);
+    CHECK(agent.strandCause == StrandCause::DeadEnd);
     CHECK(speedWhenStranded >= 0.0F);
     CHECK(speedWhenStranded <= kCarStopSpeed);
     CHECK(farthestBumper < end);
@@ -409,12 +431,84 @@ TEST_CASE("a window that loops back past the car does not pull the car's spot a 
     CHECK(spot.y == doctest::Approx(0.0F).epsilon(0.01));
 }
 
+TEST_CASE("a car drives through a lane too short for its own path, on one curve") {
+    // A one-way loop: east along y = 0 to J, 4 m north to K, east along
+    // y = 4, then back round the outside to the start. J and K are sharp
+    // bends, so each has a 6.5 m setback. That leaves the 4 m street from J
+    // to K with only its middle point.
+    CityMap map;
+    map.graph.nodes = {{0.0F, 0.0F}, {100.0F, 0.0F}, {100.0F, 4.0F}, {200.0F, 4.0F}};
+    constexpr std::size_t kStart = 0;
+    constexpr std::size_t kJ = 1;
+    constexpr std::size_t kK = 2;
+    constexpr std::size_t kEnd = 3;
+    const std::array<std::vector<Vec2>, 4> streets{{
+        {map.graph.nodes[kStart], map.graph.nodes[kJ]},
+        {map.graph.nodes[kJ], map.graph.nodes[kK]},
+        {map.graph.nodes[kK], map.graph.nodes[kEnd]},
+        {map.graph.nodes[kEnd], {200.0F, 100.0F}, {0.0F, 100.0F}, map.graph.nodes[kStart]},
+    }};
+    const std::array<std::pair<std::size_t, std::size_t>, 4> ends{
+        {{kStart, kJ}, {kJ, kK}, {kK, kEnd}, {kEnd, kStart}}};
+    for (std::size_t i = 0; i < streets.size(); ++i) {
+        Road road;
+        road.kind = "residential";
+        road.drivable = true;
+        road.oneway = true; // its lane runs down the middle
+        road.width = kStreetWidth;
+        road.points = streets[i];
+        float length = 0.0F;
+        for (std::size_t k = 1; k < road.points.size(); ++k) {
+            length += lengthOf(sub(road.points[k], road.points[k - 1]));
+        }
+        map.graph.edges.push_back({ends[i].first, ends[i].second, length, map.roads.size()});
+        map.roads.push_back(std::move(road));
+    }
+    const Routes routes = routesFor(map);
+    const std::size_t toJ = edgeBetween(map, kStart, kJ);
+    const std::size_t jToK = edgeBetween(map, kJ, kK);
+    const std::size_t fromK = edgeBetween(map, kK, kEnd);
+    REQUIRE(lanePath(routes, jToK).size() == 1);
+    REQUIRE(routes.waysOn(toJ).size() == 1);
+    CHECK(routes.waysOn(toJ)[0].to == fromK);
+    CHECK(routes.waysOn(toJ)[0].through == std::vector<std::size_t>{jToK});
+
+    // The car follows the loop for 120 s. A lap is 600 m and takes about
+    // 70 s, so the car passes the short street twice. Its edge goes through
+    // the short street each time, in order. The edge steps on to the short
+    // street in the middle of the turn, near that street's middle point at
+    // (100, 2). The turn itself starts 6.5 m before J and ends 6.5 m after K.
+    TrafficAgent agent = startAgent(routes, toJ, 20.0F, 1);
+    TestCar car = carOnLane(routes, toJ, 20.0F);
+    std::vector<std::size_t> edges{agent.edge};
+    float worstError = 0.0F;
+    for (int i = 0; i < stepsFor(120.0F); ++i) {
+        car.step(stepAgent(agent, routes, car.motion, car.position, kInf));
+        REQUIRE_FALSE(agent.stranded);
+        worstError = std::max(worstError, std::abs(agent.lateralError));
+        if (agent.edge == jToK && edges.back() != jToK) {
+            CHECK(car.position.x > 98.0F);
+            CHECK(car.position.x < 102.0F);
+        }
+        if (agent.edge != edges.back()) {
+            edges.push_back(agent.edge);
+        }
+    }
+    MESSAGE(edges.size() << " edges, worst error " << worstError << " m");
+    CHECK(std::ranges::count(edges, jToK) >= 2);
+    for (std::size_t i = 1; i < edges.size(); ++i) {
+        CHECK(map.graph.edges[edges[i]].from == map.graph.edges[edges[i - 1]].to);
+    }
+    CHECK(worstError < 0.8F);
+}
+
 TEST_CASE("an edge with no lane, or a car that is not a number, gives a stranded agent") {
     const CityMap map = gridCity();
     const Routes routes = routesFor(map);
     constexpr std::size_t kNoSuchEdge = 999;
     TrafficAgent lost = startAgent(routes, kNoSuchEdge, 0.0F, 1);
     CHECK(lost.stranded);
+    CHECK(lost.strandCause == StrandCause::BadInput);
     CHECK(lost.path.empty());
     checkHeldStop(stepAgent(lost, routes, {}, {}, kInf));
 
@@ -424,6 +518,96 @@ TEST_CASE("an edge with no lane, or a car that is not a number, gives a stranded
     const float nan = std::numeric_limits<float>::quiet_NaN();
     checkHeldStop(stepAgent(agent, routes, car.motion, {nan, 0.0F}, kInf));
     CHECK(agent.stranded);
+    CHECK(agent.strandCause == StrandCause::BadInput);
+}
+
+// One AI car on every usable lane of Rosh HaAyin. Each starts at rest in
+// the middle of its lane path and drives 30 s on open ground, like the grid
+// tests. It is skipped by default, because it takes a while. Run it with:
+//   haganav_tests --no-skip --test-case="*whole city*30 s*"
+TEST_CASE("AI cars drive the whole city for 30 s, one from every usable lane" * doctest::skip()) {
+    const MapLoadResult loaded = loadCityMap(std::filesystem::path(HAGANAV_TEST_DATA_DIR) / ".." /
+                                             ".." / "data" / "rosh-haayin.json");
+    REQUIRE(loaded.map);
+    const CityMap& map = *loaded.map;
+    const CollisionMap solids = makeCollisionMap(map, placeCityProps(map));
+    const Routes routes(
+        map,
+        buildLanes(map, placeParkedCars(map, solids, kCarHalfSize, kParkedCarSeed), kCarHalfSize));
+
+    // A place is a turn: the edge the car came from, and the edge it turns
+    // into. A car on the turn, or less than 10 m into the next lane, is at
+    // that turn. A car farther along its lane is at the turn ahead.
+    using Turn = std::pair<std::size_t, std::size_t>;
+    std::map<Turn, int> strandsAt;
+    std::map<Turn, int> drivenThrough;
+    std::array<int, 5> byCause{}; // indexed by StrandCause
+    int agents = 0;
+    for (std::size_t e = 0; e < routes.edges().size(); ++e) {
+        const std::optional<LaneTrim> trim = routes.trim(e);
+        if (!routes.usable(e) || !trim) {
+            continue;
+        }
+        const float station = (trim->start + trim->end) / 2.0F;
+        TrafficAgent agent = startAgent(routes, e, station, static_cast<std::uint32_t>(e + 1));
+        TestCar car = carOnPath(agent);
+        ++agents;
+        std::size_t cameFrom = e; // the edge before agent.edge, or e at the start
+        float laneStart = -kInf;  // where agent.edge's lane path starts, in meters driven
+        float driven = 0.0F;
+        for (int i = 0; i < stepsFor(30.0F); ++i) {
+            const std::size_t edge = agent.edge;
+            const DriveInput input = stepAgent(agent, routes, car.motion, car.position, kInf);
+            if (agent.stranded) {
+                ++byCause.at(static_cast<std::size_t>(agent.strandCause));
+                const bool justTurned = driven - laneStart < 10.0F && cameFrom != agent.edge;
+                const std::size_t ahead =
+                    agent.lanesAhead.empty() ? agent.edge : agent.lanesAhead.front().edge;
+                ++strandsAt[justTurned ? Turn{cameFrom, agent.edge} : Turn{agent.edge, ahead}];
+                break;
+            }
+            if (agent.edge != edge) {
+                ++drivenThrough[{edge, agent.edge}];
+                cameFrom = edge;
+                laneStart = driven;
+            }
+            car.step(input);
+            driven += car.speed() * kStep;
+        }
+    }
+
+    int stranded = 0;
+    for (const int count : byCause) {
+        stranded += count;
+    }
+    MESSAGE(agents << " agents, " << stranded
+                   << " stranded: " << byCause[static_cast<std::size_t>(StrandCause::TurnedAway)]
+                   << " turned away, " << byCause[static_cast<std::size_t>(StrandCause::OffPath)]
+                   << " off the path, " << byCause[static_cast<std::size_t>(StrandCause::DeadEnd)]
+                   << " at a dead end, " << byCause[static_cast<std::size_t>(StrandCause::BadInput)]
+                   << " bad input; at " << strandsAt.size() << " turns");
+
+    // The worst places first. A turn that strands every car that tries it,
+    // and that no car got through, can never be driven.
+    std::vector<std::pair<Turn, int>> worst(strandsAt.begin(), strandsAt.end());
+    std::ranges::stable_sort(worst,
+                             [](const auto& a, const auto& b) { return a.second > b.second; });
+    int neverDriven = 0;
+    for (std::size_t k = 0; k < worst.size(); ++k) {
+        const auto& [turn, count] = worst[k];
+        const auto through = drivenThrough.find(turn);
+        const int passed = through == drivenThrough.end() ? 0 : through->second;
+        neverDriven += passed == 0 ? 1 : 0;
+        if (k < 10) {
+            const Vec2 node = map.graph.nodes[routes.edges()[turn.first].to];
+            MESSAGE("turn " << turn.first << " -> " << turn.second << " at (" << node.x << ", "
+                            << node.y << "): " << count << " stranded, " << passed
+                            << " drove through");
+        }
+    }
+    MESSAGE(neverDriven << " turns stranded cars that no car drove through");
+    CHECK(stranded * 100 < agents); // under 1%
+    CHECK(neverDriven == 0);
 }
 
 // The 180 s drive with 30 seeds, for tuning the driver. It is skipped by
