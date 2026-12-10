@@ -107,8 +107,15 @@ inline constexpr int kTrafficContactMemorySteps = 2 * kSimHz;
 inline constexpr float kTrafficTouchMargin = 0.01F; // meters
 
 // A crash that the player starts is not the AI's fault. An AI car is
-// excused for this long after the player on foot, the player's car, or
-// another excused AI car touches it. So the excuse spreads down a pile-up.
+// excused for this long after the player on foot, the player's car, a
+// pedestrian, or another excused AI car touches it. So the excuse spreads
+// down a pile-up.
+// Pedestrians count for the same reason as the player on foot: Box2D lets
+// people push a car. The limit (Cars::limitApproaches()) only stops each
+// person from walking into a car. It cannot stop the people behind them
+// from pushing the front ones on. A crowd of about 13 people once pushed a
+// standing AI car 1.6 m back into the car behind it (#227). Neither AI
+// car drove into anything there.
 inline constexpr int kCrashExcuseSteps = 3 * kSimHz;
 
 // The edges where AI cars may appear: the usable edges (Routes::usable())
@@ -129,7 +136,8 @@ struct TrafficPerson {
 };
 
 // Everyone who is not an AI car, in one step. The world fills it in before
-// the traffic step. The spawn checks and the gap keeping read it.
+// the traffic step, for the spawn checks and the gap keeping. It fills it in
+// again after the physics step, for the crash check.
 struct TrafficSurroundings {
     // The player. While the player drives, its position and velocity are
     // the car's.
@@ -180,10 +188,11 @@ public:
     // something (PhysicsWorld::touchesAnything()), and which ones that
     // excuses for being off their lane (see kMaxLaneError). It also finds
     // the AI cars that touch each other, and which of them crashed (see
-    // crashes()). `player` is the player now, after the step. While the
-    // player drives, `playerCar` is the car, and `player` is not used.
-    void afterStep(const PhysicsWorld& physics, const Cars& cars, const TrafficPerson& player,
-                   std::optional<std::size_t> playerCar);
+    // crashes()). `around` holds everyone as the step left them. While the
+    // player drives, `around.playerCar` is the car, and `around.player` is
+    // not used.
+    void afterStep(const PhysicsWorld& physics, const Cars& cars,
+                   const TrafficSurroundings& around);
 
     // Puts an AI car on `edge`, `station` meters along its lane from the
     // lane's first point, facing along it, at rest. Its agent's routes come
@@ -301,8 +310,7 @@ private:
                                                  const CarStep& car);
     // Finds the AI cars that touch, spreads the crash excuses, and lists
     // the crashes (see afterStep()).
-    void noteCrashes(const Cars& cars, const TrafficPerson& player,
-                     std::optional<std::size_t> playerCar);
+    void noteCrashes(const Cars& cars, const TrafficSurroundings& around);
     // The nearest thing in the corridor ahead of the car in `slot`, which
     // has an agent. `position` and `now` are the car's.
     [[nodiscard]] std::optional<Obstacle> nearestAhead(const Slot& slot, const Cars& cars,

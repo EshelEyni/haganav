@@ -89,6 +89,18 @@ inline constexpr float kMinDodgeSeconds = 0.4F;
 // player who stands still is not a threat.
 inline constexpr float kMinThreatSpeed = 0.5F; // meters per second
 
+// --- Stuck --------------------------------------------------------------------
+
+// A person who wants to walk on, but stays within kStuckDistance of one spot
+// for kStuckSeconds, is stuck. Something they cannot pass stands on their
+// line. Most often it is a car that stands across the sidewalk. The car
+// may wait for them in turn: a person at its front is in its way (#227).
+// Then neither would ever move. So a stuck person turns back.
+// A person who walks covers kStuckDistance in under a second, so a slow
+// walk or a short push never counts as stuck.
+inline constexpr float kStuckSeconds = 3.0F;
+inline constexpr float kStuckDistance = 1.0F; // meters
+
 // --- Down and up --------------------------------------------------------------
 
 // A knocked person lies still this long after the knock. Then they get up.
@@ -125,6 +137,10 @@ struct Walker {
     float timer = 0.0F;  // seconds in the current state
     float side = 0.0F;   // radians: the way from the line to the person's place
     Vec2 dodge;          // the way the person steps while dodging (unit)
+    // The spot where the person last made headway, and how long they have
+    // stayed near it since (see kStuckSeconds).
+    Vec2 stuckAt;
+    float stuckTimer = 0.0F; // seconds
 };
 
 // A moving car, or the player.
@@ -186,6 +202,9 @@ inline constexpr std::uint32_t kSpeedSeedMix = 0x9E3779B9U;
 // - In Walk, WaitToCross and Cross: a person more than kOffPlaceDistance
 //   from their place (pushed) switches to Return. A person closer than that
 //   makes up the gap at no more than kCatchUpSpeed.
+// - In Walk, Cross and Return: a person who is stuck (see kStuckSeconds)
+//   turns back and walks their link the other way. One in Return walks on
+//   at once, from the side of the line where they stand.
 //
 // The facing turns toward the velocity, and the walk cycle moves with the
 // distance walked (kPedestrianGait). The velocity is never faster than

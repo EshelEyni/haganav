@@ -206,6 +206,9 @@ A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` ru
   - None is more than `kTrafficDespawnSlack` (30 m) past the despawn distance ("AI car N is past the despawn ring").
   - A car that is not stranded stays within `kMaxLaneError` (1.5 m) of its lane ("AI car N left its lane").
     A car that touched something in the last 2 s is excused until it is back on its lane.
+  - No two AI cars that are not stranded touch ("AI cars N and M crashed").
+    A car is excused for 3 s (`kCrashExcuseSteps`) after the player, the player's car, a pedestrian,
+    or another excused AI car touches it. People can push a car, and a crowd can push it into the next one.
   From the default start, a run of a full cycle must touch a wall on foot and drive a car.
   Otherwise it fails with "the player never touched a solid in a full script cycle"
   or "the player never drove in a full script cycle". In a city with AI lanes, it must also see an AI car,

@@ -390,13 +390,6 @@ void World::stepMovers(Vec2 walk, bool run, DriveInput drive) {
 
     // --- After the physics step: each mover reads where it went. ---
     cars_.afterStep(physics_);
-    if (traffic_) {
-        // The player as the step left them. In a car, the car stands for them.
-        const TrafficPerson player{.position = physics_.position(player_),
-                                   .velocity = physics_.velocity(player_),
-                                   .radius = kPlayerRadius};
-        traffic_->afterStep(physics_, cars_, player, playerCar_);
-    }
     if (pedestrians_) {
         // Where each car went, but with the velocity it had in the step. It
         // hit anyone at that speed. Box2D may have slowed it in the hit.
@@ -404,6 +397,15 @@ void World::stepMovers(Vec2 walk, bool run, DriveInput drive) {
             carViews[k].box = {cars_.position(moving[k]), kCarHalfSize, cars_.heading(moving[k])};
         }
         pedestrians_->afterStep(physics_, carViews, kStep);
+    }
+    if (traffic_) {
+        // Everyone as the step left them. The pedestrians just read their
+        // new places above. The player reads theirs only below, so take it
+        // from the body. In a car, the car stands for the player.
+        TrafficSurroundings after = trafficSurroundings();
+        after.player.position = physics_.position(player_);
+        after.player.velocity = physics_.velocity(player_);
+        traffic_->afterStep(physics_, cars_, after);
     }
     if (playerCar_) {
         ridePlayer(*playerCar_);
