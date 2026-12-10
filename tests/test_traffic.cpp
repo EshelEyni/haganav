@@ -552,11 +552,12 @@ float headingOf(Vec2 v) {
     return std::atan2(v.y, v.x);
 }
 
-// Turns every AI car off but `keep`. A gap test does this after each step,
-// so only its own car drives.
-void keepOnly(World& world, std::size_t keep) {
+// Turns every AI car off but `keep` (and `alsoKeep`, if a test has a
+// second AI car). A gap test does this after each step, so only its own
+// cars drive.
+void keepOnly(World& world, std::size_t keep, std::optional<std::size_t> alsoKeep = std::nullopt) {
     for (const std::size_t i : activeTraffic(world)) {
-        if (i != keep) {
+        if (i != keep && i != alsoKeep) {
             world.deactivateCar(i);
         }
     }
@@ -590,10 +591,11 @@ LoneCar startLoneCar(World& world) {
 }
 
 // One step with the camera over the car. Every broken rule fails the test.
-void stepLone(World& world, const LoneCar& lone) {
+void stepLone(World& world, const LoneCar& lone,
+              std::optional<std::size_t> alsoKeep = std::nullopt) {
     world.placeCamera(world.carPosition(lone.car), lone.cameraDistance);
     world.update(InputState{});
-    keepOnly(world, lone.car);
+    keepOnly(world, lone.car, alsoKeep);
     const std::vector<std::string> broken = world.checkInvariants();
     CAPTURE(broken);
     REQUIRE(broken.empty());
@@ -624,6 +626,30 @@ std::size_t spareParkedCar(const World& world, const LoneCar& lone) {
     }
     REQUIRE(spare);
     return *spare;
+}
+
+// One step with E pressed: the player gets into a car next to them, or out
+// of their car. E does nothing in the free camera, so it is off for the
+// step.
+void pressE(World& world, const LoneCar& lone) {
+    InputState input;
+    input.enterExit = true;
+    world.setFreeCamera(false);
+    world.update(input);
+    world.setFreeCamera(true);
+    keepOnly(world, lone.car);
+}
+
+// Puts the player into car `car`: they stand beside it and press E. Then
+// the car is the player's car. The player may drive it on at any moment,
+// so no AI car takes it for a car that stands still for good.
+void sitPlayerIn(World& world, const LoneCar& lone, std::size_t car) {
+    const float heading = world.carHeading(car);
+    const Vec2 at = world.carPosition(car);
+    const float out = kCarHalfSize.y + 0.5F; // from the car's center to its left
+    world.placePlayer({at.x - (out * std::sin(heading)), at.y + (out * std::cos(heading))});
+    pressE(world, lone);
+    REQUIRE(world.playerCar() == car);
 }
 
 // Steps until the lone car drives at its speed limit, then `seconds` more.
@@ -685,6 +711,10 @@ TEST_CASE("an AI car stops 2 to 3.5 m behind a car in its lane, and drives on wh
     const Vec2 parkedAt = world.carPosition(blocker);
     const float parkedHeading = world.carHeading(blocker);
     world.placeCar(blocker, onLane(lone, 40.0F), headingOf(lone.forward));
+    // The player sits in it, so it may drive on at any moment. The AI car
+    // waits behind it. (It drives around a car that stands still for good,
+    // see the detour tests below.)
+    sitPlayerIn(world, lone, blocker);
     for (int step = 0; step < 12 * kSimHz; ++step) {
         stepLone(world, lone);
     }
@@ -799,9 +829,11 @@ TEST_CASE("a car that sticks 0.5 m into the lane stops an AI car, which is block
     World world(stripCity());
     const LoneCar lone = startLoneCar(world);
     // A parked car's side is 1.15 m from the lane's line here. This one
-    // stands 0.5 m closer: 0.65 m from the line.
+    // stands 0.5 m closer: 0.65 m from the line. The player sits in it, so
+    // the AI car waits for it to drive on, and does not drive around it.
     const std::size_t blocker = spareParkedCar(world, lone);
     world.placeCar(blocker, onLane(lone, 40.0F, kParkedRight - 0.5F), headingOf(lone.forward));
+    sitPlayerIn(world, lone, blocker);
     int standing = 0; // steps that the car stood still
     for (int step = 0; step < 20 * kSimHz && standing < 14 * kSimHz; ++step) {
         stepLone(world, lone);
@@ -1107,4 +1139,138 @@ TEST_CASE("an AI car that runs into another 1 s after a pedestrian touched that 
         reported = reports(step(), crash);
     }
     CHECK(reported);
+}
+
+// --- Detours (#236) ---------------------------------------------------------------
+
+namespace {
+
+// The result of driving the lone car past a still car (see passStill()).
+struct Pass {
+    bool passed = false;       // the lone car got past the still car
+    float seconds = 0.0F;      // how long that took, from the start
+    float longestStand = 0.0F; // the longest time it stood still in a row, seconds
+    bool touched = false;      // it touched the still car
+    bool detoured = false;     // it was on a detour at some point
+};
+
+// Steps until the lone car is past car `still` (its rear bumper 5 m past
+// the still car's front), or `seconds` run out. `alsoKeep` is a second AI
+// car that the test needs. Every broken rule fails the test.
+Pass passStill(World& world, const LoneCar& lone, std::size_t still, float seconds,
+               std::optional<std::size_t> alsoKeep = std::nullopt) {
+    Pass result;
+    int standing = 0;
+    for (int step = 0; step < static_cast<int>(seconds * kSimHz); ++step) {
+        stepLone(world, lone, alsoKeep);
+        result.touched =
+            result.touched || boxTouchesBox(carBox(world, lone.car), carBox(world, still));
+        result.detoured = result.detoured || world.trafficOnDetour(lone.car);
+        standing = speedOf(world, lone.car) < kCarStopSpeed ? standing + 1 : 0;
+        result.longestStand = std::max(result.longestStand, static_cast<float>(standing) / kSimHz);
+        if (alongLane(lone, world.carPosition(lone.car)) >
+            alongLane(lone, world.carPosition(still)) + (4.0F * kCarHalfSize.x) + 5.0F) {
+            result.passed = true;
+            result.seconds = static_cast<float>(step + 1) / kSimHz;
+            return result;
+        }
+    }
+    return result;
+}
+
+// Drives the lone car on for `seconds` after a pass. It must end back on
+// its lane, at its speed limit.
+void driveOnAfterPass(World& world, const LoneCar& lone, float seconds) {
+    for (int step = 0; step < static_cast<int>(seconds * kSimHz); ++step) {
+        stepLone(world, lone);
+    }
+    CHECK_FALSE(world.trafficOnDetour(lone.car));
+    CHECK(std::abs(rightOfLane(lone, world.carPosition(lone.car))) < 0.3F);
+    CHECK(speedOf(world, lone.car) > 0.9F * kStripLimit);
+}
+
+} // namespace
+
+TEST_CASE("an AI car drives around a car the player left in its lane, in view") {
+    World world(stripCity());
+    const LoneCar lone = startLoneCar(world);
+    // The player drives a car into the lane, 40 m ahead, gets out, and
+    // walks off. The camera stays over the AI car, so the left car is in
+    // view all the time.
+    const std::size_t left = spareParkedCar(world, lone);
+    world.placeCar(left, onLane(lone, 40.0F), headingOf(lone.forward));
+    sitPlayerIn(world, lone, left);
+    pressE(world, lone);
+    REQUIRE_FALSE(world.playerCar().has_value());
+    world.placePlayer({0.0F, kStripDepth / 2.0F});
+
+    const Pass pass = passStill(world, lone, left, 30.0F);
+    MESSAGE("passed after " << pass.seconds << " s, longest stand " << pass.longestStand << " s");
+    REQUIRE(pass.passed);
+    CHECK(pass.detoured);
+    CHECK_FALSE(pass.touched);
+    CHECK(pass.longestStand < 5.0F);
+    // The left car never moved.
+    CHECK(distanceBetween(world.carPosition(left), onLane(lone, 40.0F)) < 0.01F);
+    driveOnAfterPass(world, lone, 5.0F);
+}
+
+TEST_CASE("an AI car drives around a stranded AI car in its lane, in view") {
+    World world(stripCity());
+    const LoneCar lone = startLoneCar(world);
+    // A second AI car on the same lane. The south street's lanes are edge
+    // 0 (east) and edge 1 (west). Each lane starts near the street's far
+    // end, so this station is about 40 m ahead of the lone car. The test
+    // then puts the car exactly there.
+    const bool east = lone.forward.x > 0.0F;
+    const float station = (east ? lone.start.x : -lone.start.x) + kStripHalf + 40.0F;
+    const std::optional<std::size_t> other = world.startTrafficCar(east ? 0 : 1, station, 7U);
+    REQUIRE(other);
+    // A crash turned it around in the lane. Its nose points back down the
+    // lane, so its driver gives up for good: it is stranded, and it never
+    // drives back onto its lane (kMaxRejoinDegrees).
+    world.placeCar(*other, onLane(lone, 40.0F), headingOf(lone.forward) + kPi);
+    stepLone(world, lone, *other);
+    REQUIRE(world.trafficStranded(*other));
+
+    const Pass pass = passStill(world, lone, *other, 30.0F, *other);
+    MESSAGE("passed after " << pass.seconds << " s, longest stand " << pass.longestStand << " s");
+    REQUIRE(pass.passed);
+    CHECK(pass.detoured);
+    CHECK_FALSE(pass.touched);
+    CHECK(pass.longestStand < 5.0F);
+    CHECK(world.trafficStranded(*other));
+    CHECK(distanceBetween(world.carPosition(*other), onLane(lone, 40.0F)) < 0.01F);
+    driveOnAfterPass(world, lone, 5.0F);
+}
+
+TEST_CASE("a stranded AI car in view drives back onto its lane") {
+    World world(stripCity());
+    const LoneCar lone = startLoneCar(world);
+    for (int step = 0; step < 2 * kSimHz; ++step) {
+        stepLone(world, lone);
+    }
+    // A knock moves the car 2.5 m to the left, into the other lane, and
+    // turns it a little. Its driver gives up: it is stranded.
+    const Vec2 at = world.carPosition(lone.car);
+    const Vec2 knocked = onLane(lone, alongLane(lone, at), -2.5F);
+    world.placeCar(lone.car, knocked, headingOf(lone.forward) + 0.2F);
+    stepLone(world, lone);
+    REQUIRE(world.trafficStranded(lone.car));
+
+    // Within 10 s it is back on its lane, and drives on.
+    int stranded = 0; // steps
+    bool detoured = false;
+    for (int step = 0; step < 10 * kSimHz; ++step) {
+        stepLone(world, lone);
+        stranded += world.trafficStranded(lone.car) ? 1 : 0;
+        detoured = detoured || world.trafficOnDetour(lone.car);
+    }
+    MESSAGE("stranded for " << static_cast<float>(stranded) / kSimHz << " s");
+    CHECK(detoured);
+    CHECK_FALSE(world.trafficStranded(lone.car));
+    CHECK(stranded < 3 * kSimHz);
+    CHECK_FALSE(world.trafficOnDetour(lone.car));
+    CHECK(std::abs(rightOfLane(lone, world.carPosition(lone.car))) < 0.3F);
+    CHECK(alongLane(lone, world.carPosition(lone.car)) > alongLane(lone, knocked) + 20.0F);
 }

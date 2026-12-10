@@ -145,20 +145,13 @@ PathRange searchAround(float along) {
     return {.from = along - kSearchBehind, .to = along + kSearchAhead};
 }
 
-// How far the car's nose turns away from the path's direction at `along`,
-// in radians: 0 when it points along the path, pi when it points back.
-float headingError(std::span<const PathPoint> path, float along, float heading) {
-    const Vec2 direction = sub(pointAlongPath(path, along + kDirectionReach),
-                               pointAlongPath(path, along - kDirectionReach));
-    const Vec2 nose{std::cos(heading), std::sin(heading)};
-    const float cross = (direction.x * nose.y) - (direction.y * nose.x);
-    return std::abs(std::atan2(cross, dot(direction, nose)));
-}
-
-// Gives up, for good. It gives the input a stranded car holds from now on.
+// Gives up. It gives the input a stranded car holds from now on. A detour
+// the car was on is over too. Only a new detour (detour.hpp) can bring it
+// back onto its lane.
 DriveInput strand(TrafficAgent& agent, StrandCause cause) {
     agent.stranded = true;
     agent.strandCause = cause;
+    agent.detourEnd.reset();
     return kHoldStop;
 }
 
@@ -206,9 +199,17 @@ DriveInput stepAgent(TrafficAgent& agent, const Routes& routes, const CarMotion&
         agent.lanesAhead.erase(agent.lanesAhead.begin());
     }
 
-    // 2. Drop the path behind the car, and grow it ahead.
-    const float along = here->distance - dropBehind(agent, stations, here->distance);
+    // 2. Drop the path behind the car, and grow it ahead. A detour's end
+    // moves back with the path. Once the car is past it, the detour is over.
+    const float dropped = dropBehind(agent, stations, here->distance);
+    const float along = here->distance - dropped;
     agent.along = along;
+    if (agent.detourEnd) {
+        *agent.detourEnd -= dropped;
+        if (along >= *agent.detourEnd) {
+            agent.detourEnd.reset();
+        }
+    }
     const float speed = std::max(forwardSpeed(now.velocity, now.heading), 0.0F);
     const float wanted =
         std::max(kMinWindowAhead, kWindowAheadBase + (kWindowAheadPerSpeed * speed));
@@ -246,6 +247,29 @@ DriveInput stepAgent(TrafficAgent& agent, const Routes& routes, const CarMotion&
         return strand(agent, StrandCause::DeadEnd);
     }
     return command.input;
+}
+
+float headingError(std::span<const PathPoint> path, float along, float heading) {
+    const Vec2 direction = sub(pointAlongPath(path, along + kDirectionReach),
+                               pointAlongPath(path, along - kDirectionReach));
+    const Vec2 nose{std::cos(heading), std::sin(heading)};
+    const float cross = (direction.x * nose.y) - (direction.y * nose.x);
+    return std::abs(std::atan2(cross, dot(direction, nose)));
+}
+
+void trackBackward(TrafficAgent& agent, Vec2 position) {
+    if (agent.stranded) {
+        return;
+    }
+    // The search of stepAgent(), turned around: a car that backs up moves
+    // back along the path, not on.
+    const std::optional<PathProjection> here =
+        closestOnPath(agent.path, position,
+                      {.from = agent.along - kSearchAhead, .to = agent.along + kSearchBehind});
+    if (here) {
+        agent.along = here->distance;
+        agent.lateralError = here->lateralError;
+    }
 }
 
 } // namespace haganav::core

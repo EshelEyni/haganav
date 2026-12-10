@@ -7,6 +7,8 @@
 #include "core/map/prop_geometry.hpp"
 #include "core/spawn_ring.hpp"
 #include "core/traffic/agent.hpp"
+#include "core/traffic/detour.hpp"
+#include "core/traffic/driver.hpp"
 #include "core/traffic/gap.hpp"
 #include "core/traffic/junctions.hpp"
 #include "core/traffic/lanes.hpp"
@@ -14,10 +16,12 @@
 #include "core/traffic/routes.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <numbers>
 #include <optional>
 #include <span>
 #include <utility>
@@ -44,6 +48,36 @@ TurnedBox touchBox(const Cars& cars, std::size_t car) {
     return {cars.position(car),
             {kCarHalfSize.x + kHalfMargin, kCarHalfSize.y + kHalfMargin},
             cars.heading(car)};
+}
+
+// kMaxRejoinDegrees in radians, the unit headingError() works in.
+constexpr float kMaxRejoinHeading = kMaxRejoinDegrees * std::numbers::pi_v<float> / 180.0F;
+
+// A stranded car tries to steer back onto its lane at once. When something
+// stands in the way, it tries to drive on beside its lane for these many
+// meters first.
+constexpr std::array<float, 3> kRejoinHolds{0.0F, 6.0F, 12.0F};
+
+// A detour's region has a car-sized box every this many meters. Each box
+// must also be clear of solids, grown by kDetourSolidMargin: the car never
+// follows its path exactly.
+constexpr float kDetourRegionStep = 1.0F;  // meters
+constexpr float kDetourSolidMargin = 0.2F; // meters
+
+// A detour's box is behind the car once its center is a car's length and
+// a little more behind the car's center.
+constexpr float kRegionPassed = (2.0F * kCarHalfSize.x) + 0.5F; // meters
+
+// While a car backs up, the next this many meters behind it must stay free.
+constexpr float kBackUpLook = 0.3F; // meters
+
+// A car can be knocked several meters along its path. A stranded car looks
+// for its spot this far to each side of its last one.
+constexpr float kRejoinSearch = 10.0F; // meters
+
+// The box of car `car`, as it stands now.
+TurnedBox carBox(const Cars& cars, std::size_t car) {
+    return {cars.position(car), kCarHalfSize, cars.heading(car)};
 }
 
 // Marks an edge that is in no group yet.
@@ -209,7 +243,7 @@ void Traffic::beforeStep(PhysicsWorld& physics, Cars& cars, SpawnView view,
         spawn(physics, cars, around, touchesSolid, kTrafficFirstFillInner, kTrafficFirstFillTries);
         filled_ = true;
     }
-    drive(physics, cars, around, drivers);
+    drive(physics, cars, around, touchesSolid, drivers);
 }
 
 void Traffic::afterStep(const PhysicsWorld& physics, const Cars& cars,
@@ -241,6 +275,7 @@ void Traffic::despawn(PhysicsWorld& physics, Cars& cars, float viewRadius) {
         if (!cars.active(slot.car)) {
             // Off, perhaps by World::deactivateCar(): it has no driver now.
             slot.agent.reset();
+            slot.detour.reset();
             continue;
         }
         const Vec2 at = cars.position(slot.car);
@@ -252,6 +287,7 @@ void Traffic::despawn(PhysicsWorld& physics, Cars& cars, float viewRadius) {
         if (tooFar || stuckOutOfView) {
             cars.deactivate(physics, slot.car);
             slot.agent.reset();
+            slot.detour.reset();
         }
     }
 }
@@ -300,17 +336,14 @@ void Traffic::spawn(PhysicsWorld& physics, Cars& cars, const TrafficSurroundings
         if (agent.stranded || !cars.activate(physics, free->car, spot->point, heading, look)) {
             continue;
         }
-        free->agent = std::move(agent);
-        free->contactStepsLeft = 0;
-        free->offLaneExcused = false;
-        free->wait = {};
-        free->pass = {};
-        free->crashExcuseSteps = 0;
+        // A fresh slot: everything else goes back to its start value.
+        *free = Slot{.car = free->car, .agent = std::move(agent)};
     }
 }
 
 void Traffic::drive(const PhysicsWorld& physics, const Cars& cars,
-                    const TrafficSurroundings& around, std::vector<Cars::Driver>& drivers) {
+                    const TrafficSurroundings& around, const SolidTest& touchesSolid,
+                    std::vector<Cars::Driver>& drivers) {
     // Cars moved in the last step, and some appeared or left just now.
     carGrid_.update(cars);
     ++step_;
@@ -330,6 +363,16 @@ void Traffic::drive(const PhysicsWorld& physics, const Cars& cars,
                             .heading = cars.heading(slot.car),
                             .turnRate = physics.angularVelocity(cars.body(slot.car))};
         const Vec2 position = cars.position(slot.car);
+        const bool standing = lengthOf(now.velocity) <= kCarStopSpeed;
+        slot.standSteps = standing ? std::min(slot.standSteps + 1, kDetourWaitSteps) : 0;
+        slot.detourRetry = std::max(slot.detourRetry - 1, 0);
+        // A car that backs up to the start of its detour drives backward.
+        // Its agent takes over again once it is there.
+        if (slot.detour && slot.detour->backingUp()) {
+            drivers.push_back(
+                {.car = slot.car, .input = backUp(slot, physics, cars, around, touchesSolid)});
+            continue;
+        }
         const std::optional<Obstacle> ahead = nearestAhead(slot, cars, around, position, now);
         // A car held at a junction because its way is full waits behind
         // what fills it. If that never moves, the car counts as blocked.
@@ -337,15 +380,48 @@ void Traffic::drive(const PhysicsWorld& physics, const Cars& cars,
         const std::optional<Obstacle> waitFor =
             heldByWay ? std::optional<Obstacle>{Obstacle{.gap = 0.0F, .center = *car.wayBlocker}}
                       : ahead;
-        noteWait(slot.wait, lengthOf(now.velocity) <= kCarStopSpeed, waitFor);
+        noteWait(slot.wait, standing, waitFor);
+        // The car ahead, if it stands still for good (detour.hpp).
+        std::optional<std::size_t> stillAhead;
+        if (ahead && ahead->car && stillCar(physics, cars, around, *ahead->car)) {
+            stillAhead = ahead->car;
+        }
+        const float gap = ahead ? ahead->gap : kNoStop;
+        // After a short wait, a stranded car looks for a way back onto its
+        // lane, and a car behind a still car for a way around it. One that
+        // finds a way starts on it in the next step.
+        if (!slot.detour && !car.held && slot.detourRetry == 0 &&
+            slot.standSteps >= kDetourWaitSteps) {
+            const bool stranded = slot.agent->stranded;
+            if (stranded || (stillAhead && gap <= kDetourStandoff + kWaitGap)) {
+                const bool started =
+                    stranded ? planRejoin(slot, physics, cars, around, touchesSolid)
+                             : planPass(slot, physics, cars, around, touchesSolid, *stillAhead);
+                if (started) {
+                    drivers.push_back({.car = slot.car, .input = kHoldStop});
+                    continue;
+                }
+                slot.detourRetry = kDetourRetrySteps;
+            }
+        }
         // The car must always be able to stop kStandstillGap short of the
-        // obstacle. A gap shorter than that gives a stop distance below
-        // zero: the driver then stops as fast as it can.
-        float stopDistance = ahead ? ahead->gap - kStandstillGap : kNoStop;
+        // obstacle, or kDetourStandoff short of a still car. A gap shorter
+        // than that gives a stop distance below zero: the driver then stops
+        // as fast as it can.
+        float stopDistance = gap - (stillAhead ? kDetourStandoff : kStandstillGap);
         if (car.held) {
             stopDistance = std::min(stopDistance, car.toLine); // stop at the stop line
         }
         const DriveInput input = stepAgent(*slot.agent, routes_, now, position, stopDistance);
+        if (slot.detour && slot.agent->detourEnd) {
+            // Other cars may use the part of the way that the car is past.
+            const Vec2 forward{std::cos(now.heading), std::sin(now.heading)};
+            std::erase_if(slot.detour->region, [&](const TurnedBox& box) {
+                return dot(sub(box.center, position), forward) < -kRegionPassed;
+            });
+        } else {
+            slot.detour.reset(); // back on its lane, or stranded on the way
+        }
         drivers.push_back({.car = slot.car, .input = input});
     }
 }
@@ -519,6 +595,18 @@ std::optional<Vec2> Traffic::wayBlocker(const Slot& slot, const PhysicsWorld& ph
             return at;
         }
     }
+    // Another car's detour (detour.hpp) that runs over the way.
+    const GrowingBox reach = way.bounds().grown(kGapCorridorHalfWidth + lengthOf(kCarHalfSize));
+    for (const Slot& other : slots_) {
+        if (&other == &slot || !other.detour || !other.detour->bounds.overlaps(reach)) {
+            continue;
+        }
+        for (const TurnedBox& box : other.detour->region) {
+            if (way.gapTo(box)) {
+                return box.center;
+            }
+        }
+    }
     return std::nullopt;
 }
 
@@ -624,12 +712,7 @@ std::optional<std::size_t> Traffic::startCar(PhysicsWorld& physics, Cars& cars, 
     if (!cars.activate(physics, free->car, at, std::atan2(along.y, along.x), seed)) {
         return std::nullopt;
     }
-    free->agent = std::move(agent);
-    free->contactStepsLeft = 0;
-    free->offLaneExcused = false;
-    free->wait = {};
-    free->pass = {};
-    free->crashExcuseSteps = 0;
+    *free = Slot{.car = free->car, .agent = std::move(agent)};
     return free->car;
 }
 
@@ -649,9 +732,10 @@ std::optional<Obstacle> Traffic::nearestAhead(const Slot& slot, const Cars& cars
         return std::nullopt; // the agent strands this car in this step
     }
     std::optional<Obstacle> nearest;
-    const auto consider = [&nearest](std::optional<float> gap, Vec2 center) {
+    const auto consider = [&nearest](std::optional<float> gap, Vec2 center,
+                                     std::optional<std::size_t> car = std::nullopt) {
         if (gap && (!nearest || *gap < nearest->gap)) {
-            nearest = Obstacle{.gap = *gap, .center = center};
+            nearest = Obstacle{.gap = *gap, .center = center, .car = car};
         }
     };
 
@@ -665,7 +749,18 @@ std::optional<Obstacle> Traffic::nearestAhead(const Slot& slot, const Cars& cars
             continue; // the car itself
         }
         const Vec2 at = cars.position(i);
-        consider(corridor.gapTo(TurnedBox{at, kCarHalfSize, cars.heading(i)}), at);
+        consider(corridor.gapTo(TurnedBox{at, kCarHalfSize, cars.heading(i)}), at, i);
+    }
+    // Other cars' detours (detour.hpp): the car stops short of the way
+    // another car drives around a still car, as it stops for that car.
+    const GrowingBox reach = corridor.bounds().grown(carReach);
+    for (const Slot& other : slots_) {
+        if (&other == &slot || !other.detour || !other.detour->bounds.overlaps(reach)) {
+            continue;
+        }
+        for (const TurnedBox& box : other.detour->region) {
+            consider(corridor.gapTo(box), box.center);
+        }
     }
     // People. The player in a car is that car, which the grid holds.
     if (!around.playerCar) {
@@ -676,6 +771,302 @@ std::optional<Obstacle> Traffic::nearestAhead(const Slot& slot, const Cars& cars
         consider(corridor.gapTo(person.position, person.radius), person.position);
     }
     return nearest;
+}
+
+bool Traffic::stillCar(const PhysicsWorld& physics, const Cars& cars,
+                       const TrafficSurroundings& around, std::size_t car) const {
+    // The player may drive on at any moment.
+    if (around.playerCar == car) {
+        return false;
+    }
+    // An AI driver drives on once its way is clear.
+    const Slot* slot = slotOf(car);
+    if (slot != nullptr && slot->agent && !slot->agent->stranded) {
+        return false;
+    }
+    return cars.speed(physics, car) <= kCarStopSpeed;
+}
+
+bool Traffic::planPass(Slot& slot, const PhysicsWorld& physics, const Cars& cars,
+                       const TrafficSurroundings& around, const SolidTest& touchesSolid,
+                       std::size_t still) {
+    TrafficAgent& agent = *slot.agent;
+    // The still car as the path sees it. The whole window is searched: the
+    // car can stand a long way ahead.
+    const PathRange window{.from = agent.along - kWindowBehind,
+                           .to = agent.along + kMinWindowAhead};
+    std::optional<PathExtent> extent = extentOnPath(agent.path, carBox(cars, still), window);
+    if (!extent) {
+        return false;
+    }
+    // 1. Other still cars in the lane soon after it join it. There is no
+    // room to pull back in between them, so the car passes them all at
+    // once. Cars at the curb stay out of the lane, so they do not join.
+    const GapCorridor lane(agent.path, cars.position(slot.car),
+                           {.from = agent.along - kSearchBehind, .to = agent.along + kSearchAhead},
+                           kMaxGapLookAhead);
+    std::vector<PathExtent> others;
+    nearbyCars_.clear();
+    carGrid_.carsNear(lane.bounds().grown(kGapCorridorHalfWidth + lengthOf(kCarHalfSize)),
+                      nearbyCars_);
+    for (const std::size_t i : nearbyCars_) {
+        if (i == slot.car || i == still || !lane.gapTo(carBox(cars, i)) ||
+            !stillCar(physics, cars, around, i)) {
+            continue;
+        }
+        if (const std::optional<PathExtent> other =
+                extentOnPath(agent.path, carBox(cars, i), window)) {
+            others.push_back(*other);
+        }
+    }
+    std::ranges::sort(others, {}, &PathExtent::near);
+    for (const PathExtent& other : others) {
+        if (other.near <= extent->far + kDetourMergeGap) {
+            extent = merged(*extent, other);
+        }
+    }
+
+    // 2. The first offset whose way is clear wins.
+    // A push may have left the car off its path's line. The pass starts
+    // from where the car is.
+    const float lateral = agent.lateralError;
+    for (const float offset : passOffsets(*extent, lateral)) {
+        const OffsetShape shape = passShape(*extent, offset, agent.along, lateral);
+        // How far the car must back up first to have room to pull out.
+        const float backUp = agent.along - shape.start;
+        if (backUp > kMaxBackUp) {
+            continue;
+        }
+        const bool backs = backUp > kBackUpDone;
+        std::vector<PathPoint> moved = offsetPath(agent.path, shape);
+        std::optional<Detour> detour = clearDetour(slot, physics, cars, around, touchesSolid, moved,
+                                                   backs ? shape.start : agent.along, shape.end);
+        if (!detour || (backs && !roomBehind(slot, cars, around, touchesSolid, backUp))) {
+            continue;
+        }
+        if (backs) {
+            // The agent gets the moved path once the car is back at its
+            // start (see backUp()).
+            detour->path = std::move(moved);
+            detour->end = shape.end;
+            detour->backTo = shape.start;
+        } else {
+            agent.path = std::move(moved);
+            agent.detourEnd = shape.end;
+        }
+        slot.detour = std::move(detour);
+        return true;
+    }
+    return false;
+}
+
+bool Traffic::planRejoin(Slot& slot, const PhysicsWorld& physics, const Cars& cars,
+                         const TrafficSurroundings& around, const SolidTest& touchesSolid) {
+    TrafficAgent& agent = *slot.agent;
+    // Only a car that something knocked off its lane. A car at a dead end
+    // has nowhere to go, and one with bad input has nothing to follow.
+    if (agent.strandCause != StrandCause::OffPath && agent.strandCause != StrandCause::TurnedAway) {
+        return false;
+    }
+    const Vec2 position = cars.position(slot.car);
+    const float heading = cars.heading(slot.car);
+    const std::optional<PathProjection> here =
+        closestOnPath(agent.path, position,
+                      {.from = agent.along - kRejoinSearch, .to = agent.along + kRejoinSearch});
+    // "Not within" on purpose: a NaN fails these tests.
+    if (!here || !(std::abs(here->lateralError) <= kMaxDetourOffset) ||
+        !(headingError(agent.path, here->distance, heading) <= kMaxRejoinHeading)) {
+        return false;
+    }
+    // A car that touches another car stays put. Once it is back on the
+    // road, a touch with an AI car would count as a crash.
+    const TurnedBox touch{
+        position,
+        {kCarHalfSize.x + kTrafficTouchMargin, kCarHalfSize.y + kTrafficTouchMargin},
+        heading};
+    nearbyCars_.clear();
+    carGrid_.carsNear(GrowingBox{position, position}.grown(2.0F * lengthOf(kCarHalfSize)),
+                      nearbyCars_);
+    for (const std::size_t i : nearbyCars_) {
+        if (i != slot.car && boxTouchesBox(touch, carBox(cars, i))) {
+            return false;
+        }
+    }
+    for (const float hold : kRejoinHolds) {
+        const OffsetShape shape = rejoinShape(here->distance, here->lateralError, hold);
+        std::vector<PathPoint> moved = offsetPath(agent.path, shape);
+        std::optional<Detour> detour =
+            clearDetour(slot, physics, cars, around, touchesSolid, moved, shape.start, shape.end);
+        if (!detour) {
+            continue;
+        }
+        // Back on the road. The moved path runs right through the car, so
+        // the agent finds it there, on its line.
+        agent.path = std::move(moved);
+        agent.along = here->distance;
+        agent.lateralError = 0.0F;
+        agent.detourEnd = shape.end;
+        agent.stranded = false;
+        agent.strandCause = StrandCause::None;
+        slot.detour = std::move(detour);
+        slot.wait = {};
+        slot.pass = {};
+        slot.offLaneExcused = false;
+        return true;
+    }
+    return false;
+}
+
+std::optional<Traffic::Detour>
+Traffic::clearDetour(const Slot& slot, const PhysicsWorld& physics, const Cars& cars,
+                     const TrafficSurroundings& around, const SolidTest& touchesSolid,
+                     std::span<const PathPoint> moved, float from, float to) {
+    // "Not" on purpose: a NaN station fails these tests.
+    if (moved.empty() || !(from < to) || !(to + kCarHalfSize.x <= pathLength(moved))) {
+        return std::nullopt;
+    }
+    // 1. A box every meter along the way. None may touch a solid, or come
+    // near a junction zone: the junction rules know nothing of detours.
+    Detour detour;
+    for (float station = from;; station += kDetourRegionStep) {
+        const float at = std::min(station, to);
+        const Vec2 center = pointAlongPath(moved, at);
+        const Vec2 along = sub(pointAlongPath(moved, at + kDetourRegionStep),
+                               pointAlongPath(moved, at - kDetourRegionStep));
+        const TurnedBox box{center, kCarHalfSize, std::atan2(along.y, along.x)};
+        const TurnedBox roomy{
+            center,
+            {kCarHalfSize.x + kDetourSolidMargin, kCarHalfSize.y + kDetourSolidMargin},
+            box.heading};
+        if (touchesSolid(roomy) || zones_.contains(center, kCarHalfSize.x)) {
+            return std::nullopt;
+        }
+        detour.region.push_back(box);
+        for (const Vec2 corner : boxCorners(box)) {
+            detour.bounds.add(corner);
+        }
+        if (at >= to) {
+            break;
+        }
+    }
+
+    // 2. No car, no person and no other detour in the corridor along the
+    // way, nor on the lane just past its end.
+    const GapCorridor corridor(moved, pointAlongPath(moved, from), {.from = from, .to = from},
+                               (to - from) + kDetourClearAhead);
+    if (corridor.empty()) {
+        return std::nullopt;
+    }
+    const GrowingBox reach =
+        corridor.bounds().grown(kGapCorridorHalfWidth + lengthOf(kCarHalfSize));
+    nearbyCars_.clear();
+    carGrid_.carsNear(reach, nearbyCars_);
+    for (const std::size_t i : nearbyCars_) {
+        if (i != slot.car && corridor.gapTo(carBox(cars, i))) {
+            return std::nullopt;
+        }
+    }
+    const auto inWay = [&corridor](const TrafficPerson& person) {
+        const std::optional<float> gap = corridor.gapTo(person.position, person.radius);
+        return gap && (*gap <= kDetourClearAhead || lengthOf(person.velocity) < kDetourStillPerson);
+    };
+    if ((!around.playerCar && inWay(around.player)) ||
+        std::ranges::any_of(around.pedestrians, inWay)) {
+        return std::nullopt;
+    }
+    for (const Slot& other : slots_) {
+        if (&other == &slot || !other.detour || !other.detour->bounds.overlaps(reach)) {
+            continue;
+        }
+        if (std::ranges::any_of(other.detour->region, [&corridor](const TurnedBox& box) {
+                return corridor.gapTo(box).has_value();
+            })) {
+            return std::nullopt;
+        }
+    }
+
+    // 3. No AI car on its way into the detour, as far as it looks ahead. A
+    // car that would meet this car first only follows it, so it is fine:
+    // its gap keeping holds it behind this car.
+    const TurnedBox self = carBox(cars, slot.car);
+    for (const Slot& other : slots_) {
+        if (&other == &slot || !other.agent || other.agent->stranded || !cars.active(other.car) ||
+            (other.detour && other.detour->backingUp())) {
+            continue;
+        }
+        const Vec2 at = cars.position(other.car);
+        const float speed =
+            forwardSpeed(cars.velocity(physics, other.car), cars.heading(other.car));
+        const float look = gapLookAhead(speed) + kDetourWatchExtra;
+        if (!detour.bounds.grown(look + lengthOf(kCarHalfSize)).contains(at)) {
+            continue; // too far off to get there soon
+        }
+        const TrafficAgent& theirs = *other.agent;
+        const GapCorridor way(
+            theirs.path, at,
+            {.from = theirs.along - kSearchBehind, .to = theirs.along + kSearchAhead}, look);
+        if (way.empty() || way.gapTo(self)) {
+            continue;
+        }
+        if (std::ranges::any_of(detour.region, [&way](const TurnedBox& box) {
+                return way.gapTo(box).has_value();
+            })) {
+            return std::nullopt;
+        }
+    }
+    return detour;
+}
+
+bool Traffic::roomBehind(const Slot& slot, const Cars& cars, const TrafficSurroundings& around,
+                         const SolidTest& touchesSolid, float distance) {
+    const Vec2 at = cars.position(slot.car);
+    const float heading = cars.heading(slot.car);
+    const Vec2 back{-std::cos(heading), -std::sin(heading)};
+    // A box behind the rear bumper, as long as the way back plus the gap to
+    // keep. It starts a hair behind the bumper, so it never touches the car
+    // itself.
+    constexpr float kHair = 0.05F; // meters
+    const float half = (std::max(distance, 0.0F) + kBackUpGap) / 2.0F;
+    const TurnedBox box{add(at, scaled(back, kCarHalfSize.x + kHair + half)),
+                        {half, kCarHalfSize.y + kDetourSolidMargin},
+                        heading};
+    if (touchesSolid(box) || cars.touchesBox(box)) {
+        return false;
+    }
+    const auto touches = [&box](const TrafficPerson& person) {
+        return circleTouchesBox(person.position, person.radius, box);
+    };
+    return (around.playerCar || !touches(around.player)) &&
+           std::ranges::none_of(around.pedestrians, touches);
+}
+
+DriveInput Traffic::backUp(Slot& slot, const PhysicsWorld& physics, const Cars& cars,
+                           const TrafficSurroundings& around, const SolidTest& touchesSolid) {
+    TrafficAgent& agent = *slot.agent;
+    Detour& detour = *slot.detour;
+    trackBackward(agent, cars.position(slot.car));
+    const Vec2 velocity = cars.velocity(physics, slot.car);
+    if (agent.along <= detour.backTo + kBackUpDone) {
+        // Far enough back. Once the car stands still, it drives the moved
+        // path from here.
+        if (lengthOf(velocity) <= kCarStopSpeed) {
+            agent.path = std::move(detour.path);
+            detour.path.clear();
+            agent.detourEnd = detour.end;
+        }
+        return kHoldStop;
+    }
+    if (!roomBehind(slot, cars, around, touchesSolid, kBackUpLook)) {
+        // Something came up behind the car. It gives up on this detour, and
+        // looks for a new one later.
+        slot.detour.reset();
+        slot.detourRetry = kDetourRetrySteps;
+        return kHoldStop;
+    }
+    // At rest or rolling back slowly, the brake pedal drives the car
+    // backward. At kBackUpSpeed it lets go and rolls.
+    const float backward = -forwardSpeed(velocity, cars.heading(slot.car));
+    return backward < kBackUpSpeed ? DriveInput{.brake = kBackUpPedal} : DriveInput{};
 }
 
 bool Traffic::nearNode(Vec2 p) const {
@@ -714,6 +1105,11 @@ const Traffic::Slot* Traffic::slotOf(std::size_t car) const {
 bool Traffic::stranded(std::size_t car) const {
     const Slot* slot = slotOf(car);
     return slot != nullptr && slot->agent && slot->agent->stranded;
+}
+
+bool Traffic::onDetour(std::size_t car) const {
+    const Slot* slot = slotOf(car);
+    return slot != nullptr && slot->agent && slot->detour;
 }
 
 bool Traffic::leftLane(std::size_t car) const {
