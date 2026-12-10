@@ -423,27 +423,41 @@ std::vector<ZoneVerdict> judgeZone(std::span<const ZoneCar> cars) {
         const auto conflictsWithK = [&](std::size_t other) { return conflict(k, other); };
         const bool rule1 = std::ranges::none_of(inZone, conflictsWithK);
         const bool rule2 = car.wayClear;
-        bool rule3 = true;
-        if (givesWay(k)) {
-            rule3 = car.stoodAtLine >= kMinorStopSteps;
-            for (std::size_t other = 0; other < count && rule3; ++other) {
+        // Rule 3 for a minor car. An aged minor car skips it (the watchdog).
+        // It is still worked out for that car, to tell whether the watchdog
+        // really let the car in.
+        bool strictRule3 = true;
+        if (car.minor) {
+            strictRule3 = car.stoodAtLine >= kMinorStopSteps;
+            for (std::size_t other = 0; other < count && strictRule3; ++other) {
                 const ZoneCar& o = cars[other];
                 const bool coming = !o.minor && !o.committed && o.toLine > 0.0F &&
                                     o.toLine <= o.speed * kMainRoadSeconds;
                 if (other != k && coming && conflict(k, other)) {
-                    rule3 = false; // a main-road car is about to come through
+                    strictRule3 = false; // a main-road car is about to come through
                 }
             }
         }
+        const bool rule3 = !givesWay(k) || strictRule3;
         // A car ahead whose own way is full cannot go yet. It does not hold
         // up the cars behind it.
         const bool rule4 = std::ranges::none_of(std::span(line).first(place), [&](std::size_t o) {
             return cars[o].wayClear && conflict(k, o);
         });
+        // An aged car may be ahead of a car that does not give way only
+        // because the watchdog moved it up the line. As a minor car, it
+        // would wait for that car.
+        const bool movedUp =
+            aged(k) && std::ranges::any_of(std::span(line).subspan(place + 1), [&](std::size_t o) {
+                return !givesWay(o) && pastLine(o) == pastLine(k) && cars[o].wayClear &&
+                       conflict(k, o);
+            });
 
         ZoneVerdict& verdict = verdicts[k];
         verdict.mayEnter = rule1 && rule2 && rule3 && rule4;
-        verdict.byWatchdog = verdict.mayEnter && aged(k);
+        // The watchdog let it in only if the rules for a minor car would
+        // have held it.
+        verdict.byWatchdog = verdict.mayEnter && aged(k) && (!strictRule3 || movedUp);
         // A car that goes, or that stands past its line, is in the zone for
         // every car after it in the line.
         if (verdict.mayEnter || pastLine(k)) {
@@ -463,8 +477,16 @@ void notePass(JunctionPass& pass, const PassView& view, std::uint64_t step) {
     const std::size_t first = view.group.front().zone;
     if (isCommitted(pass) && std::ranges::find(pass.committedTo, first) != pass.committedTo.end()) {
         // Still on its way through the zones it committed to. Its group may
-        // reach one zone more now. It has no room to stop before that one
-        // either, so it commits to it too.
+        // reach one zone more now. That zone lies less than kChainRoom past
+        // a zone the car is in, so the car has no room to stop before it
+        // either. It commits to it with no check by the rules. That is safe
+        // enough, for three reasons:
+        // - It is rare. The path window reaches at least kMinWindowAhead
+        //   (60 m) ahead, so a close zone is nearly always in the group
+        //   before the car commits.
+        // - From now on, the car counts as committed in that zone too. So
+        //   no other car goes in there across its track (rule 1).
+        // - The gap rule (gap.hpp) still stops it behind a car in its way.
         std::vector<std::size_t> zones;
         zones.reserve(view.group.size());
         for (const ZonePass& p : view.group) {

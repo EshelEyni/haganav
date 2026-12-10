@@ -111,8 +111,10 @@ inline constexpr float kZoneZebraGap = 1.0F; // meters
 // street the lane out of a junction runs 2.25 m from the lane into it, so
 // two cars side by side have only 0.45 m between them. A car that waits
 // this far back is beside a car that left the zone a few meters ago, and
-// that car is nearly back on its line by then.
-inline constexpr float kStopLineGap = 3.0F; // meters
+// that car is nearly back on its line by then. With 3 m, a car leaving a
+// right turn came within 3 to 5 cm of the waiting car. With 4 m, no two
+// cars came closer than 8 cm in 3600-step runs from 22 starts.
+inline constexpr float kStopLineGap = 4.0F; // meters
 
 // The area around one junction node.
 struct JunctionZone {
@@ -284,7 +286,8 @@ struct ZoneVerdict {
     // True if the car may drive on into the zone. Always true for a car that
     // does not ask yet, and for a committed car.
     bool mayEnter = true;
-    // True if it may enter only because the watchdog let it skip rule 3.
+    // True if it may enter only because of the watchdog: as a minor car,
+    // rule 3 or its place in the line would have held it.
     bool byWatchdog = false;
 };
 

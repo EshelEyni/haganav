@@ -442,9 +442,17 @@ TEST_CASE("after the watchdog, a minor car takes its place in the line by when i
     minor.waited = kJunctionWatchdogSteps;
     ZoneCar main = askingCar(1, kEastbound, 10);
     main.askedAt = 500; // it came after the minor car began to wait
-    const std::vector<ZoneCar> cars{minor, main};
+    std::vector<ZoneCar> cars{minor, main};
     CHECK(mayEnter(cars, 0));
     CHECK_FALSE(mayEnter(cars, 1));
+    // As a minor car it would have waited for the main-road car. So the
+    // watchdog let it in.
+    CHECK(judgeZone(cars)[0].byWatchdog);
+    // With no main-road car, the strict rules let it in too. The watchdog
+    // did nothing, so it does not count.
+    cars.pop_back();
+    CHECK(mayEnter(cars, 0));
+    CHECK_FALSE(judgeZone(cars)[0].byWatchdog);
 }
 
 // --- One car's pass ------------------------------------------------------------------
@@ -691,20 +699,27 @@ TEST_CASE("a car does not enter the junction while its way out is full") {
         entered = frontFromCenter(world, map, *car, kNorth) < center.radius;
     }
     CHECK(entered);
+    // It waited only for its way. The rules for a minor car would have let
+    // it in, so this was no use of the watchdog.
+    CHECK(world.junctionTimeouts() == 0);
 }
 
-TEST_CASE("two AI cars that touch crash, unless the player's car pushed them together") {
+TEST_CASE("AI cars that touch crash, unless the player's car started the pile-up") {
     const CityMap map = crossCity(true, false);
-    const Routes routes = routesOf(map);
+    // Three AI cars stand nose to tail on the north arm, 4 mm apart: as
+    // close as two boxes that Box2D lets rest against each other.
+    constexpr float kTouching = 0.004F;
     const auto lineUp = [&map](World& world) {
-        // Two AI cars stand nose to tail on the north arm, 1 cm apart.
         const std::size_t edge = edgeOf(map, kNorth, kCenter);
-        const std::optional<std::size_t> back = world.startTrafficCar(edge, 20.0F, 1);
-        const std::optional<std::size_t> front =
-            world.startTrafficCar(edge, 20.0F + (2.0F * kCarHalfSize.x) + 0.01F, 2);
-        REQUIRE(back);
-        REQUIRE(front);
-        return std::pair{*back, *front};
+        std::vector<std::size_t> cars;
+        for (std::uint32_t k = 0; k < 3; ++k) {
+            const float station =
+                20.0F + (static_cast<float>(k) * ((2.0F * kCarHalfSize.x) + kTouching));
+            const std::optional<std::size_t> car = world.startTrafficCar(edge, station, k + 1);
+            REQUIRE(car);
+            cars.push_back(*car);
+        }
+        return cars; // from the back to the front
     };
     const auto crashed = [](const std::vector<std::string>& broken, std::size_t a, std::size_t b) {
         const std::string rule = "AI cars " + std::to_string(std::min(a, b)) + " and " +
@@ -715,13 +730,27 @@ TEST_CASE("two AI cars that touch crash, unless the player's car pushed them tog
     SUBCASE("on their own, they crash") {
         World world(map);
         quiet(world);
-        const auto [back, front] = lineUp(world);
+        const std::vector<std::size_t> cars = lineUp(world);
         world.update(InputState{});
-        CHECK(crashed(world.checkInvariants(), back, front));
+        const std::vector<std::string> broken = world.checkInvariants();
+        CAPTURE(broken);
+        CHECK(crashed(broken, cars[0], cars[1]));
+        CHECK(crashed(broken, cars[1], cars[2]));
         CHECK(world.trafficContactSteps() == 1);
     }
 
-    SUBCASE("the player's car touches the back one: both are excused") {
+    SUBCASE("1.5 cm apart, they do not touch") {
+        World world(map);
+        quiet(world);
+        const std::size_t edge = edgeOf(map, kNorth, kCenter);
+        REQUIRE(world.startTrafficCar(edge, 20.0F, 1));
+        REQUIRE(world.startTrafficCar(edge, 20.0F + (2.0F * kCarHalfSize.x) + 0.015F, 2));
+        world.update(InputState{});
+        CHECK(world.checkInvariants().empty());
+        CHECK(world.trafficContactSteps() == 0);
+    }
+
+    SUBCASE("the player's car touches the back one: the excuse passes to the front") {
         World world(map);
         quiet(world);
         // The player gets into a parked car.
@@ -744,14 +773,18 @@ TEST_CASE("two AI cars that touch crash, unless the player's car pushed them tog
         world.setFreeCamera(true);
         REQUIRE(world.playerCar() == parked);
 
-        const auto [back, front] = lineUp(world);
-        // The player's car stands just behind the back car, facing it.
-        const Vec2 behind = add(world.carPosition(back), {0.0F, (2.0F * kCarHalfSize.x) + 0.01F});
-        world.placeCar(*parked, behind, world.carHeading(back));
+        const std::vector<std::size_t> cars = lineUp(world);
+        // The player's car stands just behind the back car, facing it. It
+        // touches only the back car. The front pair is excused only because
+        // the excuse passes down the line.
+        const Vec2 behind =
+            add(world.carPosition(cars[0]), {0.0F, (2.0F * kCarHalfSize.x) + kTouching});
+        world.placeCar(*parked, behind, world.carHeading(cars[0]));
         world.update(InputState{});
         const std::vector<std::string> broken = world.checkInvariants();
         CAPTURE(broken);
-        CHECK_FALSE(crashed(broken, back, front));
+        CHECK_FALSE(crashed(broken, cars[0], cars[1]));
+        CHECK_FALSE(crashed(broken, cars[1], cars[2]));
         CHECK(world.trafficContactSteps() == 1);
     }
 }

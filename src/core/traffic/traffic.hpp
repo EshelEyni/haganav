@@ -100,9 +100,11 @@ inline constexpr float kMaxLaneError = 1.5F; // meters
 inline constexpr int kTrafficContactMemorySteps = 2 * kSimHz;
 
 // Two AI cars crash when their boxes touch (World::checkInvariants()). Box2D
-// lets two shapes in contact rest a few millimeters apart, so boxes this
-// close count as touching.
-inline constexpr float kTrafficTouchMargin = 0.05F; // meters
+// lets two shapes in contact rest up to its "linear slop" apart: 5 mm. So
+// boxes this close count as touching: twice the slop. It must not be much
+// more. Two cars that pass each other on a narrow street can come within a
+// few centimeters with no touch, and that is no crash.
+inline constexpr float kTrafficTouchMargin = 0.01F; // meters
 
 // A crash that the player starts is not the AI's fault. An AI car is
 // excused for this long after the player on foot, the player's car, or
@@ -326,8 +328,8 @@ private:
     // does not allocate a new list for every car in every step.
     std::vector<std::size_t> nearbyCars_;
     std::vector<Slot> slots_; // in car order, as Cars::trafficCars()
-    // One for each slot. It is kept between steps, so its lists keep their
-    // memory.
+    // One for each slot. seeJunctions() fills it anew in each step, and
+    // judgeJunctions() and drive() read it.
     std::vector<CarStep> carSteps_;
     std::uint64_t step_ = 0; // how many times drive() ran: the clock of rule 4
     std::vector<std::pair<std::size_t, std::size_t>> crashes_;
