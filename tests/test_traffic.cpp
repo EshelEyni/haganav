@@ -944,7 +944,9 @@ TEST_CASE("a pedestrian who walks into the front of a standing AI car turns back
     }
     CHECK(gap() > 2.0F);
     CHECK(dot(facingOf(world.pedestrianFacing(*person)), way) < -0.9F);
-    CHECK(speedOf(world, lone.car) < 0.1F); // the car stood still all along
+    // At the end, the car stands still. While the person pressed on it, it
+    // crept a little (#237), but it never drove.
+    CHECK(speedOf(world, lone.car) < 0.1F);
 }
 
 TEST_CASE("AI cars that touch crash, unless a pedestrian touches one of them") {
@@ -1011,4 +1013,98 @@ TEST_CASE("AI cars that touch crash, unless a pedestrian touches one of them") {
         CHECK_FALSE(crashed(broken, 1));
         CHECK(world.trafficContactSteps() == 1);
     }
+    SUBCASE("a person who touches the back one only before the step excuses nobody") {
+        // The check reads where everyone is after the step. The person
+        // stands just behind the back car's rear right corner, 3 cm to the
+        // right of it, and just touches it. In the step they walk off to
+        // the right, to their sidewalk, and no longer touch it.
+        const Vec2 forward = facingOf(world.carHeading(cars[0]));
+        const Vec2 right{forward.y, -forward.x};
+        const Vec2 corner = add(sub(world.carPosition(cars[0]), scaled(forward, kCarHalfSize.x)),
+                                scaled(right, kCarHalfSize.y));
+        world.placePedestrian(*person, add(sub(corner, scaled(forward, kPedestrianRadius + 0.002F)),
+                                           scaled(right, 0.03F)));
+        const auto touchesBack = [&] {
+            return distanceToBox(world.pedestrianPosition(*person), carBox(world, cars[0])) <=
+                   kPedestrianRadius + (kTrafficTouchMargin / 2.0F);
+        };
+        REQUIRE(touchesBack());
+        world.update(InputState{});
+        REQUIRE_FALSE(touchesBack());
+        const std::vector<std::string> broken = world.checkInvariants();
+        CAPTURE(broken);
+        CHECK(crashed(broken, 0));
+        CHECK(crashed(broken, 1));
+    }
+}
+
+TEST_CASE("an AI car that runs into another 1 s after a pedestrian touched that one crashes") {
+    // A pedestrian's touch excuses an AI car for only 0.5 s (see
+    // kPedestrianCrashExcuseSteps). A longer excuse would hide this crash.
+    World world(stripCity());
+    world.placePlayer({0.0F, kStripDepth / 2.0F});
+    world.update(InputState{});
+    for (const std::size_t i : activeTraffic(world)) {
+        world.deactivateCar(i);
+    }
+    // Car A stands on the south street, going east. The player stands on
+    // its lane 4 m ahead of its nose, so A waits there.
+    const std::optional<std::size_t> front = world.startTrafficCar(0, kStripHalf, 1);
+    REQUIRE(front);
+    const Vec2 startedAt = world.carPosition(*front);
+    const Vec2 forward = facingOf(world.carHeading(*front));
+    world.placePlayer(add(startedAt, scaled(forward, kCarHalfSize.x + 4.0F + kPlayerRadius)));
+    // One step. Only our AI cars drive. The pool may fill again in a step,
+    // so every other AI car is turned off after it.
+    std::vector<std::size_t> ours{*front};
+    const auto step = [&] {
+        world.update(InputState{});
+        for (const std::size_t i : activeTraffic(world)) {
+            if (std::ranges::find(ours, i) == ours.end()) {
+                world.deactivateCar(i);
+            }
+        }
+        return world.checkInvariants();
+    };
+    for (int i = 0; i < 3 * kSimHz; ++i) {
+        REQUIRE(step().empty());
+    }
+    REQUIRE(speedOf(world, *front) < 0.1F);
+
+    // A person touches A's rear bumper in one step. Then they go back to
+    // where they were.
+    std::optional<std::size_t> person;
+    for (std::size_t i = 0; i < world.pedestrianCount() && !person; ++i) {
+        if (world.pedestrianActive(i)) {
+            person = i;
+        }
+    }
+    REQUIRE(person);
+    const Vec2 home = world.pedestrianPosition(*person);
+    world.placePedestrian(*person,
+                          sub(world.carPosition(*front),
+                              scaled(forward, kCarHalfSize.x + kPedestrianRadius + 0.002F)));
+    REQUIRE(step().empty());
+    REQUIRE(distanceToBox(world.pedestrianPosition(*person), carBox(world, *front)) <=
+            kPedestrianRadius + (kTrafficTouchMargin / 2.0F));
+    world.placePedestrian(*person, home);
+    for (int i = 0; i < kSimHz; ++i) {
+        REQUIRE(step().empty());
+    }
+
+    // 1 s later, car B comes from behind at 3 m/s, 30 cm back. Its gap
+    // keeping brakes, but too late: it runs into A.
+    const float moved = dot(sub(world.carPosition(*front), startedAt), forward);
+    const std::optional<std::size_t> back =
+        world.startTrafficCar(0, kStripHalf + moved - (2.0F * kCarHalfSize.x) - 0.3F, 2);
+    REQUIRE(back);
+    ours.push_back(*back);
+    world.placeCar(*back, world.carPosition(*back), world.carHeading(*back), scaled(forward, 3.0F));
+    const std::string crash = "AI cars " + std::to_string(std::min(*front, *back)) + " and " +
+                              std::to_string(std::max(*front, *back)) + " crashed";
+    bool reported = false;
+    for (int i = 0; i < kSimHz / 2 && !reported; ++i) {
+        reported = reports(step(), crash);
+    }
+    CHECK(reported);
 }

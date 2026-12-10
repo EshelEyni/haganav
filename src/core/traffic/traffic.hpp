@@ -107,16 +107,24 @@ inline constexpr int kTrafficContactMemorySteps = 2 * kSimHz;
 inline constexpr float kTrafficTouchMargin = 0.01F; // meters
 
 // A crash that the player starts is not the AI's fault. An AI car is
-// excused for this long after the player on foot, the player's car, a
-// pedestrian, or another excused AI car touches it. So the excuse spreads
-// down a pile-up.
-// Pedestrians count for the same reason as the player on foot: Box2D lets
-// people push a car. The limit (Cars::limitApproaches()) only stops each
-// person from walking into a car. It cannot stop the people behind them
-// from pushing the front ones on. A crowd of about 13 people once pushed a
-// standing AI car 1.6 m back into the car behind it (#227). Neither AI
-// car drove into anything there.
+// excused for this long after the player on foot, the player's car, or
+// another excused AI car touches it. So the excuse spreads down a pile-up.
 inline constexpr int kCrashExcuseSteps = 3 * kSimHz;
+
+// People can push an AI car too, and that is not the AI's fault either.
+// The limit (Cars::limitApproaches()) only keeps each person from walking
+// deep into a car. Even so, one person who presses on a standing car nudges
+// it along at about 0.2 m/s (#237). And the limit cannot stop the people
+// behind from pushing the front ones on. A crowd of about 13 people once
+// pushed a standing AI car 1.6 m back into the car behind it (#227).
+// Neither AI car drove into anything there.
+// So a pedestrian who touches an AI car excuses it too, but only for this
+// long. The touch is short on purpose. A person's brain sets their
+// velocity again in every step, so a push stops as soon as the people do.
+// A longer excuse would hide a real crash: a person brushes a waiting car,
+// and a moment later another AI car drives into it. The excuse spreads
+// down a pile-up as above.
+inline constexpr int kPedestrianCrashExcuseSteps = kSimHz / 2;
 
 // The edges where AI cars may appear: the usable edges (Routes::usable())
 // in the largest group of lanes where a car can drive from any lane to any

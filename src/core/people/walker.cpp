@@ -374,6 +374,9 @@ void turnBackIfStuck(Walker& walker, const WalkNetwork& network, Vec2 position, 
         // under the very car that holds the person. Then they would never
         // get there. So they walk on at once, with their place on the side
         // of the line where they stand now.
+        // On a crossing, Return heads for the nearer curb. After the turn,
+        // the person crosses on to the far curb instead, because the way
+        // to the near one is blocked.
         const WalkLink& link = links[walker.link];
         const Vec2 off = sub(position, spotOn(link, walker.station).point);
         if (lengthOf(off) > 0.0F) {
