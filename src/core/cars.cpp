@@ -28,16 +28,16 @@ float carReach() {
     return std::hypot(kCarHalfSize.x, kCarHalfSize.y);
 }
 
-// Cars::limitApproach() goes over the nearby cars at most this many times.
-// Two passes are enough for a circle that slides along one car. More are
-// for a circle between two cars.
-constexpr int kApproachPasses = 4;
-
 // A speed into a car this small needs no cut, in meters per second. After
 // a cut, rounding can leave a tiny speed into the car. Without this slack,
-// every pass would cut it again, and a circle that only slides along one
-// car would stop.
+// the velocity after a cut would not count as allowed, and a circle that
+// only slides along one car would stop.
 constexpr float kApproachSlack = 0.001F;
+
+// Two stops whose directions are closer to parallel than this have no
+// useful corner (see closestAllowed()). It is the sine of the angle
+// between them: 0.001 is about 0.06 degrees.
+constexpr float kParallelStops = 0.001F;
 
 // How far from a circle's center a car's center can be, and the car still
 // be in the circle's way in this step.
@@ -53,47 +53,118 @@ bool within(Vec2 a, Vec2 b, float reach) {
     return (dx * dx) + (dy * dy) <= reach * reach;
 }
 
-// The cut of Cars::limitApproach(), against the cars in `near`.
-Vec2 limitAgainst(std::span<const TurnedBox> near, Vec2 center, float radius, Vec2 velocity,
-                  float dt) {
-    // Slows the part of the velocity that heads into one car. Returns true
-    // if it had to.
-    const auto limit = [center, radius, dt, &velocity](const TurnedBox& box) {
+// One thing a circle must not run into: a car or a solid. It limits only
+// the part of the velocity that heads into the thing.
+struct Stop {
+    Vec2 out;             // a unit vector that points from the thing to the circle
+    float allowed = 0.0F; // the most speed toward the thing, in meters per second
+};
+
+// How fast `velocity` heads into the thing behind `stop`, in meters per
+// second. Below 0 when it heads away.
+float inwardSpeed(Vec2 velocity, const Stop& stop) {
+    return -((velocity.x * stop.out.x) + (velocity.y * stop.out.y));
+}
+
+// True if `velocity` heads into no stop faster than that stop allows.
+// A NaN velocity fails the compare, so it never counts as allowed.
+bool obeysAll(Vec2 velocity, std::span<const Stop> stops) {
+    return std::ranges::all_of(stops, [velocity](const Stop& stop) {
+        return inwardSpeed(velocity, stop) <= stop.allowed + kApproachSlack;
+    });
+}
+
+// The velocity closest to `wanted` that obeys every stop.
+//
+// Think of every velocity as a point on a flat sheet. Each stop draws a
+// straight line on it: the velocities that head into its thing at exactly
+// the allowed speed. One side of the line is allowed. Together the allowed
+// sides make a shape with straight edges and no dents (a "convex" shape).
+// Standing still is always inside it, because every stop allows at least
+// 0 m/s. The point of such a shape closest to `wanted` is one of these:
+// - `wanted` itself, if it is inside;
+// - the point of one line closest to `wanted` (on an edge of the shape);
+// - a corner, where two lines cross.
+// So try them all, and keep the closest one that obeys every stop. There
+// are only a few stops (the cars and solids next to the circle), so this
+// is quick.
+//
+// A plain cut for one stop after another is not enough. In a gap between a
+// wall and a car that closes up ahead, each cut undoes part of the other,
+// and the cuts never settle.
+Vec2 closestAllowed(Vec2 wanted, std::span<const Stop> stops) {
+    if (obeysAll(wanted, stops)) {
+        return wanted;
+    }
+    Vec2 best{}; // standing still: always allowed
+    float bestDistance = std::hypot(wanted.x, wanted.y);
+    const auto consider = [&](Vec2 candidate) {
+        const float distance = std::hypot(candidate.x - wanted.x, candidate.y - wanted.y);
+        if (distance < bestDistance && obeysAll(candidate, stops)) {
+            best = candidate;
+            bestDistance = distance;
+        }
+    };
+    for (const Stop& stop : stops) {
+        // The point of this stop's line closest to `wanted`: take away just
+        // the speed into the thing that is too much. Velocity along the
+        // thing's side stays, so the circle slides.
+        const float cut = inwardSpeed(wanted, stop) - stop.allowed;
+        if (cut > 0.0F) {
+            consider({wanted.x + (stop.out.x * cut), wanted.y + (stop.out.y * cut)});
+        }
+    }
+    for (std::size_t i = 0; i < stops.size(); ++i) {
+        for (std::size_t j = i + 1; j < stops.size(); ++j) {
+            // The corner v where both lines cross. It solves two equations:
+            // v.x * a.out.x + v.y * a.out.y = -a.allowed, and the same for
+            // b. "Cramer's rule" solves two such equations with the cross
+            // product `det`. It is near 0 when the lines are near parallel.
+            const Stop& a = stops[i];
+            const Stop& b = stops[j];
+            const float det = (a.out.x * b.out.y) - (a.out.y * b.out.x);
+            if (!(std::abs(det) > kParallelStops)) {
+                continue; // parallel lines have no corner
+            }
+            consider({((-a.allowed * b.out.y) + (b.allowed * a.out.y)) / det,
+                      ((-b.allowed * a.out.x) + (a.allowed * b.out.x)) / det});
+        }
+    }
+    return best;
+}
+
+// The cut of Cars::limitApproach(), against the cars in `near` and the
+// solids in `solids`.
+Vec2 limitAgainst(std::span<const TurnedBox> near, std::span<const NearSolid> solids, Vec2 center,
+                  float radius, Vec2 velocity, float dt) {
+    if (near.empty()) {
+        return velocity; // no car in reach. Box2D stops the circle at solids by itself.
+    }
+    // Each stop allows just enough speed to close the gap in this step, and
+    // no more.
+    std::vector<Stop> stops;
+    stops.reserve(solids.size() + near.size());
+    // Box2D slides a body along each solid it touches as it steps: it takes
+    // away the speed into the solid, and keeps the rest. That slide can head
+    // into a car beside the circle, even after the cut for that car (#225).
+    // A runner 4 cm from a car slid 10 cm toward it in one step, and sank
+    // 6 cm in. So the solids get the same limit as the cars, with the same
+    // rule. A velocity that already obeys every stop is one that Box2D's
+    // slide leaves alone.
+    for (const NearSolid& solid : solids) {
+        stops.push_back({.out = solid.out, .allowed = std::max(solid.gap, 0.0F) / dt});
+    }
+    for (const TurnedBox& box : near) {
         const Vec2 nearest = nearestOnBox(center, box);
         const Vec2 away{center.x - nearest.x, center.y - nearest.y};
         const float distance = std::hypot(away.x, away.y);
         if (!(distance > 0.0F)) {
-            return false; // the center is inside the car: Box2D pushes it out
+            continue; // the center is inside the car: Box2D pushes it out
         }
-        // A unit vector that points from the car to the circle.
-        const Vec2 out{away.x / distance, away.y / distance};
-        // How fast the circle heads into the car, and how fast it may: just
-        // fast enough to close the gap in this step, and no more.
-        const float inward = -((velocity.x * out.x) + (velocity.y * out.y));
-        const float allowed = std::max(distance - radius, 0.0F) / dt;
-        if (!(inward > allowed + kApproachSlack)) {
-            return false;
-        }
-        const float cut = inward - allowed;
-        velocity = {velocity.x + (out.x * cut), velocity.y + (out.y * cut)};
-        return true;
-    };
-    // The cut for one car slides the circle along that car's side. Between
-    // two cars, that slide can head into the other car, which was already
-    // checked. So go over the cars again, until a pass cuts nothing. A
-    // circle that still needs a cut after kApproachPasses passes is wedged
-    // between cars, and it stops.
-    for (int pass = 0; pass < kApproachPasses; ++pass) {
-        // Every car gets its cut, so no || that would stop at the first.
-        bool cutAny = false;
-        for (const TurnedBox& box : near) {
-            cutAny = limit(box) || cutAny;
-        }
-        if (!cutAny) {
-            return velocity;
-        }
+        stops.push_back({.out = {away.x / distance, away.y / distance},
+                         .allowed = std::max(distance - radius, 0.0F) / dt});
     }
-    return Vec2{};
+    return closestAllowed(velocity, stops);
 }
 
 // Gives a new car body the sweep settings that every car shares, so a fast
@@ -493,7 +564,8 @@ float Cars::speed(const PhysicsWorld& physics, std::size_t i) const {
     return std::hypot(v.x, v.y);
 }
 
-Vec2 Cars::limitApproach(Vec2 center, float radius, Vec2 velocity, float dt) const {
+Vec2 Cars::limitApproach(Vec2 center, float radius, Vec2 velocity, float dt,
+                         std::span<const NearSolid> solids) const {
     if (!(dt > 0.0F)) {
         return velocity; // no time, no move: nothing to stop
     }
@@ -509,7 +581,7 @@ Vec2 Cars::limitApproach(Vec2 center, float radius, Vec2 velocity, float dt) con
             near.push_back(TurnedBox{car.position, kCarHalfSize, car.heading});
         }
     }
-    return limitAgainst(near, center, radius, velocity, dt);
+    return limitAgainst(near, solids, center, radius, velocity, dt);
 }
 
 void Cars::limitApproaches(std::span<const Vec2> centers, float radius, std::span<Vec2> velocities,
@@ -551,7 +623,7 @@ void Cars::limitApproaches(std::span<const Vec2> centers, float radius, std::spa
                 near.push_back(box);
             }
         }
-        velocities[k] = limitAgainst(near, centers[k], radius, velocities[k], dt);
+        velocities[k] = limitAgainst(near, {}, centers[k], radius, velocities[k], dt);
     }
 }
 

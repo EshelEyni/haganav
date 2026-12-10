@@ -490,9 +490,16 @@ void World::controlPlayer(Vec2 walk, bool run) {
     // the player's speed so fast that they push with about 22 kN, and the
     // parking brake holds about 12 kN (1200 kg at 10 m/s per second). In a
     // test without this, the player walked a parked car 14 m in 3 s.
-    const Vec2 control =
-        cars_.limitApproach(playerPosition_, kPlayerRadius,
-                            approachVelocity(physics_.velocity(player_), wanted, kStep), kStep);
+    // The limit also needs the solids next to the player. Box2D slides the
+    // player along a wall it touches, and that slide can turn it into a car
+    // that stands where the gap between them closes up (#225). Making the
+    // player a Box2D bullet would not stop that: Box2D never sweeps a bullet
+    // against another bullet, and every car is one.
+    const std::vector<NearSolid> solids =
+        physics_.solidsNear(playerPosition_, kPlayerRadius, kSolidLookout);
+    const Vec2 control = cars_.limitApproach(
+        playerPosition_, kPlayerRadius, approachVelocity(physics_.velocity(player_), wanted, kStep),
+        kStep, solids);
     physics_.setVelocity(player_, control);
     playerControlSpeed_ = speedOf(control);
     playerFacing_ = turnToward(playerFacing_, walk, kStep);
