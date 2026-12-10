@@ -3,6 +3,7 @@
 #include "core/collision_map.hpp"
 #include "core/math.hpp"
 #include "core/physics_world.hpp"
+#include "core/player.hpp"
 
 #include <doctest/doctest.h>
 
@@ -472,4 +473,52 @@ TEST_CASE("touchesAnything is true for two bodies that touch, and false apart or
     CHECK(physics.touchesAnything(car));
     // A body that is not in this world touches nothing.
     CHECK_FALSE(physics.touchesAnything(b2BodyId{}));
+}
+
+TEST_CASE("solidsNear finds static shapes next to a circle, and skips bodies that move") {
+    PhysicsWorld physics;
+    // A wall whose west face is at x = 5, and a static body with one trunk.
+    physics.addStaticBox({5.5F, 0.0F}, {0.5F, 5.0F});
+    const b2BodyId props = physics.addStaticBody();
+    REQUIRE(physics.addCircleShape(props, {0.0F, -3.0F}, 0.2F, kPropCategory));
+    constexpr float kRadius = 0.45F;
+    // A car 2 cm north of the circle below, and a person 1 cm south of it.
+    // They move, so they are not solids here.
+    physics.addCarBody({2.75F, kRadius + 0.02F + kCarHalfSize.y}, 0.0F, kCarHalfSize, kCarDensity,
+                       false);
+    physics.addDynamicCircle({4.52F, -0.76F}, 0.3F);
+
+    // A circle 3 cm west of the wall.
+    const std::vector<NearSolid> near = physics.solidsNear({4.52F, 0.0F}, kRadius, 0.05F);
+    REQUIRE(near.size() == 1);
+    CHECK(near[0].out.x == doctest::Approx(-1.0F));
+    CHECK(near[0].out.y == doctest::Approx(0.0F));
+    CHECK(near[0].gap == doctest::Approx(0.03F).epsilon(0.001));
+
+    // 3 cm is past a 2 cm margin. A circle 1 cm into the wall gets a
+    // negative gap.
+    CHECK(physics.solidsNear({4.52F, 0.0F}, kRadius, 0.02F).empty());
+    const std::vector<NearSolid> sunk = physics.solidsNear({4.56F, 0.0F}, kRadius, 0.05F);
+    REQUIRE(sunk.size() == 1);
+    CHECK(sunk[0].gap == doctest::Approx(-0.01F).epsilon(0.001));
+
+    // The trunk counts too: it is static, though cars drive through it.
+    const std::vector<NearSolid> trunk = physics.solidsNear({0.0F, -2.33F}, kRadius, 0.05F);
+    REQUIRE(trunk.size() == 1);
+    CHECK(trunk[0].out.y == doctest::Approx(1.0F));
+    CHECK(trunk[0].gap == doctest::Approx(0.02F).epsilon(0.001));
+
+    // A center inside the wall has no clear way out, so it gets nothing.
+    CHECK(physics.solidsNear({5.5F, 0.0F}, kRadius, 0.05F).empty());
+    // Open ground, and values that are not finite, give nothing.
+    CHECK(physics.solidsNear({-20.0F, 0.0F}, kRadius, 0.05F).empty());
+    CHECK(physics.solidsNear({kNaN, 0.0F}, kRadius, 0.05F).empty());
+    CHECK(physics.solidsNear({4.52F, 0.0F}, kInfinity, 0.05F).empty());
+    CHECK(physics.solidsNear({4.52F, 0.0F}, kRadius, kNaN).empty());
+}
+
+TEST_CASE("kSolidLookout reaches past the distance where Box2D makes a contact") {
+    // Box2D's contact distance is a macro that reads a global, so it is not
+    // known while the code compiles. A static_assert cannot check this.
+    CHECK(kSolidLookout >= B2_SPECULATIVE_DISTANCE);
 }

@@ -54,6 +54,18 @@ inline constexpr float kPlayerDensity = 250.0F; // kg per square meter
 // body hitch, but the wall-slide tests show no hitch at this value.
 inline constexpr float kPlayerSafetyFactor = 0.1F;
 
+// How far from the player's edge the world looks for solids before it
+// limits the player's speed into a car (see Cars::limitApproach()).
+// Box2D gives a body a contact with each solid closer than 2 cm (its
+// "speculative distance") at the start of a step. In the step, that contact
+// slides the player along the solid, and the slide can turn it toward a car.
+// A solid farther away gets no contact: the sweep stops the player at it,
+// with no slide. So only solids within 2 cm can turn the player. 5 cm
+// leaves room for rounding. A solid in the list that Box2D had no contact
+// with does no harm: the player then slides along it, instead of the sweep
+// stopping it there.
+inline constexpr float kSolidLookout = 0.05F; // meters
+
 // How much faster than a run the player may move in one step before
 // fasterThanRun() says yes. It leaves room for rounding.
 inline constexpr float kPlayerSpeedTolerance = 0.1F; // meters per second
