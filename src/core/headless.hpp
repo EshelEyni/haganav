@@ -38,6 +38,12 @@ struct HeadlessReport {
     // How many times a car knocked a pedestrian down in the run (see
     // World::knockdowns()). The test scene has no pedestrians, so it is 0.
     std::uint64_t knockdowns = 0;
+    // The steps that ended with two AI cars touching, excused or not (see
+    // World::trafficContactSteps()). The test scene has no traffic, so 0.
+    std::uint64_t trafficContacts = 0;
+    // How many times the junction watchdog let an AI car in (see
+    // junctions.hpp). The test scene has no traffic, so 0.
+    std::uint64_t junctionTimeouts = 0;
     Vec2 finalCameraFocus;
     Vec2 finalPlayerPosition;
     std::optional<Vec2> finalCratePosition; // empty in city mode

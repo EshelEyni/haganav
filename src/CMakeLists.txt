@@ -51,6 +51,7 @@ add_library(haganav_core STATIC
     core/traffic/agent.cpp
     core/traffic/driver.cpp
     core/traffic/gap.cpp
+    core/traffic/junctions.cpp
     core/traffic/lanes.cpp
     core/traffic/path.cpp
     core/traffic/road_cover.cpp

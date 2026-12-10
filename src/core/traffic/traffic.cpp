@@ -2,17 +2,21 @@
 
 #include "core/car.hpp"
 #include "core/cars.hpp"
+#include "core/collision_map.hpp"
 #include "core/map/mesh_helpers.hpp"
 #include "core/map/prop_geometry.hpp"
 #include "core/spawn_ring.hpp"
 #include "core/traffic/agent.hpp"
 #include "core/traffic/gap.hpp"
+#include "core/traffic/junctions.hpp"
 #include "core/traffic/lanes.hpp"
+#include "core/traffic/path.hpp"
 #include "core/traffic/routes.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <optional>
 #include <span>
@@ -31,6 +35,15 @@ constexpr float kNodeCellSize = 32.0F;
 
 float distanceBetween(Vec2 a, Vec2 b) {
     return std::hypot(b.x - a.x, b.y - a.y);
+}
+
+// A car's box, grown by half of kTrafficTouchMargin on every side. Two such
+// boxes touch when the cars are at most kTrafficTouchMargin apart.
+TurnedBox touchBox(const Cars& cars, std::size_t car) {
+    constexpr float kHalfMargin = kTrafficTouchMargin / 2.0F;
+    return {cars.position(car),
+            {kCarHalfSize.x + kHalfMargin, kCarHalfSize.y + kHalfMargin},
+            cars.heading(car)};
 }
 
 // Marks an edge that is in no group yet.
@@ -172,13 +185,14 @@ GridIndex<Traffic::NodeCell> Traffic::nodeGrid(std::span<const Vec2> nodes) {
 
 Traffic::Traffic(const CityMap& map, std::span<const ParkedCar> parked,
                  std::span<const std::size_t> pool)
-    : routes_(map, buildLanes(map, parked, kCarHalfSize)), spawnLines_(findSpawnLines(routes_)),
-      nodes_(nodeGrid(map.graph.nodes)),
+    : routes_(map, buildLanes(map, parked, kCarHalfSize)), zones_(map, routes_),
+      spawnLines_(findSpawnLines(routes_)), nodes_(nodeGrid(map.graph.nodes)),
       carGrid_(GrowingBox{map.city.boundsMin, map.city.boundsMax}) {
     slots_.reserve(pool.size());
     for (const std::size_t car : pool) {
         slots_.push_back(Slot{.car = car});
     }
+    carSteps_.resize(slots_.size());
 }
 
 void Traffic::beforeStep(PhysicsWorld& physics, Cars& cars, SpawnView view,
@@ -198,7 +212,8 @@ void Traffic::beforeStep(PhysicsWorld& physics, Cars& cars, SpawnView view,
     drive(physics, cars, around, drivers);
 }
 
-void Traffic::afterStep(const PhysicsWorld& physics, const Cars& cars) {
+void Traffic::afterStep(const PhysicsWorld& physics, const Cars& cars, const TrafficPerson& player,
+                        std::optional<std::size_t> playerCar) {
     for (Slot& slot : slots_) {
         if (!slot.agent) {
             continue;
@@ -218,6 +233,7 @@ void Traffic::afterStep(const PhysicsWorld& physics, const Cars& cars) {
             slot.offLaneExcused = true;
         }
     }
+    noteCrashes(cars, player, playerCar);
 }
 
 void Traffic::despawn(PhysicsWorld& physics, Cars& cars, float viewRadius) {
@@ -242,8 +258,12 @@ void Traffic::despawn(PhysicsWorld& physics, Cars& cars, float viewRadius) {
 
 void Traffic::spawn(PhysicsWorld& physics, Cars& cars, const TrafficSurroundings& around,
                     const SolidTest& touchesSolid, float inner, std::size_t tries) {
+    // A new car never appears in a junction zone, or so near one that its
+    // front is past its stop line: it would stand in the way of the cars
+    // that take their turn there.
     const auto isBlocked = [this, &cars, &around](Vec2 p) {
-        return nearNode(p) || crowded(cars, around, p);
+        return nearNode(p) || zones_.contains(p, kStopLineGap + kCarHalfSize.x) ||
+               crowded(cars, around, p);
     };
     // A try counts even when it finds no spot. So a step with no free lane
     // nearby never spends more than `tries` searches.
@@ -284,6 +304,8 @@ void Traffic::spawn(PhysicsWorld& physics, Cars& cars, const TrafficSurroundings
         free->contactStepsLeft = 0;
         free->offLaneExcused = false;
         free->wait = {};
+        free->pass = {};
+        free->crashExcuseSteps = 0;
     }
 }
 
@@ -291,24 +313,300 @@ void Traffic::drive(const PhysicsWorld& physics, const Cars& cars,
                     const TrafficSurroundings& around, std::vector<Cars::Driver>& drivers) {
     // Cars moved in the last step, and some appeared or left just now.
     carGrid_.update(cars);
-    for (Slot& slot : slots_) {
+    ++step_;
+    // First every car looks at its next junction, and then the rules judge
+    // each junction as a whole. A car may only go when no other car that
+    // drives across its way goes too, so the rules need all of them at once.
+    seeJunctions(physics, cars);
+    judgeJunctions(physics, cars, around);
+    for (std::size_t s = 0; s < slots_.size(); ++s) {
+        Slot& slot = slots_[s];
         if (!slot.agent) {
             continue;
         }
+        const CarStep& car = carSteps_[s];
         // The agent sees the car as its body is now, before the step.
         const CarMotion now{.velocity = cars.velocity(physics, slot.car),
                             .heading = cars.heading(slot.car),
                             .turnRate = physics.angularVelocity(cars.body(slot.car))};
         const Vec2 position = cars.position(slot.car);
         const std::optional<Obstacle> ahead = nearestAhead(slot, cars, around, position, now);
-        noteWait(slot.wait, lengthOf(now.velocity) <= kCarStopSpeed, ahead);
+        // A car held at a junction because its way is full waits behind
+        // what fills it. If that never moves, the car counts as blocked.
+        const bool heldByWay = car.held && car.wayBlocker.has_value();
+        const std::optional<Obstacle> waitFor =
+            heldByWay ? std::optional<Obstacle>{Obstacle{.gap = 0.0F, .center = *car.wayBlocker}}
+                      : ahead;
+        noteWait(slot.wait, lengthOf(now.velocity) <= kCarStopSpeed, waitFor);
         // The car must always be able to stop kStandstillGap short of the
         // obstacle. A gap shorter than that gives a stop distance below
         // zero: the driver then stops as fast as it can.
-        const float stopDistance = ahead ? ahead->gap - kStandstillGap : kNoStop;
+        float stopDistance = ahead ? ahead->gap - kStandstillGap : kNoStop;
+        if (car.held) {
+            stopDistance = std::min(stopDistance, car.toLine); // stop at the stop line
+        }
         const DriveInput input = stepAgent(*slot.agent, routes_, now, position, stopDistance);
         drivers.push_back({.car = slot.car, .input = input});
     }
+}
+
+void Traffic::seeJunctions(const PhysicsWorld& physics, const Cars& cars) {
+    for (std::size_t s = 0; s < slots_.size(); ++s) {
+        Slot& slot = slots_[s];
+        CarStep& car = carSteps_[s];
+        car.zones.clear();
+        car.group = 0;
+        car.wayBlocker.reset();
+        car.held = false;
+        car.byWatchdog = false;
+        if (!slot.agent || slot.agent->stranded) {
+            slot.pass = {};
+            continue;
+        }
+        const TrafficAgent& agent = *slot.agent;
+        car.speed =
+            std::max(forwardSpeed(cars.velocity(physics, slot.car), cars.heading(slot.car)), 0.0F);
+        // The car's spot on its path, found near its last spot, as the agent
+        // and the gap keeping find it.
+        const std::optional<PathProjection> spot =
+            closestOnPath(agent.path, cars.position(slot.car),
+                          {.from = agent.along - kSearchBehind, .to = agent.along + kSearchAhead});
+        if (!spot || !std::isfinite(car.speed)) {
+            slot.pass = {}; // the agent strands this car in this step
+            continue;
+        }
+        car.stations = pathStations(agent.path);
+        const float front = spot->distance + kCarHalfSize.x;
+        car.rear = spot->distance - kCarHalfSize.x;
+        car.zones = zonesAhead(zones_, routes_, agent, car.stations, car.rear);
+        car.group = groupSize(car.zones);
+        car.toLine = car.group > 0 ? car.zones.front().crossing.in - kStopLineGap - front : 0.0F;
+        notePass(slot.pass,
+                 PassView{.group = car.groupZones(), .toLine = car.toLine, .speed = car.speed},
+                 step_);
+    }
+}
+
+void Traffic::judgeJunctions(const PhysicsWorld& physics, const Cars& cars,
+                             const TrafficSurroundings& around) {
+    // 1. Each car at each zone of its group, sorted by zone, then by slot.
+    // So each zone is one run in the list, and the order never changes from
+    // run to run.
+    struct AtZone {
+        std::size_t zone = 0;
+        std::size_t slot = 0;
+        std::size_t place = 0; // the zone's place in the car's group
+        auto operator<=>(const AtZone&) const = default;
+    };
+    std::vector<AtZone> atZones;
+    for (std::size_t s = 0; s < slots_.size(); ++s) {
+        CarStep& car = carSteps_[s];
+        if (car.group == 0) {
+            continue;
+        }
+        const JunctionPass& pass = slots_[s].pass;
+        if (pass.asking && !isCommitted(pass)) {
+            car.wayBlocker = wayBlocker(slots_[s], physics, cars, around, car);
+        }
+        for (std::size_t g = 0; g < car.group; ++g) {
+            atZones.push_back({.zone = car.zones[g].zone, .slot = s, .place = g});
+        }
+    }
+    std::ranges::sort(atZones);
+
+    // 2. What each zone's rules see of each car there.
+    std::vector<ZoneCar> zoneCars;
+    zoneCars.reserve(atZones.size());
+    for (const AtZone& at : atZones) {
+        const Slot& slot = slots_[at.slot];
+        const CarStep& car = carSteps_[at.slot];
+        const ZonePass& zonePass = car.zones[at.place];
+        const ZoneCrossing& crossing = zonePass.crossing;
+        const JunctionPass& pass = slot.pass;
+        // The track starts half a car before the zone's edge, or at the
+        // rear bumper once that is farther on.
+        const float trackFrom = std::max(crossing.in - kCarHalfSize.x, car.rear);
+        const int topRank = zones_.zones()[at.zone].topRank;
+        zoneCars.push_back(
+            {.car = slot.car,
+             .fromEdge = zonePass.fromEdge,
+             .track = pathStretch(slot.agent->path, car.stations, trackFrom,
+                                  crossing.out + kCarHalfSize.x),
+             .toLine = car.toLine,
+             .speed = car.speed,
+             .minor = zonePass.fromEdge && zones_.rankOf(*zonePass.fromEdge) < topRank,
+             .asking = pass.asking,
+             .committed = isCommitted(pass),
+             .askedAt = pass.askedAt,
+             .stoodAtLine = pass.stoodAtLine,
+             .waited = pass.asking ? static_cast<int>(std::min<std::uint64_t>(
+                                         step_ - pass.askedAt, kJunctionWatchdogSteps))
+                                   : 0,
+             .wayClear = !car.wayBlocker});
+    }
+
+    // 3. Judge every zone. A car goes only if every zone of its group lets
+    // it in. So one zone that holds it is enough to hold it.
+    for (std::size_t first = 0; first < atZones.size();) {
+        std::size_t next = first;
+        while (next < atZones.size() && atZones[next].zone == atZones[first].zone) {
+            ++next;
+        }
+        const std::vector<ZoneVerdict> verdicts =
+            judgeZone(std::span(zoneCars).subspan(first, next - first));
+        for (std::size_t k = 0; k < verdicts.size(); ++k) {
+            CarStep& car = carSteps_[atZones[first + k].slot];
+            car.held = car.held || !verdicts[k].mayEnter;
+            car.byWatchdog = car.byWatchdog || verdicts[k].byWatchdog;
+        }
+        first = next;
+    }
+
+    // 4. The cars that go and can no longer stop commit.
+    for (std::size_t s = 0; s < slots_.size(); ++s) {
+        const CarStep& car = carSteps_[s];
+        if (car.group > 0 && takeVerdict(slots_[s].pass, car.groupZones(), !car.held,
+                                         car.byWatchdog, car.toLine, car.speed)) {
+            ++junctionTimeouts_;
+        }
+    }
+}
+
+std::optional<Vec2> Traffic::wayBlocker(const Slot& slot, const PhysicsWorld& physics,
+                                        const Cars& cars, const TrafficSurroundings& around,
+                                        const CarStep& car) {
+    const TrafficAgent& agent = *slot.agent;
+    // A corridor as if the car stood with its front bumper at the first
+    // zone's edge. It reaches kExitRoom past the group's far edge.
+    const float in = car.zones.front().crossing.in;
+    const float out = car.zones[car.group - 1].crossing.out;
+    const float center = in - kCarHalfSize.x;
+    const GapCorridor way(agent.path, pointAlongPath(agent.path, center),
+                          {.from = center, .to = center}, (out - in) + kExitRoom);
+    if (way.empty()) {
+        return std::nullopt;
+    }
+    // Anyone on foot on the way. The player in a car is that car.
+    if (!around.playerCar && way.gapTo(around.player.position, around.player.radius)) {
+        return around.player.position;
+    }
+    for (const TrafficPerson& person : around.pedestrians) {
+        if (way.gapTo(person.position, person.radius)) {
+            return person.position;
+        }
+    }
+    // A car that stands or crawls on the way.
+    nearbyCars_.clear();
+    carGrid_.carsNear(way.bounds().grown(kGapCorridorHalfWidth + lengthOf(kCarHalfSize)),
+                      nearbyCars_);
+    for (const std::size_t i : nearbyCars_) {
+        if (i == slot.car || cars.speed(physics, i) >= kExitCrawlSpeed) {
+            continue;
+        }
+        const Vec2 at = cars.position(i);
+        if (way.gapTo(TurnedBox{at, kCarHalfSize, cars.heading(i)})) {
+            return at;
+        }
+    }
+    return std::nullopt;
+}
+
+void Traffic::noteCrashes(const Cars& cars, const TrafficPerson& player,
+                          std::optional<std::size_t> playerCar) {
+    crashes_.clear();
+    // The AI cars on the streets, by slot.
+    std::vector<std::size_t> driving;
+    for (std::size_t s = 0; s < slots_.size(); ++s) {
+        Slot& slot = slots_[s];
+        if (slot.agent && cars.active(slot.car)) {
+            driving.push_back(s);
+        } else {
+            slot.crashExcuseSteps = 0;
+        }
+    }
+    // 1. The excuses run down, and the player hands out new ones.
+    const std::optional<TurnedBox> playerBox =
+        playerCar && cars.active(*playerCar) ? std::optional<TurnedBox>{touchBox(cars, *playerCar)}
+                                             : std::nullopt;
+    for (const std::size_t s : driving) {
+        Slot& slot = slots_[s];
+        slot.crashExcuseSteps = std::max(slot.crashExcuseSteps - 1, 0);
+        const TurnedBox box = touchBox(cars, slot.car);
+        const bool byPlayer =
+            playerCar ? (playerBox && *playerCar != slot.car && boxTouchesBox(box, *playerBox))
+                      : circleTouchesBox(player.position, player.radius, box);
+        if (byPlayer) {
+            slot.crashExcuseSteps = kCrashExcuseSteps;
+        }
+    }
+    // 2. Every pair of AI cars that touch. Two cars whose centers are
+    // farther apart than two half diagonals cannot touch.
+    const float reach = 2.0F * (lengthOf(kCarHalfSize) + kTrafficTouchMargin);
+    std::vector<std::pair<std::size_t, std::size_t>> touching; // slots
+    for (std::size_t a = 0; a < driving.size(); ++a) {
+        for (std::size_t b = a + 1; b < driving.size(); ++b) {
+            const std::size_t i = slots_[driving[a]].car;
+            const std::size_t j = slots_[driving[b]].car;
+            if (distanceBetween(cars.position(i), cars.position(j)) <= reach &&
+                boxTouchesBox(touchBox(cars, i), touchBox(cars, j))) {
+                touching.emplace_back(driving[a], driving[b]);
+            }
+        }
+    }
+    if (!touching.empty()) {
+        ++contactSteps_;
+    }
+    // 3. An excused car that touches another hands it a full excuse. Each
+    // pass can only raise an excuse to full, so this ends.
+    bool spread = true;
+    while (spread) {
+        spread = false;
+        for (const auto& [a, b] : touching) {
+            for (const auto& [from, to] : {std::pair{a, b}, std::pair{b, a}}) {
+                if (slots_[from].crashExcuseSteps > 0 &&
+                    slots_[to].crashExcuseSteps < kCrashExcuseSteps) {
+                    slots_[to].crashExcuseSteps = kCrashExcuseSteps;
+                    spread = true;
+                }
+            }
+        }
+    }
+    // 4. The crashes: neither car is stranded, and neither is excused.
+    for (const auto& [a, b] : touching) {
+        const Slot& first = slots_[a];
+        const Slot& second = slots_[b];
+        if (!first.agent->stranded && !second.agent->stranded && first.crashExcuseSteps == 0 &&
+            second.crashExcuseSteps == 0) {
+            crashes_.emplace_back(std::min(first.car, second.car), std::max(first.car, second.car));
+        }
+    }
+}
+
+std::optional<std::size_t> Traffic::startCar(PhysicsWorld& physics, Cars& cars, std::size_t edge,
+                                             float station, std::uint32_t seed) {
+    const auto free =
+        std::ranges::find_if(slots_, [&cars](const Slot& s) { return !cars.active(s.car); });
+    if (free == slots_.end()) {
+        return std::nullopt;
+    }
+    TrafficAgent agent = startAgent(routes_, edge, station, seed);
+    if (agent.stranded) {
+        return std::nullopt;
+    }
+    // The car stands on its path, facing along it.
+    const Vec2 at = pointAlongPath(agent.path, agent.along);
+    const Vec2 along = sub(pointAlongPath(agent.path, agent.along + 0.5F),
+                           pointAlongPath(agent.path, agent.along - 0.5F));
+    if (!cars.activate(physics, free->car, at, std::atan2(along.y, along.x), seed)) {
+        return std::nullopt;
+    }
+    free->agent = std::move(agent);
+    free->contactStepsLeft = 0;
+    free->offLaneExcused = false;
+    free->wait = {};
+    free->pass = {};
+    free->crashExcuseSteps = 0;
+    return free->car;
 }
 
 std::optional<Obstacle> Traffic::nearestAhead(const Slot& slot, const Cars& cars,
