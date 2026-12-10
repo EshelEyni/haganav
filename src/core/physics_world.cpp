@@ -367,6 +367,55 @@ float PhysicsWorld::angularVelocity(b2BodyId body) const {
     return b2Body_GetAngularVelocity(body);
 }
 
+std::vector<NearSolid> PhysicsWorld::solidsNear(Vec2 center, float radius, float margin) const {
+    std::vector<NearSolid> found;
+    // Box2D stops with an assert on a box that is not finite.
+    if (!isFinite(center) || !std::isfinite(radius) || !std::isfinite(margin)) {
+        return found;
+    }
+    // What the search needs to know. Box2D hands it back to the callback
+    // below as a plain "void*" pointer, because Box2D is a C library and
+    // cannot know our types.
+    struct Search {
+        Vec2 center;
+        float radius = 0.0F;
+        float margin = 0.0F;
+        std::vector<NearSolid>* found = nullptr; // not owned: the list above
+    };
+    Search search{.center = center, .radius = radius, .margin = margin, .found = &found};
+
+    // Box2D calls this once for each shape whose bounding box overlaps the
+    // search box. A lambda that captures nothing turns into a plain C
+    // function pointer, which is what Box2D wants. Returning true asks
+    // Box2D to go on to the next shape.
+    const auto visit = [](b2ShapeId shape, void* context) {
+        // static_cast turns the void* back into the type we passed in. It is
+        // safe here, because this callback only ever gets &search.
+        const Search& s = *static_cast<const Search*>(context);
+        if (b2Body_GetType(b2Shape_GetBody(shape)) != b2_staticBody) {
+            return true; // a car, a person or the crate: it moves
+        }
+        // The bounding box is only a rough first test. The exact one: the
+        // point of the shape closest to the circle's center.
+        const Vec2 nearest = fromB2(b2Shape_GetClosestPoint(shape, toB2(s.center)));
+        const Vec2 away{s.center.x - nearest.x, s.center.y - nearest.y};
+        const float distance = std::hypot(away.x, away.y);
+        const float gap = distance - s.radius;
+        // "Not above 0" also skips NaN.
+        if (distance > 0.0F && gap <= s.margin) {
+            s.found->push_back({.out = {away.x / distance, away.y / distance}, .gap = gap});
+        }
+        return true;
+    };
+    // The search box is the circle's square, grown by the margin. A negative
+    // reach would make a box that is inside out, which Box2D does not allow.
+    const float reach = std::max(radius + margin, 0.0F);
+    const b2AABB box{.lowerBound = toB2({center.x - reach, center.y - reach}),
+                     .upperBound = toB2({center.x + reach, center.y + reach})};
+    b2World_OverlapAABB(id_, b2Pos_zero, box, b2DefaultQueryFilter(), visit, &search);
+    return found;
+}
+
 std::vector<BodyMove> PhysicsWorld::movedBodies() const {
     const b2BodyEvents events = b2World_GetBodyEvents(id_);
     // Box2D hands over a plain C array: a pointer and a count. A std::span

@@ -256,9 +256,17 @@ public:
     // side, the way it stops at a wall. Velocity along the car's side stays,
     // so the circle slides past. A circle already touching a car gets no
     // speed into it at all. Between two cars, the slide along one must not
-    // head into the other, so it checks the cars again after a cut. A
-    // circle wedged between cars stops.
-    [[nodiscard]] Vec2 limitApproach(Vec2 center, float radius, Vec2 velocity, float dt) const;
+    // head into the other either. So the result is the velocity closest to
+    // `velocity` that heads into no car too fast. A circle wedged between
+    // cars, with no gap left, stops.
+    //
+    // `solids` are the solids next to the circle (PhysicsWorld::solidsNear()).
+    // Box2D slides the circle along them, and that slide must not head into
+    // a car either. So when a car is in reach, the velocity also heads into
+    // no solid faster than it can close the gap. With no car in reach, the
+    // velocity stays as it is, and Box2D alone stops the circle at solids.
+    [[nodiscard]] Vec2 limitApproach(Vec2 center, float radius, Vec2 velocity, float dt,
+                                     std::span<const NearSolid> solids = {}) const;
 
     // limitApproach() for many circles of the same radius at once. It
     // changes velocities[k], the velocity of the circle at centers[k], in

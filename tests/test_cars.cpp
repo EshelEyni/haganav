@@ -920,3 +920,98 @@ TEST_CASE("limitApproaches gives limitApproach for each circle, in one pass") {
     CHECK(velocities[2].x == wanted[2].x);
     CHECK(velocities[3].x == wanted[3].x);
 }
+
+namespace {
+
+// What Box2D's contact with a solid does to a velocity in a step: it takes
+// away the speed into the solid, and keeps the rest.
+Vec2 slideAlong(const NearSolid& solid, Vec2 velocity) {
+    const float into = -((velocity.x * solid.out.x) + (velocity.y * solid.out.y));
+    if (into <= 0.0F) {
+        return velocity;
+    }
+    return {velocity.x + (solid.out.x * into), velocity.y + (solid.out.y * into)};
+}
+
+} // namespace
+
+TEST_CASE("limitApproach keeps a wall's slide from turning a circle into a car") {
+    PhysicsWorld physics;
+    Cars cars;
+    addTwoParkedAndPool(physics, cars, 1);
+    constexpr float kRadius = 0.45F;
+    // A circle 4 cm north of car 0's north side. A wall touches it from the
+    // north-west. The wall's face and the car's side make a gap that closes
+    // up to the west.
+    const Vec2 center{1.0F, kCarHalfSize.y + kRadius + 0.04F};
+    const std::array<NearSolid, 1> wall{NearSolid{.out = {0.578F, -0.816F}, .gap = 0.0F}};
+    const Vec2 wanted{-10.0F, 0.0F}; // west, a little into the wall
+
+    // Without the wall, the car needs no cut: the circle runs along it. But
+    // in the step, Box2D slides it along the wall, and that turns it into
+    // the car at 4.7 m/s. It may only close the 4 cm gap: 2.4 m/s.
+    const Vec2 carOnly = cars.limitApproach(center, kRadius, wanted, kStep);
+    CHECK(carOnly.x == wanted.x);
+    CHECK(carOnly.y == wanted.y);
+    CHECK(-slideAlong(wall[0], carOnly).y > 4.0F);
+
+    // With the wall, the answer heads into neither one too fast. It is the
+    // corner where both limits meet: along the wall, at 2.4 m/s toward the
+    // car. Box2D's slide then leaves it as it is.
+    const Vec2 limited = cars.limitApproach(center, kRadius, wanted, kStep, wall);
+    CHECK(limited.y == doctest::Approx(-0.04F / kStep).epsilon(0.001));
+    CHECK(limited.x == doctest::Approx(-0.816F / 0.578F * 0.04F / kStep).epsilon(0.001));
+    const Vec2 slid = slideAlong(wall[0], limited);
+    CHECK(slid.x == doctest::Approx(limited.x));
+    CHECK(slid.y == doctest::Approx(limited.y));
+
+    // Touching both, with no gap left, the circle is wedged and stops.
+    const Vec2 wedged{1.0F, kCarHalfSize.y + kRadius};
+    const Vec2 stopped = cars.limitApproach(wedged, kRadius, wanted, kStep, wall);
+    CHECK(stopped.x == doctest::Approx(0.0F));
+    CHECK(stopped.y == doctest::Approx(0.0F));
+
+    // With no car in reach, the wall changes nothing: Box2D handles it alone.
+    const Vec2 far = cars.limitApproach({1.0F, 10.0F}, kRadius, wanted, kStep, wall);
+    CHECK(far.x == wanted.x);
+    CHECK(far.y == wanted.y);
+}
+
+TEST_CASE("a player who runs along a wall into the gap beside a parked car stops at its side") {
+    // Found in Rosh HaAyin (#225). Block 5's east face is a wall at x = -9.
+    // A car stands nose-in at 36 degrees to it, its front corner 2.4 cm
+    // from the wall. So the gap between the wall and the car's side closes
+    // up to the south. The player runs south-west, hits the wall, and
+    // slides south along it into that gap. Box2D's slide along the wall
+    // turned the player into the car, and it sank 6 cm in. Then the wall
+    // kept pressing it into the car, and it shoved the car 0.5 m.
+    // Each run starts a little farther north, so the player meets the car at
+    // a different point of a step.
+    constexpr Vec2 kCarAt{-6.946F, -25.174F};
+    constexpr float kCarHeading = -2.207F; // the nose points 36 degrees west of south
+    InputState run;
+    run.move = {-0.578F, -0.816F};
+    run.run = true;
+    for (const float shift : {0.0F, 0.06F, 0.12F, 0.18F}) {
+        CAPTURE(shift);
+        World world;
+        world.placeCar(kNearCar, kCarAt, kCarHeading);
+        world.placePlayer({-7.197F, -16.8F + shift});
+        bool touched = false;
+        bool clean = true;
+        for (int i = 0; i < 2 * kSimHz && clean; ++i) {
+            world.update(run);
+            touched = touched || world.touchesCar(world.playerPosition(), kPlayerRadius + 0.01F);
+            const std::vector<std::string> broken = world.checkInvariants();
+            const std::string first = broken.empty() ? std::string() : broken.front();
+            CAPTURE(first);
+            CHECK(broken.empty());
+            clean = broken.empty();
+        }
+        // The player reached the car and slid along the wall to it. The car
+        // stayed put: a person cannot push a car.
+        CHECK(touched);
+        CHECK(world.touchesSolid(world.playerPosition(), kPlayerRadius + 0.01F));
+        CHECK(distanceBetween(kCarAt, world.carPosition(kNearCar)) < 0.01F);
+    }
+}

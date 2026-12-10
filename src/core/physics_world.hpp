@@ -33,6 +33,12 @@ enum class BodyStart : std::uint8_t {
     Off,    // turned off, as setEnabled(false) does: out of the simulation
 };
 
+// A solid that never moves, close to a circle (see PhysicsWorld::solidsNear()).
+struct NearSolid {
+    Vec2 out;         // a unit vector that points from the solid to the circle's center
+    float gap = 0.0F; // meters from the circle's edge to the solid, below 0 if they overlap
+};
+
 // A body that Box2D moved in the last step, and where it ended up.
 struct BodyMove {
     b2BodyId body{};
@@ -219,6 +225,15 @@ public:
     // than about 2 cm. False for a body that is turned off (Box2D drops its
     // contacts), and for a body that is not in this world.
     [[nodiscard]] bool touchesAnything(b2BodyId body) const;
+
+    // Every shape on a static body (a building, a wall, a trunk, a pole, the
+    // city edge) whose edge is no more than `margin` from the circle at
+    // `center`. There is one entry for each shape, in the order Box2D finds
+    // them, which is the same in every run. Shapes on bodies that move (cars,
+    // people, the crate) are left out. So is a shape that holds the circle's
+    // center: there is no clear way out of it, and Box2D pushes the body out
+    // anyway. Empty for a value that is not finite.
+    [[nodiscard]] std::vector<NearSolid> solidsNear(Vec2 center, float radius, float margin) const;
 
     // Every body that Box2D moved in the last step(): each awake body that
     // can move. Box2D lists them itself as it steps. So with thousands of
