@@ -22,6 +22,18 @@
 // "group". It stops at the first zone's stop line, and it goes only when
 // every zone of the group lets it in.
 //
+// A car is "near" a later zone of its group once it would ask there if that
+// zone came first, or once it is kMainRoadSeconds from that zone's line
+// (see nearZone()). A committed car is in a later zone for rule 1 only
+// while it is near. Before that, it is still on its way there, like a
+// main-road car that is far off (rule 3). So a car that waits at that zone
+// may go in first, and the committed car follows it there (the gap rule,
+// gap.hpp). On a roundabout, a car that has just come in is far from the
+// exits on the other side. The cars at those entries do not wait for it
+// until it comes near: a car on the ring is like a car on a main road.
+// A car that asks keeps its place in the line (rule 4) of every zone of
+// its group, near or far. So first come, first served still holds there.
+//
 // --- Tracks and conflicts ---
 // A car's "track" in a zone is the line its center follows through that
 // zone, along its path window (agent.hpp). It starts half a car before the
@@ -35,10 +47,18 @@
 // --- The rules ---
 // A car "asks" to enter once its stop line is within its braking distance
 // plus kAskMargin. It may enter when all of these hold:
-// 1. No car in the zone conflicts with it.
-// 2. Its way has room: no car slower than kExitCrawlSpeed and no person is
-//    on its way through the group, or in the first kExitRoom meters past
-//    it. Otherwise it could stop in the junction, in someone else's way.
+// 1. No car in the zone conflicts with it. A committed car that is already
+//    ahead of it on its way, on the same lane, does not count. The asking
+//    car only follows that car, and the gap rule keeps it behind (see
+//    aheadOnTrack()). This happens at a merge, such as where a roundabout's
+//    entry meets the ring. Once the car on the ring is past the merge, the
+//    car at the entry need not wait until it has left the whole zone.
+// 2. Its way has room: no car slower than kExitCrawlSpeed and no person who
+//    stays there is on its way through the group, or in the first
+//    kExitRoom meters past it. Otherwise it could stop in the junction, in
+//    someone else's way. A person "stays" on the way if they will still be
+//    on it kWayPersonSeconds from now (see personLater()). A person who
+//    walks across will be gone by the time the car gets there.
 // 3. Main roads first. A car on a minor arm (its road ranks below the
 //    zone's biggest road, as for the painted stop lines in
 //    street_details.hpp) must first stand still at its stop line for
@@ -65,10 +85,11 @@
 // --- Why the cars do not lock up ---
 // Rule 4 never makes two cars wait for each other: the line is one fixed
 // order, and a car only waits for cars ahead of it. Rule 1 waits for
-// committed cars, and they never wait for these rules. Rule 3 waits for a
-// main-road car that is coming. It soon asks, and it is then ahead of every
-// minor car in the line. What is left is rule 2, a full exit, which only
-// clears when the cars ahead drive on.
+// committed cars, and they never wait for these rules. It skips some of
+// them (far ones, and ones ahead on the lane), but skipping only takes
+// waits away. Rule 3 waits for a main-road car that is coming. It soon
+// asks, and it is then ahead of every minor car in the line. What is left
+// is rule 2, a full exit, which only clears when the cars ahead drive on.
 //
 // In a group, a car takes its place in the line of each zone. The lines
 // all use the same order, except that a car can be minor at one zone and
@@ -222,6 +243,21 @@ inline constexpr float kConflictGap = 2.4F; // meters
 // with one point is that point. Infinity when either track is empty.
 [[nodiscard]] float trackGap(std::span<const Vec2> a, std::span<const Vec2> b);
 
+// A track that starts this close to another track, and runs the same way
+// there, is ahead on it (see aheadOnTrack()). Two cars on one lane drive
+// within a few tens of centimeters of each other's line.
+inline constexpr float kFollowGap = 1.0F; // meters
+// "The same way": the two directions differ by less than about 37 degrees.
+// This is the cosine of that angle.
+inline constexpr float kFollowCosine = 0.8F;
+
+// True if `other` starts on `track` and runs the same way there: closer
+// than kFollowGap to it, at an angle whose cosine is at least kFollowCosine.
+// A car whose track is `other` is then ahead of the car on `track`, on the
+// same lane. That car only follows it, and the gap rule (gap.hpp) keeps it
+// behind. A track needs at least two points.
+[[nodiscard]] bool aheadOnTrack(std::span<const Vec2> track, std::span<const Vec2> other);
+
 // --- The rules ------------------------------------------------------------------
 
 // A car asks to enter once its stop line is within its braking distance
@@ -234,6 +270,20 @@ inline constexpr float kExitRoom = 8.0F; // meters
 // A car that drives on at more than this will be gone by the time the car
 // gets there. The slowest a driving car takes a turn is kMinTurnSpeed.
 inline constexpr float kExitCrawlSpeed = 2.0F; // meters per second
+// Rule 2 counts a person on the way only if they are still on it this long
+// from now, if they walk on as they walk now. A car at its stop line needs
+// about 2 s to reach the zebra at the zone's edge. A person crosses a lane
+// at a walk (1.4 m/s) in about 2 s. So one who is already on the zebra in
+// front of the car is mostly gone by then. If not, the gap rule stops the
+// car before them, as it does on any street.
+inline constexpr float kWayPersonSeconds = 1.5F;
+
+// Where a person at `position`, who walks at `velocity`, will be
+// kWayPersonSeconds from now if they walk on as they walk now (rule 2). A
+// person stays on the way if both this spot and `position` are on it. So a
+// person who stands still stays. A velocity that is not finite counts as
+// standing still.
+[[nodiscard]] Vec2 personLater(Vec2 position, Vec2 velocity);
 
 // Rule 3: a car on a minor arm stands still at its stop line this long
 // first, like a driver at a stop sign. Its front bumper is at the line when
@@ -256,6 +306,13 @@ inline constexpr float kCommitMargin = 0.5F; // meters
 // at kComfortBrake. A speed below zero counts as zero.
 [[nodiscard]] float comfortStop(float speed);
 
+// True if a car is near a later zone of its group (see "Groups" above).
+// `toLine` is from its front bumper to that zone's line: kStopLineGap
+// before the zone's edge, along its path. Below zero once it is past it.
+// It is near once it would ask there (comfortStop(speed) + kAskMargin), or
+// once it would get there within kMainRoadSeconds at `speed`.
+[[nodiscard]] bool nearZone(float toLine, float speed);
+
 // One AI car at one zone, as the traffic sees it in this step. The rules
 // judge every car whose group holds the zone, even one that does not ask
 // yet: rule 3 looks at main-road cars that are coming.
@@ -272,6 +329,14 @@ struct ZoneCar {
     bool minor = false;     // it comes into this zone on a minor arm (rule 3)
     bool asking = false;    // it asks to enter (see above)
     bool committed = false; // it never stops for these rules (see above)
+    // It is near this zone (see "Groups" above). Always true at the first
+    // zone of its group. A committed car is in the zone for rule 1 only
+    // while it is near.
+    bool near = true;
+    // Its center is in the zone, so its track starts at its rear bumper.
+    // Only then does the start of its track show where the car really is
+    // (see rule 1 and aheadOnTrack()).
+    bool inside = false;
     // The step when it began to ask (rule 4).
     std::uint64_t askedAt = 0;
     // How long it has stood still at its stop line (rule 3), in steps.
