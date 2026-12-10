@@ -22,6 +22,7 @@
 #include "core/math.hpp"
 #include "core/traffic/lanes.hpp"
 #include "core/traffic/path.hpp"
+#include "core/traffic/road_cover.hpp"
 
 #include <array>
 #include <cstddef>
@@ -86,6 +87,26 @@ inline constexpr std::size_t kMaxThroughLanes = 3;
 // road.
 inline constexpr float kThroughGap = 2.0F; // meters
 
+// On a roundabout or a junction, a turn's one curve can stray a little more
+// than kThroughGap from the line through the middle points, and still stay
+// on the asphalt. Its chain may then bend too tight for a car (see
+// kMinChainRadius). Then the turn is the one curve after all, if two things
+// hold. It strays no more than kWideThroughGap, so it still follows the
+// lanes. And no point of it is more than kMaxTurnOffRoad outside every
+// drivable road (see RoadCover), so it does not cut across an island or a
+// block.
+//
+// In Rosh HaAyin, this brings back the exits of the Hotmei HaMegila and
+// Moshe Dayan roundabouts, and all of Shmuel HaNavi street. Their one
+// curves stray 2.0 to 2.6 m, and their chains bend at 0.9 to 3.5 m.
+//
+// The wider gap stops a worse shortcut. On a tiny roundabout, the one curve
+// of a left turn can pass the island on the wrong side, against the traffic
+// on the ring. Such a curve strays far from the lanes: about 10 m on a ring
+// of 6.5 m. In Rosh HaAyin, 4 m loses no lane.
+inline constexpr float kWideThroughGap = 4.0F; // meters
+inline constexpr float kMaxTurnOffRoad = 0.5F; // meters
+
 // --- Paths ----------------------------------------------------------------------
 
 // The largest gap between two points of a lane path or a turn path.
@@ -128,14 +149,22 @@ inline constexpr float kSharpTurnSpeed = 7.0F; // meters per second
 // about 3.7 m. The driver cuts a corner a little, so a car can still follow
 // a short bend that is a bit tighter. But on the Rosh HaAyin roads, a turn
 // tighter than this made most cars that took it run off their path.
+//
+// A car swings wide on a tight turn. In the Rosh HaAyin drive tests, a
+// turn this tight takes a car up to 1.44 m off its lane. That is within
+// kMaxLaneError (1.5 m). At 2.75 m it would still be 1.36 m, and 3 more
+// lanes would be cut off.
 inline constexpr float kMinTurnRadius = 2.5F; // meters
 
 // Each curve of a chain (see kThroughGap) must not bend tighter than this.
 // A chain is often a U-turn through a gap in a median: two tight bends in a
 // row, with no straight bit between them where the car could get back on
 // its line. In the Rosh HaAyin drive test, chains bent down to 2.5 m
-// stranded 18 cars, and chains down to 3 m stranded 1. Down to this, none.
-inline constexpr float kMinChainRadius = 3.5F; // meters
+// stranded 18 cars, and chains down to 3 m stranded 1. Chains down to 3.5 m
+// stranded none. But three of them, which bend at 3.51 to 3.56 m, took cars
+// up to 1.93 m off their lane, past kMaxLaneError (1.5 m). A car on each
+// chain that bends at 4 m or more stays within 0.7 m of its lane.
+inline constexpr float kMinChainRadius = 4.0F; // meters
 
 // --- Picking the next road ------------------------------------------------------
 // The chance of each road out of a node is its weight over the sum of all
@@ -175,6 +204,8 @@ public:
 
     [[nodiscard]] std::span<const Lane> lanes() const { return lanes_; }
     [[nodiscard]] std::span<const RoadEdge> edges() const { return edges_; }
+    // The map's drivable road surfaces. turnPath() checks a turn against them.
+    [[nodiscard]] const RoadCover& cover() const { return cover_; }
 
     // The edges that leave a node, in edge order. Empty for a bad index.
     [[nodiscard]] std::span<const std::size_t> outEdges(std::size_t node) const;
@@ -222,6 +253,7 @@ private:
 
     std::vector<Lane> lanes_;
     std::vector<RoadEdge> edges_;
+    RoadCover cover_;
     std::vector<EdgeFacts> facts_;                   // one per edge
     std::vector<std::vector<std::size_t>> outEdges_; // one list per node
     std::vector<float> setbacks_;                    // one per node
@@ -245,7 +277,9 @@ private:
 // when that curve stays near their middle points (see kThroughGap).
 // Otherwise it is a chain of curves that passes through each middle point.
 // At a middle point, the chain runs from the point before toward the point
-// after, so it has no kink and no hook.
+// after, so it has no kink and no hook. A chain that bends tighter than
+// kMinChainRadius is the one curve after all, if that curve stays near
+// enough and on the roads (see kWideThroughGap).
 //
 // Its points are evenly spaced along the curve, at most kPathStep apart. The
 // caps use the lowest speed limit of the lanes, and kSharpTurnSpeed for a

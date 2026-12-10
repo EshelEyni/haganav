@@ -11,6 +11,7 @@
 #include "core/traffic/lanes.hpp"
 #include "core/traffic/path.hpp"
 #include "core/traffic/routes.hpp"
+#include "core/traffic/traffic.hpp"
 
 #include <doctest/doctest.h>
 
@@ -20,6 +21,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <limits>
 #include <map>
 #include <numbers>
@@ -521,93 +523,186 @@ TEST_CASE("an edge with no lane, or a car that is not a number, gives a stranded
     CHECK(agent.strandCause == StrandCause::BadInput);
 }
 
-// One AI car on every usable lane of Rosh HaAyin. Each starts at rest in
-// the middle of its lane path and drives 30 s on open ground, like the grid
-// tests. It is skipped by default, because it takes a while. Run it with:
-//   haganav_tests --no-skip --test-case="*whole city*30 s*"
-TEST_CASE("AI cars drive the whole city for 30 s, one from every usable lane" * doctest::skip()) {
-    const MapLoadResult loaded = loadCityMap(std::filesystem::path(HAGANAV_TEST_DATA_DIR) / ".." /
-                                             ".." / "data" / "rosh-haayin.json");
-    REQUIRE(loaded.map);
-    const CityMap& map = *loaded.map;
-    const CollisionMap solids = makeCollisionMap(map, placeCityProps(map));
-    const Routes routes(
-        map,
-        buildLanes(map, placeParkedCars(map, solids, kCarHalfSize, kParkedCarSeed), kCarHalfSize));
+// --- The whole city ---------------------------------------------------------------
 
-    // A place is a turn: the edge the car came from, and the edge it turns
-    // into. A car on the turn, or less than 10 m into the next lane, is at
-    // that turn. A car farther along its lane is at the turn ahead.
-    using Turn = std::pair<std::size_t, std::size_t>;
+namespace {
+
+// The Rosh HaAyin map and its routes, for the long city tests below.
+struct CityRoutes {
+    CityMap map;
+    Routes routes;
+};
+
+std::optional<CityRoutes> loadCityRoutes() {
+    MapLoadResult loaded = loadCityMap(std::filesystem::path(HAGANAV_TEST_DATA_DIR) / ".." / ".." /
+                                       "data" / "rosh-haayin.json");
+    if (!loaded.map) {
+        return std::nullopt;
+    }
+    CityMap map = std::move(*loaded.map);
+    const CollisionMap solids = makeCollisionMap(map, placeCityProps(map));
+    Routes routes(map, buildLanes(map, placeParkedCars(map, solids, kCarHalfSize, kParkedCarSeed),
+                                  kCarHalfSize));
+    return CityRoutes{.map = std::move(map), .routes = std::move(routes)};
+}
+
+// A place is a turn: the edge the car came from, and the edge it turns
+// into. A car on the turn, or less than 10 m into the next lane, is at that
+// turn. A car farther along its lane is at the turn ahead.
+using Turn = std::pair<std::size_t, std::size_t>;
+
+// The farthest one car got from its lane, and where.
+struct WorstError {
+    float error = 0.0F; // meters
+    std::size_t startEdge = 0;
+    Turn turn{};
+};
+
+// What one AI car on every usable lane saw.
+struct CityDriveReport {
+    int agents = 0;
+    std::array<int, 5> byCause{}; // indexed by StrandCause
     std::map<Turn, int> strandsAt;
     std::map<Turn, int> drivenThrough;
-    std::array<int, 5> byCause{}; // indexed by StrandCause
-    int agents = 0;
+    // Each car's own worst sideways error, worst first.
+    std::vector<WorstError> worstErrors;
+};
+
+// One AI car on every usable lane drives `seconds` on open ground, like the
+// grid tests. Each starts at rest, `startShare` of the way along its lane
+// path. The car from edge e has the seed e + 1 + seedOffset.
+CityDriveReport driveWholeCity(const Routes& routes, float seconds, std::uint32_t seedOffset,
+                               float startShare) {
+    CityDriveReport report;
     for (std::size_t e = 0; e < routes.edges().size(); ++e) {
         const std::optional<LaneTrim> trim = routes.trim(e);
         if (!routes.usable(e) || !trim) {
             continue;
         }
-        const float station = (trim->start + trim->end) / 2.0F;
-        TrafficAgent agent = startAgent(routes, e, station, static_cast<std::uint32_t>(e + 1));
+        const float station = trim->start + ((trim->end - trim->start) * startShare);
+        TrafficAgent agent =
+            startAgent(routes, e, station, static_cast<std::uint32_t>(e + 1) + seedOffset);
         TestCar car = carOnPath(agent);
-        ++agents;
+        ++report.agents;
         std::size_t cameFrom = e; // the edge before agent.edge, or e at the start
         float laneStart = -kInf;  // where agent.edge's lane path starts, in meters driven
         float driven = 0.0F;
-        for (int i = 0; i < stepsFor(30.0F); ++i) {
+        WorstError worst{.error = 0.0F, .startEdge = e, .turn = {e, e}};
+        const auto placeNow = [&] {
+            const bool justTurned = driven - laneStart < 10.0F && cameFrom != agent.edge;
+            const std::size_t ahead =
+                agent.lanesAhead.empty() ? agent.edge : agent.lanesAhead.front().edge;
+            return justTurned ? Turn{cameFrom, agent.edge} : Turn{agent.edge, ahead};
+        };
+        for (int i = 0; i < stepsFor(seconds); ++i) {
             const std::size_t edge = agent.edge;
             const DriveInput input = stepAgent(agent, routes, car.motion, car.position, kInf);
             if (agent.stranded) {
-                ++byCause.at(static_cast<std::size_t>(agent.strandCause));
-                const bool justTurned = driven - laneStart < 10.0F && cameFrom != agent.edge;
-                const std::size_t ahead =
-                    agent.lanesAhead.empty() ? agent.edge : agent.lanesAhead.front().edge;
-                ++strandsAt[justTurned ? Turn{cameFrom, agent.edge} : Turn{agent.edge, ahead}];
+                ++report.byCause.at(static_cast<std::size_t>(agent.strandCause));
+                ++report.strandsAt[placeNow()];
                 break;
             }
             if (agent.edge != edge) {
-                ++drivenThrough[{edge, agent.edge}];
+                ++report.drivenThrough[{edge, agent.edge}];
                 cameFrom = edge;
                 laneStart = driven;
+            }
+            // The same sideways error the world checks against kMaxLaneError.
+            if (std::abs(agent.lateralError) > worst.error) {
+                worst.error = std::abs(agent.lateralError);
+                worst.turn = placeNow();
             }
             car.step(input);
             driven += car.speed() * kStep;
         }
+        report.worstErrors.push_back(worst);
     }
+    std::ranges::stable_sort(report.worstErrors, std::ranges::greater{}, &WorstError::error);
+    return report;
+}
 
+// Prints the report, and checks that no car strands and none goes farther
+// from its lane than the world allows.
+void checkCityDrive(const CityMap& map, const Routes& routes, const CityDriveReport& report) {
     int stranded = 0;
-    for (const int count : byCause) {
+    for (const int count : report.byCause) {
         stranded += count;
     }
-    MESSAGE(agents << " agents, " << stranded
-                   << " stranded: " << byCause[static_cast<std::size_t>(StrandCause::TurnedAway)]
-                   << " turned away, " << byCause[static_cast<std::size_t>(StrandCause::OffPath)]
-                   << " off the path, " << byCause[static_cast<std::size_t>(StrandCause::DeadEnd)]
-                   << " at a dead end, " << byCause[static_cast<std::size_t>(StrandCause::BadInput)]
-                   << " bad input; at " << strandsAt.size() << " turns");
+    const auto cause = [&](StrandCause c) {
+        return report.byCause.at(static_cast<std::size_t>(c));
+    };
+    MESSAGE(report.agents << " agents, " << stranded
+                          << " stranded: " << cause(StrandCause::TurnedAway) << " turned away, "
+                          << cause(StrandCause::OffPath) << " off the path, "
+                          << cause(StrandCause::DeadEnd) << " at a dead end, "
+                          << cause(StrandCause::BadInput) << " bad input; at "
+                          << report.strandsAt.size() << " turns");
+    const auto nodeOf = [&](const Turn& turn) {
+        return map.graph.nodes[routes.edges()[turn.first].to];
+    };
 
     // The worst places first. A turn that strands every car that tries it,
     // and that no car got through, can never be driven.
-    std::vector<std::pair<Turn, int>> worst(strandsAt.begin(), strandsAt.end());
+    std::vector<std::pair<Turn, int>> worst(report.strandsAt.begin(), report.strandsAt.end());
     std::ranges::stable_sort(worst,
                              [](const auto& a, const auto& b) { return a.second > b.second; });
     int neverDriven = 0;
     for (std::size_t k = 0; k < worst.size(); ++k) {
         const auto& [turn, count] = worst[k];
-        const auto through = drivenThrough.find(turn);
-        const int passed = through == drivenThrough.end() ? 0 : through->second;
+        const auto through = report.drivenThrough.find(turn);
+        const int passed = through == report.drivenThrough.end() ? 0 : through->second;
         neverDriven += passed == 0 ? 1 : 0;
         if (k < 10) {
-            const Vec2 node = map.graph.nodes[routes.edges()[turn.first].to];
+            const Vec2 node = nodeOf(turn);
             MESSAGE("turn " << turn.first << " -> " << turn.second << " at (" << node.x << ", "
                             << node.y << "): " << count << " stranded, " << passed
                             << " drove through");
         }
     }
     MESSAGE(neverDriven << " turns stranded cars that no car drove through");
-    CHECK(stranded * 100 < agents); // under 1%
+
+    // The cars that went farthest from their lane. In the world, a car past
+    // kMaxLaneError with nothing touching it fails "AI car N left its lane".
+    const auto pastRule = std::ranges::count_if(
+        report.worstErrors, [](const WorstError& w) { return w.error > kMaxLaneError; });
+    for (std::size_t k = 0; k < std::min<std::size_t>(5, report.worstErrors.size()); ++k) {
+        const WorstError& w = report.worstErrors[k];
+        const Vec2 node = nodeOf(w.turn);
+        MESSAGE("car from edge " << w.startEdge << ": " << w.error << " m off its lane at turn "
+                                 << w.turn.first << " -> " << w.turn.second << " near (" << node.x
+                                 << ", " << node.y << ")");
+    }
+    MESSAGE(pastRule << " cars went more than " << kMaxLaneError << " m off their lane");
+
+    CHECK(stranded == 0);
     CHECK(neverDriven == 0);
+    CHECK(pastRule == 0);
+}
+
+} // namespace
+
+// One AI car on every usable lane of Rosh HaAyin. Each starts at rest in
+// the middle of its lane path and drives 30 s on open ground, like the grid
+// tests. It is skipped by default, because it takes a while. Run it with:
+//   haganav_tests --no-skip --test-case="*whole city*30 s*"
+TEST_CASE("AI cars drive the whole city for 30 s, one from every usable lane" * doctest::skip()) {
+    const std::optional<CityRoutes> city = loadCityRoutes();
+    REQUIRE(city);
+    checkCityDrive(city->map, city->routes, driveWholeCity(city->routes, 30.0F, 0, 0.5F));
+}
+
+// The same for 60 s, with two other seeds, and each car a quarter of the way
+// along its lane. Run it with:
+//   haganav_tests --no-skip --test-case="*whole city*60 s*"
+TEST_CASE("AI cars drive the whole city for 60 s with two more seeds" * doctest::skip()) {
+    const std::optional<CityRoutes> city = loadCityRoutes();
+    REQUIRE(city);
+    for (const std::uint32_t seedOffset : {100'000U, 200'000U}) {
+        CAPTURE(seedOffset);
+        MESSAGE("seed offset " << seedOffset);
+        checkCityDrive(city->map, city->routes,
+                       driveWholeCity(city->routes, 60.0F, seedOffset, 0.25F));
+    }
 }
 
 // The 180 s drive with 30 seeds, for tuning the driver. It is skipped by
