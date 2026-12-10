@@ -1,0 +1,510 @@
+#include "core/traffic/junctions.hpp"
+
+#include "core/car.hpp"
+#include "core/map/city_map.hpp"
+#include "core/map/mesh_helpers.hpp"
+#include "core/map/prop_geometry.hpp"
+#include "core/map/street_details.hpp"
+#include "core/math.hpp"
+#include "core/traffic/agent.hpp"
+#include "core/traffic/driver.hpp"
+#include "core/traffic/path.hpp"
+#include "core/traffic/routes.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <optional>
+#include <span>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+namespace haganav::core {
+
+namespace {
+
+constexpr float kInfinity = std::numeric_limits<float>::infinity();
+
+// The grid cell size for JunctionZones::contains(), in meters.
+constexpr float kZoneCellSize = 32.0F;
+
+// A node is a junction when AI cars use this many arms of it, or more.
+constexpr std::size_t kJunctionArms = 3;
+
+// How deep `p` is inside the zone, in meters: below zero inside the circle,
+// zero on its edge, above zero outside it.
+float depthIn(const JunctionZone& zone, Vec2 p) {
+    return lengthOf(sub(p, zone.center)) - zone.radius;
+}
+
+// The station where the depth crosses zero on a segment from s0 to s1, with
+// depths d0 and d1 at its ends. d0 and d1 must lie on different sides of
+// zero, or d0 must be zero. The depth is not quite a straight line along a
+// segment, but a segment is at most kPathStep long, so this is close.
+float crossingStation(float s0, float s1, float d0, float d1) {
+    return s0 + ((s1 - s0) * d0 / (d0 - d1));
+}
+
+// The distance from `p` to the segment from `a` to `b`.
+float pointToSegment(Vec2 p, Vec2 a, Vec2 b) {
+    const Vec2 ab = sub(b, a);
+    const float squared = dot(ab, ab);
+    const float t = squared > 0.0F ? std::clamp(dot(sub(p, a), ab) / squared, 0.0F, 1.0F) : 0.0F;
+    return lengthOf(sub(p, add(a, scaled(ab, t))));
+}
+
+// Which way the turn from a to b to c goes: above zero to the left, below
+// zero to the right, zero for a straight line.
+float turnOf(Vec2 a, Vec2 b, Vec2 c) {
+    const Vec2 ab = sub(b, a);
+    const Vec2 ac = sub(c, a);
+    return (ab.x * ac.y) - (ab.y * ac.x);
+}
+
+// The distance between two segments: zero when they cross, or else the
+// shortest distance from an end of one to the other.
+float segmentGap(Vec2 a, Vec2 b, Vec2 c, Vec2 d) {
+    // They cross when c and d lie on different sides of the line ab, and a
+    // and b on different sides of cd.
+    const float c1 = turnOf(a, b, c);
+    const float c2 = turnOf(a, b, d);
+    const float c3 = turnOf(c, d, a);
+    const float c4 = turnOf(c, d, b);
+    if (((c1 > 0.0F && c2 < 0.0F) || (c1 < 0.0F && c2 > 0.0F)) &&
+        ((c3 > 0.0F && c4 < 0.0F) || (c3 < 0.0F && c4 > 0.0F))) {
+        return 0.0F;
+    }
+    return std::min({pointToSegment(a, c, d), pointToSegment(b, c, d), pointToSegment(c, a, b),
+                     pointToSegment(d, a, b)});
+}
+
+// The box around a track.
+GrowingBox boundsOf(std::span<const Vec2> track) {
+    GrowingBox box;
+    for (const Vec2 p : track) {
+        box.add(p);
+    }
+    return box;
+}
+
+// True if two tracks come closer than kConflictGap. It stops at the first
+// pair of segments that close, and it skips a pair whose boxes are too far
+// apart. So it is much quicker than trackGap() when the tracks cross early
+// or lie far apart.
+bool tracksConflict(std::span<const Vec2> a, std::span<const Vec2> b) {
+    if (a.empty() || b.empty()) {
+        return false;
+    }
+    if (!boundsOf(a).grown(kConflictGap).overlaps(boundsOf(b))) {
+        return false;
+    }
+    // A track of one point is a segment of no length.
+    const std::size_t aSegments = std::max<std::size_t>(a.size() - 1, 1);
+    const std::size_t bSegments = std::max<std::size_t>(b.size() - 1, 1);
+    for (std::size_t i = 0; i < aSegments; ++i) {
+        const Vec2 a0 = a[i];
+        const Vec2 a1 = a[std::min(i + 1, a.size() - 1)];
+        GrowingBox around;
+        around.add(a0);
+        around.add(a1);
+        around = around.grown(kConflictGap);
+        for (std::size_t j = 0; j < bSegments; ++j) {
+            const Vec2 b0 = b[j];
+            const Vec2 b1 = b[std::min(j + 1, b.size() - 1)];
+            GrowingBox other;
+            other.add(b0);
+            other.add(b1);
+            if (around.overlaps(other) && segmentGap(a0, a1, b0, b1) < kConflictGap) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+// --- Zones ----------------------------------------------------------------------
+
+JunctionZones::JunctionZones(const CityMap& map, const Routes& routes)
+    : zoneOfNode_(map.graph.nodes.size(), kNoZone), edgeRanks_(routes.edges().size(), 0),
+      zoneGrid_(GrowingBox{map.city.boundsMin, map.city.boundsMax}, kZoneCellSize) {
+    const std::span<const RoadEdge> edges = routes.edges();
+    const std::span<const Lane> lanes = routes.lanes();
+    const std::vector<Vec2>& nodes = map.graph.nodes;
+    const std::size_t nodeCount = nodes.size();
+
+    // 1. The rank of each edge's road. A bad road index keeps rank 0.
+    for (std::size_t e = 0; e < edges.size(); ++e) {
+        if (edges[e].road < map.roads.size()) {
+            edgeRanks_[e] = streetStyle(map.roads[edges[e].road]).rank;
+        }
+    }
+
+    // 2. The junction nodes. An arm is a neighbor node that a lane open to
+    // AI cars joins, either way. So a two-way road is one arm, and a
+    // driveway (a service road) is none.
+    const auto aiLane = [&](std::size_t e) {
+        return routes.trim(e).has_value() && e < lanes.size() && lanes[e].aiAllowed &&
+               edges[e].from < nodeCount && edges[e].to < nodeCount;
+    };
+    std::vector<std::vector<std::size_t>> neighbors(nodeCount);
+    for (std::size_t e = 0; e < edges.size(); ++e) {
+        if (aiLane(e)) {
+            neighbors[edges[e].from].push_back(edges[e].to);
+            neighbors[edges[e].to].push_back(edges[e].from);
+        }
+    }
+    for (std::size_t n = 0; n < nodeCount; ++n) {
+        std::vector<std::size_t>& near = neighbors[n];
+        std::ranges::sort(near);
+        const auto repeats = std::ranges::unique(near);
+        near.erase(repeats.begin(), repeats.end());
+        if (near.size() >= kJunctionArms && isFinite(nodes[n])) {
+            zoneOfNode_[n] = zones_.size();
+            zones_.push_back(
+                {.center = nodes[n], .radius = routes.setback(n) + kZoneMargin, .topRank = 0});
+        }
+    }
+
+    // 3. A zebra crossing farther out pushes the circle past it, to where
+    // its stop line is painted. The crossing's center lies on the road, so
+    // its far edge is half a crossing farther from the node.
+    const std::vector<ZebraCrossing> zebras =
+        layoutCrossings(map, findJunctions(map.graph, map.roads));
+    for (const ZebraCrossing& zebra : zebras) {
+        if (zebra.node < nodeCount && zoneOfNode_[zebra.node] != kNoZone) {
+            JunctionZone& zone = zones_[zoneOfNode_[zebra.node]];
+            const float stopLine =
+                lengthOf(sub(zebra.center, zone.center)) + (kCrossingLength / 2.0F) + kZoneZebraGap;
+            if (std::isfinite(stopLine)) {
+                zone.radius = std::max(zone.radius, stopLine);
+            }
+        }
+    }
+
+    // 4. Each zone's top rank: the biggest road whose AI lane ends at its
+    // node.
+    for (std::size_t e = 0; e < edges.size(); ++e) {
+        if (aiLane(e) && zoneOfNode_[edges[e].to] != kNoZone) {
+            int& top = zones_[zoneOfNode_[edges[e].to]].topRank;
+            top = std::max(top, edgeRanks_[e]);
+        }
+    }
+
+    // 5. File each zone in every grid cell its circle's box touches.
+    for (std::size_t z = 0; z < zones_.size(); ++z) {
+        const JunctionZone& zone = zones_[z];
+        zoneGrid_.forCells(GrowingBox{zone.center, zone.center}.grown(zone.radius),
+                           [z](std::vector<std::size_t>& cell) { cell.push_back(z); });
+    }
+}
+
+std::optional<std::size_t> JunctionZones::zoneOf(std::size_t node) const {
+    if (node >= zoneOfNode_.size() || zoneOfNode_[node] == kNoZone) {
+        return std::nullopt;
+    }
+    return zoneOfNode_[node];
+}
+
+int JunctionZones::rankOf(std::size_t edge) const {
+    return edge < edgeRanks_.size() ? edgeRanks_[edge] : 0;
+}
+
+bool JunctionZones::contains(Vec2 p, float margin) const {
+    // The point's box, grown by the margin, touches the cells of every
+    // circle it could be near. A point outside the city's bounds gets the
+    // nearest cells: a circle near the edge reaches a little past them.
+    bool inside = false;
+    zoneGrid_.forCells(GrowingBox{p, p}.grown(std::max(margin, 0.0F)),
+                       [this, &inside, p, margin](const std::vector<std::size_t>& cell) {
+                           inside = inside || std::ranges::any_of(cell, [&](std::size_t z) {
+                                        return depthIn(zones_[z], p) < margin;
+                                    });
+                       });
+    return inside;
+}
+
+// --- Where a path meets a zone ------------------------------------------------------
+
+std::optional<ZoneCrossing> crossZone(const JunctionZone& zone, std::span<const PathPoint> path,
+                                      std::span<const float> stations, float from) {
+    if (path.empty() || stations.size() != path.size() || std::isnan(from)) {
+        return std::nullopt;
+    }
+    std::optional<float> in;
+    float before = depthIn(zone, path.front().point);
+    if (before < 0.0F) {
+        in = stations.front();
+    }
+    for (std::size_t i = 1; i < path.size(); ++i) {
+        const float depth = depthIn(zone, path[i].point);
+        if (!in && depth < 0.0F) {
+            in = crossingStation(stations[i - 1], stations[i], before, depth);
+        } else if (in && depth >= 0.0F) {
+            const float out = crossingStation(stations[i - 1], stations[i], before, depth);
+            if (out > from) {
+                return ZoneCrossing{.in = *in, .out = out};
+            }
+            in.reset(); // a stretch that ends before `from`: look for the next one
+        }
+        before = depth;
+    }
+    if (in) {
+        return ZoneCrossing{.in = *in, .out = stations.back()};
+    }
+    return std::nullopt;
+}
+
+std::vector<ZonePass> zonesAhead(const JunctionZones& zones, const Routes& routes,
+                                 const TrafficAgent& agent, std::span<const float> stations,
+                                 float rear) {
+    std::vector<ZonePass> passes;
+    const std::span<const RoadEdge> edges = routes.edges();
+    if (agent.edge >= edges.size() || stations.size() != agent.path.size()) {
+        return passes;
+    }
+    // The nodes of the route in the window, each with the edge that arrives
+    // there. The first one is where the car's lane starts: the car may still
+    // be in that junction. The edge that arrived there is out of the window.
+    struct RouteNode {
+        std::size_t node = 0;
+        std::optional<std::size_t> arriving;
+    };
+    std::vector<RouteNode> route{{.node = edges[agent.edge].from, .arriving = std::nullopt},
+                                 {.node = edges[agent.edge].to, .arriving = agent.edge}};
+    for (const WindowLane& lane : agent.lanesAhead) {
+        if (lane.edge < edges.size()) {
+            route.push_back({.node = edges[lane.edge].to, .arriving = lane.edge});
+        }
+    }
+    // Each zone's stretch must end past this. It is the last zone's entry,
+    // not its exit: two zones can overlap, and the next one may start inside
+    // the last one.
+    float cursor = 0.0F;
+    for (std::size_t k = 0; k < route.size(); ++k) {
+        const std::optional<std::size_t> zone = zones.zoneOf(route[k].node);
+        if (!zone) {
+            continue;
+        }
+        const std::optional<ZoneCrossing> crossing =
+            crossZone(zones.zones()[*zone], agent.path, stations, cursor);
+        if (k == 0 && (!crossing || crossing->in > rear)) {
+            // The car is not in the junction where its lane starts. A
+            // stretch farther on is a later visit, on a route that comes
+            // back there. It comes up again when the route gets there.
+            continue;
+        }
+        if (!crossing) {
+            break; // the window ends before this zone
+        }
+        if (crossing->out <= rear) {
+            cursor = crossing->out; // the car has left this zone
+            continue;
+        }
+        passes.push_back({.zone = *zone, .crossing = *crossing, .fromEdge = route[k].arriving});
+        cursor = crossing->in;
+    }
+    return passes;
+}
+
+std::size_t groupSize(std::span<const ZonePass> passes) {
+    if (passes.empty()) {
+        return 0;
+    }
+    std::size_t size = 1;
+    while (size < passes.size() &&
+           passes[size].crossing.in - passes[size - 1].crossing.out < kChainRoom) {
+        ++size;
+    }
+    return size;
+}
+
+std::vector<Vec2> pathStretch(std::span<const PathPoint> path, std::span<const float> stations,
+                              float from, float to) {
+    std::vector<Vec2> points;
+    if (path.empty() || stations.size() != path.size() || !(from <= to)) {
+        return points;
+    }
+    points.push_back(pointAlongPath(path, from));
+    for (std::size_t i = 0; i < path.size(); ++i) {
+        if (stations[i] > from && stations[i] < to) {
+            points.push_back(path[i].point);
+        }
+    }
+    points.push_back(pointAlongPath(path, to));
+    return points;
+}
+
+// --- Conflicts ------------------------------------------------------------------
+
+float trackGap(std::span<const Vec2> a, std::span<const Vec2> b) {
+    if (a.empty() || b.empty()) {
+        return kInfinity;
+    }
+    float gap = kInfinity;
+    const std::size_t aSegments = std::max<std::size_t>(a.size() - 1, 1);
+    const std::size_t bSegments = std::max<std::size_t>(b.size() - 1, 1);
+    for (std::size_t i = 0; i < aSegments; ++i) {
+        for (std::size_t j = 0; j < bSegments; ++j) {
+            gap = std::min(gap, segmentGap(a[i], a[std::min(i + 1, a.size() - 1)], b[j],
+                                           b[std::min(j + 1, b.size() - 1)]));
+        }
+    }
+    return gap;
+}
+
+// --- The rules ------------------------------------------------------------------
+
+float comfortStop(float speed) {
+    const float v = std::max(speed, 0.0F);
+    return v * v / (2.0F * kComfortBrake);
+}
+
+std::vector<ZoneVerdict> judgeZone(std::span<const ZoneCar> cars) {
+    const std::size_t count = cars.size();
+    std::vector<ZoneVerdict> verdicts(count);
+
+    // Conflicts, worked out once for each pair as they are needed: 0 not
+    // known yet, 1 no, 2 yes.
+    std::vector<std::uint8_t> known(count * count, 0);
+    const auto conflict = [&](std::size_t a, std::size_t b) {
+        if (cars[a].car == cars[b].car) {
+            return false; // one car whose route crosses the zone twice
+        }
+        if (cars[a].fromEdge && cars[a].fromEdge == cars[b].fromEdge) {
+            return false; // they follow each other through
+        }
+        std::uint8_t& answer = known[(a * count) + b];
+        if (answer == 0) {
+            answer = tracksConflict(cars[a].track, cars[b].track) ? 2 : 1;
+            known[(b * count) + a] = answer;
+        }
+        return answer == 2;
+    };
+    const auto pastLine = [&cars](std::size_t k) { return cars[k].toLine <= 0.0F; };
+    // A minor car that has waited long enough no longer gives way as one
+    // (see "The watchdog" in the header).
+    const auto aged = [&cars](std::size_t k) {
+        return cars[k].minor && cars[k].waited >= kJunctionWatchdogSteps;
+    };
+    const auto givesWay = [&](std::size_t k) { return cars[k].minor && !aged(k); };
+
+    // The line (rule 4). A car past its stop line comes first: it is in the
+    // way already, so it should get out first. Then the cars that do not
+    // give way as minor cars, then the one that began to ask first, then
+    // the lower car index.
+    std::vector<std::size_t> line;
+    for (std::size_t k = 0; k < count; ++k) {
+        if (cars[k].asking && !cars[k].committed) {
+            line.push_back(k);
+        }
+    }
+    std::ranges::sort(line, [&](std::size_t a, std::size_t b) {
+        return std::tuple(!pastLine(a), givesWay(a), cars[a].askedAt, cars[a].car) <
+               std::tuple(!pastLine(b), givesWay(b), cars[b].askedAt, cars[b].car);
+    });
+
+    // Who is in the zone for the car judged now (rule 1). Every committed
+    // car is.
+    std::vector<std::size_t> inZone;
+    for (std::size_t k = 0; k < count; ++k) {
+        if (cars[k].committed) {
+            inZone.push_back(k);
+        }
+    }
+
+    for (std::size_t place = 0; place < line.size(); ++place) {
+        const std::size_t k = line[place];
+        const ZoneCar& car = cars[k];
+        const auto conflictsWithK = [&](std::size_t other) { return conflict(k, other); };
+        const bool rule1 = std::ranges::none_of(inZone, conflictsWithK);
+        const bool rule2 = car.wayClear;
+        bool rule3 = true;
+        if (givesWay(k)) {
+            rule3 = car.stoodAtLine >= kMinorStopSteps;
+            for (std::size_t other = 0; other < count && rule3; ++other) {
+                const ZoneCar& o = cars[other];
+                const bool coming = !o.minor && !o.committed && o.toLine > 0.0F &&
+                                    o.toLine <= o.speed * kMainRoadSeconds;
+                if (other != k && coming && conflict(k, other)) {
+                    rule3 = false; // a main-road car is about to come through
+                }
+            }
+        }
+        // A car ahead whose own way is full cannot go yet. It does not hold
+        // up the cars behind it.
+        const bool rule4 = std::ranges::none_of(std::span(line).first(place), [&](std::size_t o) {
+            return cars[o].wayClear && conflict(k, o);
+        });
+
+        ZoneVerdict& verdict = verdicts[k];
+        verdict.mayEnter = rule1 && rule2 && rule3 && rule4;
+        verdict.byWatchdog = verdict.mayEnter && aged(k);
+        // A car that goes, or that stands past its line, is in the zone for
+        // every car after it in the line.
+        if (verdict.mayEnter || pastLine(k)) {
+            inZone.push_back(k);
+        }
+    }
+    return verdicts;
+}
+
+// --- One car's pass through a group -----------------------------------------------
+
+void notePass(JunctionPass& pass, const PassView& view, std::uint64_t step) {
+    if (view.group.empty()) {
+        pass = {};
+        return;
+    }
+    const std::size_t first = view.group.front().zone;
+    if (isCommitted(pass) && std::ranges::find(pass.committedTo, first) != pass.committedTo.end()) {
+        // Still on its way through the zones it committed to. Its group may
+        // reach one zone more now. It has no room to stop before that one
+        // either, so it commits to it too.
+        std::vector<std::size_t> zones;
+        zones.reserve(view.group.size());
+        for (const ZonePass& p : view.group) {
+            zones.push_back(p.zone);
+        }
+        pass.committedTo = std::move(zones);
+        pass.zone = first;
+        return;
+    }
+    if (pass.zone != first || isCommitted(pass)) {
+        pass = JunctionPass{.zone = first};
+    }
+    if (!pass.asking && view.toLine <= comfortStop(view.speed) + kAskMargin) {
+        pass.asking = true;
+        pass.askedAt = step;
+    }
+    // Once it has stood long enough, it keeps that for the rest of the pass.
+    // A minor car that a main-road car stops again need not wait 1 s more.
+    if (pass.stoodAtLine < kMinorStopSteps) {
+        const bool standsAtLine = view.speed <= kCarStopSpeed && view.toLine <= kAtLineReach;
+        pass.stoodAtLine = standsAtLine ? pass.stoodAtLine + 1 : 0;
+    }
+}
+
+bool takeVerdict(JunctionPass& pass, std::span<const ZonePass> group, bool mayEnter,
+                 bool byWatchdog, float toLine, float speed) {
+    if (!pass.zone || !pass.asking || isCommitted(pass) || !mayEnter) {
+        return false;
+    }
+    if (toLine > comfortStop(speed) + kCommitMargin) {
+        return false; // it may still stop, so the next step judges it again
+    }
+    for (const ZonePass& p : group) {
+        pass.committedTo.push_back(p.zone);
+    }
+    if (byWatchdog && !pass.timedOut) {
+        pass.timedOut = true;
+        return true;
+    }
+    return false;
+}
+
+} // namespace haganav::core

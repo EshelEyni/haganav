@@ -226,6 +226,22 @@ public:
     [[nodiscard]] bool trafficStranded(std::size_t i) const {
         return traffic_ && traffic_->stranded(i);
     }
+    // Puts an AI car with its agent on lane `edge`, `station` meters along
+    // it, at rest (see Traffic::startCar()). Like placeCar(), it does not
+    // check for solids or other cars. Tests use it to set up a junction.
+    // It gives the car's index, or std::nullopt with no traffic, a full
+    // pool, or a lane the car cannot follow.
+    std::optional<std::size_t> startTrafficCar(std::size_t edge, float station, std::uint32_t seed);
+    // How many steps ended with two AI cars touching, excused or not (see
+    // Traffic::contactSteps()). Always 0 in the test scene.
+    [[nodiscard]] std::uint64_t trafficContactSteps() const {
+        return traffic_ ? traffic_->contactSteps() : 0;
+    }
+    // How many times the junction watchdog let an AI car in (see
+    // junctions.hpp). Always 0 in the test scene.
+    [[nodiscard]] std::uint64_t junctionTimeouts() const {
+        return traffic_ ? traffic_->junctionTimeouts() : 0;
+    }
 
     // The pedestrians, now and one step ago, so the renderer can
     // interpolate (see Pedestrians). Only a city has them: the pool holds

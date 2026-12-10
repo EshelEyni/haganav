@@ -246,6 +246,14 @@ void World::setCarBodyOn(std::size_t i, bool on) {
     physics_.setEnabled(cars_.body(i), on);
 }
 
+std::optional<std::size_t> World::startTrafficCar(std::size_t edge, float station,
+                                                  std::uint32_t seed) {
+    if (!traffic_) {
+        return std::nullopt; // the test scene has no traffic
+    }
+    return traffic_->startCar(physics_, cars_, edge, station, seed);
+}
+
 std::size_t World::activeTrafficCount() const {
     const std::span<const std::size_t> pool = cars_.trafficCars();
     return static_cast<std::size_t>(
@@ -383,7 +391,11 @@ void World::stepMovers(Vec2 walk, bool run, DriveInput drive) {
     // --- After the physics step: each mover reads where it went. ---
     cars_.afterStep(physics_);
     if (traffic_) {
-        traffic_->afterStep(physics_, cars_);
+        // The player as the step left them. In a car, the car stands for them.
+        const TrafficPerson player{.position = physics_.position(player_),
+                                   .velocity = physics_.velocity(player_),
+                                   .radius = kPlayerRadius};
+        traffic_->afterStep(physics_, cars_, player, playerCar_);
     }
     if (pedestrians_) {
         // Where each car went, but with the velocity it had in the step. It
@@ -727,6 +739,11 @@ void World::checkTraffic(std::vector<std::string>& broken) const {
         if (traffic_->leftLane(i)) {
             report(i, "left its lane");
         }
+    }
+    // No AI car runs into another (#199). A crash the player started is
+    // excused (see kCrashExcuseSteps).
+    for (const auto& [a, b] : traffic_->crashes()) {
+        broken.push_back("AI cars " + std::to_string(a) + " and " + std::to_string(b) + " crashed");
     }
 }
 

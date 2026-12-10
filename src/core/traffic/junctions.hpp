@@ -1,0 +1,350 @@
+#pragma once
+
+// Right of way at junctions (#199). There are no traffic lights. AI cars
+// take turns at junctions by give-way rules. The same rules hold at every
+// junction and at every roundabout node.
+//
+// --- Zones ---
+// Each junction node has a zone: a circle around the node. A junction node
+// is a node where AI cars come in or go out on 3 or more arms. The circle's
+// radius is the node's setback (routes.hpp) plus kZoneMargin. Where a zebra
+// crossing lies farther out, the circle reaches past the zebra instead.
+// Each car stops kStopLineGap before the circle's edge: at its "stop line".
+// So a car that waits never stands on a zebra, and people can cross in
+// front of it. The gap also keeps it clear of a car that comes out of a
+// turn beside it (see kStopLineGap).
+//
+// --- Groups ---
+// Two junctions can lie so close that a car has no room to wait between
+// them, such as the two halves of a junction on a divided road, or two
+// nodes of a small roundabout. So a car asks for the next zone together
+// with every zone that follows it closely (see kChainRoom). That is its
+// "group". It stops at the first zone's stop line, and it goes only when
+// every zone of the group lets it in.
+//
+// --- Tracks and conflicts ---
+// A car's "track" in a zone is the line its center follows through that
+// zone, along its path window (agent.hpp). It starts half a car before the
+// zone's edge and ends half a car past the zone's far edge. So it covers
+// every spot where a part of the car is in the zone. Two cars "conflict"
+// in a zone when their tracks there come closer than kConflictGap: if both
+// drove at once, they could touch. Two cars that came in on the same lane
+// never conflict. They follow each other through, and the gap rule
+// (gap.hpp) keeps them apart.
+//
+// --- The rules ---
+// A car "asks" to enter once its stop line is within its braking distance
+// plus kAskMargin. It may enter when all of these hold:
+// 1. No car in the zone conflicts with it.
+// 2. Its way has room: no car slower than kExitCrawlSpeed and no person is
+//    on its way through the group, or in the first kExitRoom meters past
+//    it. Otherwise it could stop in the junction, in someone else's way.
+// 3. Main roads first. A car on a minor arm (its road ranks below the
+//    zone's biggest road, as for the painted stop lines in
+//    street_details.hpp) must first stand still at its stop line for
+//    kMinorStopSteps. And no car on a top-rank arm that conflicts with it
+//    may be within kMainRoadSeconds of its own stop line.
+// 4. First come, first served. No car ahead of it in the line conflicts
+//    with it. The line puts the cars on top-rank arms first, then the car
+//    that began to ask first, then the lower car index. A car ahead whose
+//    own way is full (rule 2) cannot go yet, so it does not hold up the
+//    cars behind it.
+// Otherwise it stops at its stop line.
+//
+// A car that may enter and can no longer stop before its stop line at
+// kComfortBrake "commits". A committed car never stops for these rules
+// again until it has left its group. Only the gap rule can stop it there.
+//
+// --- The watchdog ---
+// Main roads first could keep a minor car waiting forever on a busy road.
+// So a minor car that has asked for kJunctionWatchdogSteps stops giving way
+// as a minor car: it skips rule 3, and it takes its place in the line by
+// when it began to ask. Rules 1, 2 and 4 still hold. So it never drives
+// into a car, and it never stops in a junction with nowhere to go.
+//
+// --- Why the cars do not lock up ---
+// Rule 4 never makes two cars wait for each other: the line is one fixed
+// order, and a car only waits for cars ahead of it. Rule 1 waits for
+// committed cars, and they never wait for these rules. Rule 3 waits for a
+// main-road car that is coming. It soon asks, and it is then ahead of every
+// minor car in the line. What is left is rule 2, a full exit, which only
+// clears when the cars ahead drive on.
+//
+// In a group, a car takes its place in the line of each zone. The lines
+// all use the same order, except that a car can be minor at one zone and
+// not at the next. Two such cars could each wait for the other. The
+// watchdog ends that: after kJunctionWatchdogSteps neither one gives way
+// as a minor car any more, and the lines agree again.
+//
+// This is pure logic with no raylib and no Box2D.
+
+#include "core/car.hpp"
+#include "core/fixed_timestep.hpp"
+#include "core/map/city_map.hpp"
+#include "core/map/prop_geometry.hpp"
+#include "core/math.hpp"
+#include "core/traffic/agent.hpp"
+#include "core/traffic/path.hpp"
+#include "core/traffic/routes.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <optional>
+#include <span>
+#include <vector>
+
+namespace haganav::core {
+
+// --- Zones ----------------------------------------------------------------------
+
+// A zone's circle reaches this far past the node's setback.
+inline constexpr float kZoneMargin = 2.0F; // meters
+
+// Where a zebra crossing lies farther out, the circle reaches past the
+// zebra's far edge by this much. street_details.cpp paints the stop line
+// there.
+inline constexpr float kZoneZebraGap = 1.0F; // meters
+
+// A car waits this far before the zone's edge. The driver cuts into a turn
+// a little, and it swings out a little as it leaves the turn. On a narrow
+// street the lane out of a junction runs 2.25 m from the lane into it, so
+// two cars side by side have only 0.45 m between them. A car that waits
+// this far back is beside a car that left the zone a few meters ago, and
+// that car is nearly back on its line by then.
+inline constexpr float kStopLineGap = 3.0F; // meters
+
+// The area around one junction node.
+struct JunctionZone {
+    Vec2 center;         // the node
+    float radius = 0.0F; // meters
+    // The rank (streetStyle()) of the biggest road whose lane leads into the
+    // zone. A car that comes in on a lower rank is on a minor arm.
+    int topRank = 0;
+};
+
+// The junction zones of a city.
+class JunctionZones {
+public:
+    // Finds the junction nodes from the lanes in `routes`: an arm counts if
+    // its lane is fit to drive (Routes::trim()) and open to AI cars. The
+    // zebra crossings come from layoutCrossings(), the same code that paints
+    // them. It copies what it needs, so the map may go away afterward.
+    JunctionZones(const CityMap& map, const Routes& routes);
+
+    [[nodiscard]] std::span<const JunctionZone> zones() const { return zones_; }
+
+    // The zone of a junction node. std::nullopt for any other node, and for
+    // a bad index.
+    [[nodiscard]] std::optional<std::size_t> zoneOf(std::size_t node) const;
+
+    // The rank of the edge's road (streetStyle()), or 0 for a bad index.
+    [[nodiscard]] int rankOf(std::size_t edge) const;
+
+    // True if `p` is inside a zone's circle grown by `margin` meters. New
+    // AI cars never appear near a zone (see Traffic::spawn()).
+    [[nodiscard]] bool contains(Vec2 p, float margin = 0.0F) const;
+
+private:
+    // Marks a node that has no zone.
+    static constexpr std::size_t kNoZone = std::numeric_limits<std::size_t>::max();
+
+    std::vector<JunctionZone> zones_;
+    std::vector<std::size_t> zoneOfNode_; // one per node, kNoZone if none
+    std::vector<int> edgeRanks_;          // one per edge
+    // Every zone, filed in grid cells for contains(). Each cell lists every
+    // zone whose circle reaches into it.
+    GridIndex<std::vector<std::size_t>> zoneGrid_;
+};
+
+// --- Where a path meets a zone ------------------------------------------------------
+
+// Where a path runs through a zone, in meters along the path.
+struct ZoneCrossing {
+    float in = 0.0F;  // where the path enters the zone: the zone's edge
+    float out = 0.0F; // where it leaves the zone again
+};
+
+// The first stretch of the path inside the zone that ends past `from`
+// meters along it. `stations` are the path's stations (pathStations()). A
+// path that is inside at its first point enters there. A path that is
+// still inside at its end leaves there. std::nullopt when the path does not
+// enter the zone past `from`, or when the inputs do not match.
+[[nodiscard]] std::optional<ZoneCrossing> crossZone(const JunctionZone& zone,
+                                                    std::span<const PathPoint> path,
+                                                    std::span<const float> stations, float from);
+
+// One junction zone on a car's way.
+struct ZonePass {
+    std::size_t zone = 0;
+    ZoneCrossing crossing;
+    // The lane the car comes in on: the last edge before the zone's node on
+    // the car's route. std::nullopt when that edge is behind the car's
+    // window, as for a car that is already in the zone.
+    std::optional<std::size_t> fromEdge;
+};
+
+// The junction zones on the agent's route, in driving order, from the first
+// one that the car has not left yet: its rear bumper, `rear` meters along
+// the agent's path, is not past that zone's far edge. It walks the nodes
+// of the route in the window (the nodes of agent.edge, then the end node of
+// each lane ahead), so a zone the path only passes near does not count. It
+// stops where the window ends. `stations` are the path's stations.
+[[nodiscard]] std::vector<ZonePass> zonesAhead(const JunctionZones& zones, const Routes& routes,
+                                               const TrafficAgent& agent,
+                                               std::span<const float> stations, float rear);
+
+// A car needs this much room between two zones to wait there: a car's
+// length, the stop line gap before the second zone, and a meter to spare.
+inline constexpr float kChainRoom = (2.0F * kCarHalfSize.x) + kStopLineGap + 1.0F; // meters
+
+// How many of the passes, from the first, make one group: each next zone's
+// edge lies less than kChainRoom past the far edge of the zone before it.
+// 0 for no passes, and at least 1 otherwise.
+[[nodiscard]] std::size_t groupSize(std::span<const ZonePass> passes);
+
+// The points of the path from `from` to `to` meters along it, both ends
+// included. The path goes on straight past its ends (pointAlongPath()).
+[[nodiscard]] std::vector<Vec2> pathStretch(std::span<const PathPoint> path,
+                                            std::span<const float> stations, float from, float to);
+
+// --- Conflicts ------------------------------------------------------------------
+
+// Two tracks closer than this conflict. A car is 1.8 m wide. The rest is room
+// for a driver who is a little off its line, and for the corners of a car
+// that swing out in a turn. Two lanes of a two-way street with no parked
+// cars lie 3 m apart, so cars that pass each other there do not conflict.
+inline constexpr float kConflictGap = 2.4F; // meters
+
+// The shortest distance between two tracks (polylines), in meters. A track
+// with one point is that point. Infinity when either track is empty.
+[[nodiscard]] float trackGap(std::span<const Vec2> a, std::span<const Vec2> b);
+
+// --- The rules ------------------------------------------------------------------
+
+// A car asks to enter once its stop line is within its braking distance
+// (at kComfortBrake) plus this.
+inline constexpr float kAskMargin = 5.0F; // meters
+
+// Rule 2: the stretch past the group that must have room.
+inline constexpr float kExitRoom = 8.0F; // meters
+// A car on the way that is slower than this has stopped, or it is about to.
+// A car that drives on at more than this will be gone by the time the car
+// gets there. The slowest a driving car takes a turn is kMinTurnSpeed.
+inline constexpr float kExitCrawlSpeed = 2.0F; // meters per second
+
+// Rule 3: a car on a minor arm stands still at its stop line this long
+// first, like a driver at a stop sign. Its front bumper is at the line when
+// it is no farther than kAtLineReach from it.
+inline constexpr int kMinorStopSteps = kSimHz; // 1 s
+inline constexpr float kAtLineReach = 1.5F;    // meters
+// Rule 3: a car on a minor arm waits for a top-rank car this many seconds or
+// less from its stop line, at its speed now.
+inline constexpr float kMainRoadSeconds = 3.0F;
+
+// The watchdog (see above).
+inline constexpr int kJunctionWatchdogSteps = 8 * kSimHz;
+
+// A car commits once it may enter and its front bumper is no farther from
+// its stop line than its braking distance plus this. A car that stands at
+// the line commits as soon as it may go.
+inline constexpr float kCommitMargin = 0.5F; // meters
+
+// How far a car at `speed` meters per second rolls while it brakes to a stop
+// at kComfortBrake. A speed below zero counts as zero.
+[[nodiscard]] float comfortStop(float speed);
+
+// One AI car at one zone, as the traffic sees it in this step. The rules
+// judge every car whose group holds the zone, even one that does not ask
+// yet: rule 3 looks at main-road cars that are coming.
+struct ZoneCar {
+    std::size_t car = 0;                 // its index in Cars, for ties
+    std::optional<std::size_t> fromEdge; // the lane it comes into this zone on, if known
+    // Its track through the zone, from its rear bumper or half a car before
+    // the zone's edge, whichever is farther on (see "Tracks" above).
+    std::vector<Vec2> track;
+    // From its front bumper to its stop line, along its path. Below zero
+    // once the front bumper is past the line.
+    float toLine = 0.0F;
+    float speed = 0.0F;     // meters per second, forward
+    bool minor = false;     // it comes into this zone on a minor arm (rule 3)
+    bool asking = false;    // it asks to enter (see above)
+    bool committed = false; // it never stops for these rules (see above)
+    // The step when it began to ask (rule 4).
+    std::uint64_t askedAt = 0;
+    // How long it has stood still at its stop line (rule 3), in steps.
+    int stoodAtLine = 0;
+    // How long it has asked so far, in steps (the watchdog).
+    int waited = 0;
+    bool wayClear = true; // rule 2 holds
+};
+
+// What the rules of one zone say about one car.
+struct ZoneVerdict {
+    // True if the car may drive on into the zone. Always true for a car that
+    // does not ask yet, and for a committed car.
+    bool mayEnter = true;
+    // True if it may enter only because the watchdog let it skip rule 3.
+    bool byWatchdog = false;
+};
+
+// Judges every car at one zone in one step. Entry k of the result is the
+// verdict for cars[k].
+//
+// The cars that ask and have not committed are judged in line order (rule
+// 4). So two cars that conflict never both get to go in the same step. A
+// car whose front bumper is past its stop line counts as in the zone (rule
+// 1), even if it has not committed: it rolled past the line while it
+// braked. Such a car is first in the line, so it never waits for a car
+// that waits for it.
+//
+// A car in a group may be let in here but held by another zone of its
+// group. It still keeps its place in this zone's line, so it gets its turn
+// once the other zone lets it go.
+[[nodiscard]] std::vector<ZoneVerdict> judgeZone(std::span<const ZoneCar> cars);
+
+// --- One car's pass through a group -----------------------------------------------
+
+// What a car remembers about its group of zones, from step to step.
+struct JunctionPass {
+    std::optional<std::size_t> zone; // the group's first zone. std::nullopt with no zone ahead.
+    bool asking = false;
+    std::uint64_t askedAt = 0;
+    // The zones it has committed to. Empty while it has not committed.
+    std::vector<std::size_t> committedTo;
+    int stoodAtLine = 0;
+    bool timedOut = false; // the watchdog let it in on this pass
+};
+
+// What a car sees of its group in one step.
+struct PassView {
+    std::span<const ZonePass> group; // its group (see groupSize()), empty if none
+    float toLine = 0.0F;             // from its front bumper to its stop line, meters
+    float speed = 0.0F;              // meters per second, forward
+};
+
+// Moves a car's pass on by one step, before the rules judge it.
+// - A committed car stays committed while the group's first zone is one it
+//   committed to. Every zone of its group then counts as committed: the car
+//   has no room to stop before any of them.
+// - Any other new first zone starts a new pass.
+// - It notes when the car begins to ask, and how long it has stood at its
+//   stop line. `step` is the traffic's step count, for rule 4.
+// - No zone ahead clears the pass.
+void notePass(JunctionPass& pass, const PassView& view, std::uint64_t step);
+
+// True if the car is committed: it never stops for these rules.
+[[nodiscard]] inline bool isCommitted(const JunctionPass& pass) {
+    return !pass.committedTo.empty();
+}
+
+// Takes in what the rules said this step about a car that asks: `mayEnter`
+// is true if every zone of its group let it in, and `byWatchdog` if one did
+// only by the watchdog. A car that may enter and cannot stop before its
+// stop line any more commits to every zone of its group. It returns true
+// when the watchdog let the car in for the first time on this pass, so the
+// caller can count it.
+bool takeVerdict(JunctionPass& pass, std::span<const ZonePass> group, bool mayEnter,
+                 bool byWatchdog, float toLine, float speed);
+
+} // namespace haganav::core

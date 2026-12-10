@@ -10,8 +10,8 @@
 // moves the car, as it moves the player's car.
 //
 // Each car keeps a safe gap to what is ahead of it: other cars, the player
-// and the pedestrians (gap.hpp). The cars do not give way at junctions yet.
-// #199 adds that.
+// and the pedestrians (gap.hpp). At junctions the cars take turns by
+// give-way rules (junctions.hpp).
 //
 // Cars owns the cars and the PhysicsWorld owns their bodies. This class
 // keeps only the AI part of each car, so it gets both as parameters.
@@ -29,6 +29,7 @@
 #include "core/spawn_ring.hpp"
 #include "core/traffic/agent.hpp"
 #include "core/traffic/gap.hpp"
+#include "core/traffic/junctions.hpp"
 #include "core/traffic/routes.hpp"
 
 #include <cstddef>
@@ -36,6 +37,7 @@
 #include <functional>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace haganav::core {
@@ -96,6 +98,16 @@ inline constexpr float kTrafficDespawnSlack = 30.0F; // meters
 // queue can be pushed off its line, and it only drifts out once it drives.
 inline constexpr float kMaxLaneError = 1.5F; // meters
 inline constexpr int kTrafficContactMemorySteps = 2 * kSimHz;
+
+// Two AI cars crash when their boxes touch (World::checkInvariants()). Box2D
+// lets two shapes in contact rest a few millimeters apart, so boxes this
+// close count as touching.
+inline constexpr float kTrafficTouchMargin = 0.05F; // meters
+
+// A crash that the player starts is not the AI's fault. An AI car is
+// excused for this long after the player on foot, the player's car, or
+// another excused AI car touches it. So the excuse spreads down a pile-up.
+inline constexpr int kCrashExcuseSteps = 3 * kSimHz;
 
 // The edges where AI cars may appear: the usable edges (Routes::usable())
 // in the largest group of lanes where a car can drive from any lane to any
@@ -164,8 +176,37 @@ public:
 
     // Call it just after the physics step. It notes which AI cars touch
     // something (PhysicsWorld::touchesAnything()), and which ones that
-    // excuses for being off their lane (see kMaxLaneError).
-    void afterStep(const PhysicsWorld& physics, const Cars& cars);
+    // excuses for being off their lane (see kMaxLaneError). It also finds
+    // the AI cars that touch each other, and which of them crashed (see
+    // crashes()). `player` is the player now, after the step. While the
+    // player drives, `playerCar` is the car, and `player` is not used.
+    void afterStep(const PhysicsWorld& physics, const Cars& cars, const TrafficPerson& player,
+                   std::optional<std::size_t> playerCar);
+
+    // Puts an AI car on `edge`, `station` meters along its lane from the
+    // lane's first point, facing along it, at rest. Its agent's routes come
+    // from `seed`, which also picks its color. It takes the first free slot
+    // of the pool. Like World::placeCar(), it does not check for solids or
+    // other cars. Tests use it to set up a junction. It gives the car's
+    // index, or std::nullopt when the pool is full, or the edge has no lane
+    // path to follow.
+    std::optional<std::size_t> startCar(PhysicsWorld& physics, Cars& cars, std::size_t edge,
+                                        float station, std::uint32_t seed);
+
+    // The junction zones (junctions.hpp).
+    [[nodiscard]] const JunctionZones& zones() const { return zones_; }
+
+    // Each pair of AI cars that crashed in the last step: their boxes touch
+    // (kTrafficTouchMargin), neither is stranded, and no crash excuse covers
+    // either of them (kCrashExcuseSteps). Each pair is (lower index, higher
+    // index), in order.
+    [[nodiscard]] std::span<const std::pair<std::size_t, std::size_t>> crashes() const {
+        return crashes_;
+    }
+    // How many steps ended with two AI cars touching, excused or not.
+    [[nodiscard]] std::uint64_t contactSteps() const { return contactSteps_; }
+    // How many times the junction watchdog let a car in (junctions.hpp).
+    [[nodiscard]] std::uint64_t junctionTimeouts() const { return junctionTimeouts_; }
 
     // --- Questions about car `car`, an index into Cars ---
     // Each one is false for a car that is not an AI car on the streets now.
@@ -192,6 +233,30 @@ private:
         bool offLaneExcused = false;
         // How long the car has stood behind the same obstacle (gap.hpp).
         StandingWait wait;
+        // Its pass through the next group of junction zones (junctions.hpp).
+        JunctionPass pass;
+        // Steps left until a crash is its own fault again (kCrashExcuseSteps).
+        int crashExcuseSteps = 0;
+    };
+
+    // What drive() works out for one car before the junction rules judge it.
+    struct CarStep {
+        std::vector<float> stations; // the agent's path stations
+        // The junction zones on its way (zonesAhead()). The first `group`
+        // of them are its group (groupSize()).
+        std::vector<ZonePass> zones;
+        std::size_t group = 0;
+        float toLine = 0.0F; // from the front bumper to the stop line, meters
+        float rear = 0.0F;   // the rear bumper, meters along the path
+        float speed = 0.0F;  // forward, never below zero
+        // What leaves no room on its way through the group (rule 2).
+        std::optional<Vec2> wayBlocker;
+        bool held = false;       // the junction rules stop it at its stop line
+        bool byWatchdog = false; // a zone let it in only by the watchdog
+
+        [[nodiscard]] std::span<const ZonePass> groupZones() const {
+            return std::span(zones).first(group);
+        }
     };
 
     // The lines where cars may appear: the lane of each edge of
@@ -217,6 +282,25 @@ private:
     // Each AI car's agent picks its input for this step.
     void drive(const PhysicsWorld& physics, const Cars& cars, const TrafficSurroundings& around,
                std::vector<Cars::Driver>& drivers);
+    // Fills in carSteps_[s] for each slot s with an agent that is not
+    // stranded, and moves its junction pass on.
+    void seeJunctions(const PhysicsWorld& physics, const Cars& cars);
+    // Judges each zone with the junction rules. It sets CarStep::held, and
+    // commits the cars that go. A car goes only if every zone of its group
+    // lets it in.
+    void judgeJunctions(const PhysicsWorld& physics, const Cars& cars,
+                        const TrafficSurroundings& around);
+    // The first car or person that leaves no room on the car's way through
+    // its group of zones (rule 2 in junctions.hpp): its center, or
+    // std::nullopt if the way is clear.
+    [[nodiscard]] std::optional<Vec2> wayBlocker(const Slot& slot, const PhysicsWorld& physics,
+                                                 const Cars& cars,
+                                                 const TrafficSurroundings& around,
+                                                 const CarStep& car);
+    // Finds the AI cars that touch, spreads the crash excuses, and lists
+    // the crashes (see afterStep()).
+    void noteCrashes(const Cars& cars, const TrafficPerson& player,
+                     std::optional<std::size_t> playerCar);
     // The nearest thing in the corridor ahead of the car in `slot`, which
     // has an agent. `position` and `now` are the car's.
     [[nodiscard]] std::optional<Obstacle> nearestAhead(const Slot& slot, const Cars& cars,
@@ -233,6 +317,7 @@ private:
     [[nodiscard]] const Slot* slotOf(std::size_t car) const;
 
     Routes routes_;
+    JunctionZones zones_;
     SpawnLines spawnLines_;
     GridIndex<NodeCell> nodes_;
     // Every active car, by place, for the gap keeping.
@@ -241,6 +326,13 @@ private:
     // does not allocate a new list for every car in every step.
     std::vector<std::size_t> nearbyCars_;
     std::vector<Slot> slots_; // in car order, as Cars::trafficCars()
+    // One for each slot. It is kept between steps, so its lists keep their
+    // memory.
+    std::vector<CarStep> carSteps_;
+    std::uint64_t step_ = 0; // how many times drive() ran: the clock of rule 4
+    std::vector<std::pair<std::size_t, std::size_t>> crashes_;
+    std::uint64_t contactSteps_ = 0;
+    std::uint64_t junctionTimeouts_ = 0;
     // Picks where cars appear, their colors and their agents' seeds.
     Mulberry32 rng_{kTrafficSeed};
     bool filled_ = false; // true once the first step filled the pool

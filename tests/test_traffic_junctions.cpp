@@ -1,0 +1,757 @@
+#include "core/camera_rig.hpp"
+#include "core/car.hpp"
+#include "core/collision_map.hpp"
+#include "core/fixed_timestep.hpp"
+#include "core/input.hpp"
+#include "core/map/city_map.hpp"
+#include "core/map/mesh_helpers.hpp"
+#include "core/map/parked_cars.hpp"
+#include "core/map/street_details.hpp"
+#include "core/math.hpp"
+#include "core/player.hpp"
+#include "core/traffic/driver.hpp"
+#include "core/traffic/junctions.hpp"
+#include "core/traffic/lanes.hpp"
+#include "core/traffic/path.hpp"
+#include "core/traffic/routes.hpp"
+#include "core/world.hpp"
+
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <numbers>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+using namespace haganav::core;
+
+namespace {
+
+// --- Tracks for the rules on their own --------------------------------------------
+// The tests of judgeZone() use straight tracks through a junction at (0, 0).
+
+const std::vector<Vec2> kEastbound{{-12.0F, -1.5F}, {12.0F, -1.5F}};
+const std::vector<Vec2> kWestbound{{12.0F, 1.5F}, {-12.0F, 1.5F}}; // 3 m from kEastbound
+const std::vector<Vec2> kNorthbound{{1.5F, -12.0F}, {1.5F, 12.0F}};
+
+// A car that asks to enter. It stands at its stop line, and as a minor car
+// it would have stood there long enough.
+ZoneCar askingCar(std::size_t car, std::vector<Vec2> track, std::size_t fromEdge) {
+    return {.car = car,
+            .fromEdge = fromEdge,
+            .track = std::move(track),
+            .toLine = 0.5F,
+            .speed = 0.0F,
+            .asking = true,
+            .askedAt = 100,
+            .stoodAtLine = kMinorStopSteps};
+}
+
+ZoneCar committedCar(std::size_t car, std::vector<Vec2> track, std::size_t fromEdge) {
+    ZoneCar zoneCar = askingCar(car, std::move(track), fromEdge);
+    zoneCar.toLine = -5.0F;
+    zoneCar.speed = 6.0F;
+    zoneCar.committed = true;
+    return zoneCar;
+}
+
+bool mayEnter(const std::vector<ZoneCar>& cars, std::size_t k) {
+    return judgeZone(cars)[k].mayEnter;
+}
+
+// --- The test city ----------------------------------------------------------------
+
+// Two straight roads cross at (0, 0), inside a square ring road. Each road
+// runs kArm meters from the center to the ring. The bounds reach far past
+// the roads, so the camera can move far enough away that every car and
+// person leaves (see quietWorld()).
+// - `mainRoad`: the east-west road is a 12 m primary road with parked cars.
+//   The other roads are 6 m residential streets.
+// - `southArm`: without it, the center is a T junction with no south arm.
+//   Its north arm is then one way, into the T. So a car on the main road
+//   can only go straight on at the T.
+constexpr float kArm = 80.0F;
+constexpr float kCityHalf = 1000.0F;
+
+enum Node : std::size_t { kCenter, kEast, kNorth, kWest, kSouth, kNe, kNw, kSw, kSe };
+
+Road makeRoad(std::vector<Vec2> points, bool primary) {
+    Road road;
+    road.kind = primary ? "primary" : "residential";
+    road.drivable = true;
+    road.width = primary ? 12.0F : 6.0F;
+    road.points = std::move(points);
+    return road;
+}
+
+CityMap crossCity(bool mainRoad, bool southArm) {
+    CityMap map;
+    map.attribution = "Map data (c) OpenStreetMap contributors, ODbL";
+    map.city.boundsMin = {-kCityHalf, -kCityHalf};
+    map.city.boundsMax = {kCityHalf, kCityHalf};
+    map.graph.nodes = {{0.0F, 0.0F}, {kArm, 0.0F},  {0.0F, kArm},   {-kArm, 0.0F}, {0.0F, -kArm},
+                       {kArm, kArm}, {-kArm, kArm}, {-kArm, -kArm}, {kArm, -kArm}};
+    const auto road = [&map](std::vector<std::size_t> nodes, bool primary, bool twoWay = true) {
+        std::vector<Vec2> points;
+        for (const std::size_t n : nodes) {
+            points.push_back(map.graph.nodes[n]);
+        }
+        const std::size_t index = map.roads.size();
+        map.roads.push_back(makeRoad(std::move(points), primary));
+        for (std::size_t k = 0; k + 1 < nodes.size(); ++k) {
+            const Vec2 a = map.graph.nodes[nodes[k]];
+            const Vec2 b = map.graph.nodes[nodes[k + 1]];
+            const float length = lengthOf(sub(b, a));
+            map.graph.edges.push_back({nodes[k], nodes[k + 1], length, index});
+            if (twoWay) {
+                map.graph.edges.push_back({nodes[k + 1], nodes[k], length, index});
+            }
+        }
+    };
+    road({kWest, kCenter, kEast}, mainRoad);
+    road({kNorth, kCenter}, false, southArm);
+    if (southArm) {
+        road({kSouth, kCenter}, false);
+    }
+    road({kEast, kNe, kNorth, kNw, kWest, kSw, kSouth, kSe, kEast}, false);
+    return map;
+}
+
+// The edge from node `from` to node `to`.
+std::size_t edgeOf(const CityMap& map, std::size_t from, std::size_t to) {
+    for (std::size_t e = 0; e < map.graph.edges.size(); ++e) {
+        if (map.graph.edges[e].from == from && map.graph.edges[e].to == to) {
+            return e;
+        }
+    }
+    FAIL("no such edge");
+    return 0;
+}
+
+// The routes the World builds for the map, with the same parked cars.
+Routes routesOf(const CityMap& map) {
+    const std::vector<ParkedCar> parked =
+        placeParkedCars(map, makeCollisionMap(map, {}), kCarHalfSize, kParkedCarSeed);
+    return {map, buildLanes(map, parked, kCarHalfSize)};
+}
+
+// The unit vector from the center out along the arm to `arm`.
+Vec2 armDirection(const CityMap& map, std::size_t arm) {
+    const Vec2 out = map.graph.nodes[arm];
+    return scaled(out, 1.0F / lengthOf(out));
+}
+
+// How far the front bumper of a car on the arm to `arm`, driving in to the
+// center, is from the center, along the arm.
+float frontFromCenter(const World& world, const CityMap& map, std::size_t car, std::size_t arm) {
+    return dot(world.carPosition(car), armDirection(map, arm)) - kCarHalfSize.x;
+}
+
+// The station on the lane of `edge` whose stop line is `toLine` meters
+// ahead of the front bumper. The lane runs straight in to the center.
+float stationBeforeLine(const Routes& routes, const JunctionZone& center, std::size_t edge,
+                        float toLine) {
+    const std::optional<LaneTrim> trim = routes.trim(edge);
+    REQUIRE(trim);
+    const float lineToEnd = center.radius + kStopLineGap - routes.setback(kCenter);
+    return trim->end - lineToEnd - toLine - kCarHalfSize.x;
+}
+
+// A world on the map with no AI cars and no people, the player off the
+// roads, and the camera high over the center. The first step fills the
+// pools. The camera then moves far away for one step, so that every car
+// and person leaves. Back over the center, new cars and people may only
+// appear in the spawn rings, which are farther out than any road.
+void quiet(World& world) {
+    world.setFreeCamera(true);
+    world.placePlayer({kArm / 2.0F, kArm / 2.0F}); // in the north-east block
+    world.update(InputState{});
+    world.placeCamera({kCityHalf, kCityHalf}, kCameraMaxDistance);
+    world.update(InputState{});
+    world.placeCamera({0.0F, 0.0F}, kCameraMaxDistance);
+    world.update(InputState{});
+    REQUIRE(world.activeTrafficCount() == 0);
+    REQUIRE(world.activePedestrianCount() == 0);
+}
+
+float speedOf(const World& world, std::size_t car) {
+    return lengthOf(sub(world.carPosition(car), world.previousCarPosition(car))) /
+           static_cast<float>(kSimStepSeconds);
+}
+
+TurnedBox carBox(const World& world, std::size_t car) {
+    return {world.carPosition(car), kCarHalfSize, world.carHeading(car)};
+}
+
+// One step. Every broken rule fails the test.
+void stepChecked(World& world) {
+    world.update(InputState{});
+    const std::vector<std::string> broken = world.checkInvariants();
+    CAPTURE(broken);
+    REQUIRE(broken.empty());
+}
+
+} // namespace
+
+// --- Zones and tracks -----------------------------------------------------------------
+
+TEST_CASE("each node with 3 or more arms gets a zone, and the biggest road ranks top") {
+    const CityMap map = crossCity(true, false);
+    const Routes routes = routesOf(map);
+    const JunctionZones zones(map, routes);
+
+    // The T at the center and the three ring nodes where a road ends are
+    // junctions. The corners and the south ring node have only 2 arms.
+    for (const std::size_t node : {kCenter, kEast, kNorth, kWest}) {
+        CAPTURE(node);
+        REQUIRE(zones.zoneOf(node));
+        const JunctionZone& zone = zones.zones()[*zones.zoneOf(node)];
+        CHECK(zone.center.x == map.graph.nodes[node].x);
+        CHECK(zone.center.y == map.graph.nodes[node].y);
+        CHECK(zone.radius >= routes.setback(node) + kZoneMargin);
+    }
+    for (const std::size_t node : {kSouth, kNe, kNw, kSw, kSe}) {
+        CHECK_FALSE(zones.zoneOf(node));
+    }
+    CHECK(zones.zones().size() == 4);
+    CHECK_FALSE(zones.zoneOf(map.graph.nodes.size()));
+
+    // At the center, the primary road ranks top. The north arm is minor.
+    const JunctionZone& center = zones.zones()[*zones.zoneOf(kCenter)];
+    const int primary = streetStyle(map.roads[0]).rank;
+    CHECK(center.topRank == primary);
+    CHECK(zones.rankOf(edgeOf(map, kEast, kCenter)) == primary);
+    CHECK(zones.rankOf(edgeOf(map, kNorth, kCenter)) < primary);
+
+    // contains() with and without a margin.
+    CHECK(zones.contains({0.0F, 0.0F}));
+    const Vec2 outside{0.0F, center.radius + 1.0F};
+    CHECK_FALSE(zones.contains(outside));
+    CHECK(zones.contains(outside, 2.0F));
+    CHECK_FALSE(zones.contains({kArm / 2.0F, 0.0F}, 2.0F));
+}
+
+TEST_CASE("crossZone finds where a straight path enters and leaves a zone") {
+    const JunctionZone zone{.center = {0.0F, 0.0F}, .radius = 10.0F, .topRank = 0};
+    std::vector<PathPoint> path;
+    for (int x = -30; x <= 30; ++x) {
+        path.push_back({.point = {static_cast<float>(x), 0.0F}, .maxSpeed = 10.0F});
+    }
+    const std::vector<float> stations = pathStations(path);
+    const std::optional<ZoneCrossing> crossing = crossZone(zone, path, stations, 0.0F);
+    REQUIRE(crossing);
+    CHECK(crossing->in == doctest::Approx(20.0F).epsilon(0.01));
+    CHECK(crossing->out == doctest::Approx(40.0F).epsilon(0.01));
+    // Past the zone there is no stretch left. A path that starts inside it
+    // enters at its first point.
+    CHECK_FALSE(crossZone(zone, path, stations, 41.0F));
+    const std::vector<PathPoint> inside(path.begin() + 25, path.end());
+    const std::optional<ZoneCrossing> fromInside =
+        crossZone(zone, inside, pathStations(inside), 0.0F);
+    REQUIRE(fromInside);
+    CHECK(fromInside->in == 0.0F);
+    CHECK(fromInside->out == doctest::Approx(15.0F).epsilon(0.01));
+}
+
+TEST_CASE("zones closer than kChainRoom make one group") {
+    const auto pass = [](std::size_t zone, float in, float out) {
+        return ZonePass{.zone = zone, .crossing = {.in = in, .out = out}, .fromEdge = zone};
+    };
+    CHECK(groupSize({}) == 0);
+    const std::vector<ZonePass> apart{pass(0, 10.0F, 30.0F), pass(1, 30.0F + kChainRoom, 60.0F)};
+    CHECK(groupSize(apart) == 1);
+    const std::vector<ZonePass> close{pass(0, 10.0F, 30.0F),
+                                      pass(1, 30.0F + kChainRoom - 0.5F, 60.0F),
+                                      pass(2, 65.0F, 80.0F), pass(3, 200.0F, 220.0F)};
+    CHECK(groupSize(close) == 3);
+}
+
+TEST_CASE("tracks that cross conflict, and lanes 3 m apart do not") {
+    CHECK(trackGap(kEastbound, kNorthbound) == 0.0F);
+    CHECK(trackGap(kEastbound, kWestbound) == doctest::Approx(3.0F));
+    CHECK(trackGap(kEastbound, kWestbound) > kConflictGap);
+    const std::vector<Vec2> point{{0.0F, 1.0F}};
+    CHECK(trackGap(point, kEastbound) == doctest::Approx(2.5F));
+    CHECK(trackGap({}, kEastbound) > 1000.0F);
+}
+
+// --- The rules on their own -----------------------------------------------------------
+
+TEST_CASE("rule 1: a car waits for a committed car whose track it crosses") {
+    std::vector<ZoneCar> cars{committedCar(0, kEastbound, 10), askingCar(1, kNorthbound, 20)};
+    CHECK_FALSE(mayEnter(cars, 1));
+    // A car on the other lane of the same road does not wait.
+    cars[1] = askingCar(1, kWestbound, 20);
+    CHECK(mayEnter(cars, 1));
+    // A car that comes in on the same lane follows the committed car.
+    cars[1] = askingCar(1, kNorthbound, 10);
+    CHECK(mayEnter(cars, 1));
+    // A committed car is never stopped by these rules.
+    cars[0].wayClear = false;
+    CHECK(mayEnter(cars, 0));
+}
+
+TEST_CASE("rule 2: a car whose way is full waits, and goes once it has room") {
+    std::vector<ZoneCar> cars{askingCar(0, kEastbound, 10)};
+    cars[0].wayClear = false;
+    CHECK_FALSE(mayEnter(cars, 0));
+    cars[0].wayClear = true;
+    CHECK(mayEnter(cars, 0));
+}
+
+TEST_CASE("rule 3: a minor car stands 1 s at its line, then waits for a main-road car") {
+    std::vector<ZoneCar> cars{askingCar(0, kNorthbound, 20)};
+    cars[0].minor = true;
+    cars[0].stoodAtLine = kMinorStopSteps - 1;
+    CHECK_FALSE(mayEnter(cars, 0));
+    cars[0].stoodAtLine = kMinorStopSteps;
+    CHECK(mayEnter(cars, 0));
+
+    // A main-road car 20 m from its line at 8 m/s is 2.5 s away. It does
+    // not ask yet, but the minor car waits for it.
+    ZoneCar main = askingCar(1, kEastbound, 10);
+    main.asking = false;
+    main.toLine = 20.0F;
+    main.speed = 8.0F;
+    cars.push_back(main);
+    CHECK_FALSE(mayEnter(cars, 0));
+    // 4 s away is far enough.
+    cars[1].toLine = 32.0F;
+    CHECK(mayEnter(cars, 0));
+    // A main-road car whose track does not cross is no reason to wait.
+    cars[1].toLine = 20.0F;
+    cars[1].track = kWestbound;
+    cars[0].track = kEastbound;
+    cars[0].fromEdge = 30;
+    CHECK(mayEnter(cars, 0));
+}
+
+TEST_CASE("rule 4: first come, first served, and main-road cars come first") {
+    std::vector<ZoneCar> cars{askingCar(0, kEastbound, 10), askingCar(1, kNorthbound, 20)};
+    cars[0].askedAt = 50;
+    cars[1].askedAt = 40;
+    CHECK_FALSE(mayEnter(cars, 0));
+    CHECK(mayEnter(cars, 1));
+    // A tie goes to the lower car index.
+    cars[1].askedAt = 50;
+    CHECK(mayEnter(cars, 0));
+    CHECK_FALSE(mayEnter(cars, 1));
+    // A minor car that asked first still lets a main-road car go first.
+    cars[0].askedAt = 70;
+    cars[1].minor = true;
+    CHECK(mayEnter(cars, 0));
+    CHECK_FALSE(mayEnter(cars, 1));
+}
+
+TEST_CASE("rule 4: a car does not jump the line while the car ahead waits for another") {
+    // Car 1 asked first, but it must wait for committed car 0. Car 2 does
+    // not cross car 0, but it crosses car 1. It waits for its turn.
+    std::vector<ZoneCar> cars{committedCar(0, kEastbound, 10), askingCar(1, kNorthbound, 20),
+                              askingCar(2, kWestbound, 30)};
+    cars[1].askedAt = 10;
+    cars[2].askedAt = 20;
+    CHECK_FALSE(mayEnter(cars, 1));
+    CHECK_FALSE(mayEnter(cars, 2));
+    // Once car 1 has gone through, car 2 may go.
+    cars.erase(cars.begin() + 1);
+    CHECK(mayEnter(cars, 1));
+}
+
+TEST_CASE("two cars that conflict never both go in the same step") {
+    for (std::uint64_t first = 0; first < 3; ++first) {
+        for (std::uint64_t second = 0; second < 3; ++second) {
+            std::vector<ZoneCar> cars{askingCar(4, kEastbound, 10), askingCar(2, kNorthbound, 20)};
+            cars[0].askedAt = first;
+            cars[1].askedAt = second;
+            const std::vector<ZoneVerdict> verdicts = judgeZone(cars);
+            CHECK((verdicts[0].mayEnter != verdicts[1].mayEnter));
+        }
+    }
+}
+
+TEST_CASE("a car ahead in the line whose way is full does not hold up the cars behind it") {
+    std::vector<ZoneCar> cars{askingCar(0, kEastbound, 10), askingCar(1, kNorthbound, 20)};
+    cars[0].askedAt = 10;
+    cars[0].wayClear = false;
+    cars[1].askedAt = 20;
+    CHECK_FALSE(mayEnter(cars, 0));
+    CHECK(mayEnter(cars, 1));
+    // But once it is past its line, it is in the way, so the other waits.
+    cars[0].toLine = -1.0F;
+    CHECK_FALSE(mayEnter(cars, 1));
+}
+
+TEST_CASE("a car past its stop line goes before a car that asked earlier") {
+    std::vector<ZoneCar> cars{askingCar(0, kEastbound, 10), askingCar(1, kNorthbound, 20)};
+    cars[0].askedAt = 90;
+    cars[0].toLine = -1.0F;
+    cars[1].askedAt = 10;
+    CHECK(mayEnter(cars, 0));
+    CHECK_FALSE(mayEnter(cars, 1));
+}
+
+TEST_CASE("a car whose route crosses a zone twice does not wait for itself") {
+    std::vector<ZoneCar> cars{askingCar(0, kEastbound, 10), askingCar(0, kNorthbound, 20)};
+    const std::vector<ZoneVerdict> verdicts = judgeZone(cars);
+    CHECK(verdicts[0].mayEnter);
+    CHECK(verdicts[1].mayEnter);
+}
+
+TEST_CASE("the watchdog lets a minor car skip rule 3 after 8 s, but never past a full way") {
+    // A main-road car is always 2 s away, so rule 3 would hold the minor car
+    // forever. The zone is empty.
+    ZoneCar minor = askingCar(0, kNorthbound, 20);
+    minor.minor = true;
+    minor.stoodAtLine = 0; // it was never let stand still at its line
+    ZoneCar main = askingCar(1, kEastbound, 10);
+    main.asking = false;
+    main.toLine = 16.0F;
+    main.speed = 8.0F;
+    std::vector<ZoneCar> cars{minor, main};
+
+    cars[0].waited = kJunctionWatchdogSteps - 1;
+    CHECK_FALSE(mayEnter(cars, 0));
+    cars[0].waited = kJunctionWatchdogSteps;
+    const std::vector<ZoneVerdict> verdicts = judgeZone(cars);
+    CHECK(verdicts[0].mayEnter);
+    CHECK(verdicts[0].byWatchdog);
+
+    // It still never goes into a full way, or into a car in the zone.
+    cars[0].wayClear = false;
+    CHECK_FALSE(mayEnter(cars, 0));
+    cars[0].wayClear = true;
+    cars.push_back(committedCar(2, kWestbound, 30));
+    cars.back().track = kEastbound;
+    CHECK_FALSE(mayEnter(cars, 0));
+
+    // A car that is not minor needs no watchdog.
+    std::vector<ZoneCar> one{askingCar(0, kNorthbound, 20)};
+    one[0].waited = kJunctionWatchdogSteps;
+    CHECK_FALSE(judgeZone(one)[0].byWatchdog);
+}
+
+TEST_CASE("after the watchdog, a minor car takes its place in the line by when it asked") {
+    ZoneCar minor = askingCar(0, kNorthbound, 20);
+    minor.minor = true;
+    minor.askedAt = 10;
+    minor.waited = kJunctionWatchdogSteps;
+    ZoneCar main = askingCar(1, kEastbound, 10);
+    main.askedAt = 500; // it came after the minor car began to wait
+    const std::vector<ZoneCar> cars{minor, main};
+    CHECK(mayEnter(cars, 0));
+    CHECK_FALSE(mayEnter(cars, 1));
+}
+
+// --- One car's pass ------------------------------------------------------------------
+
+TEST_CASE("a car asks within its braking distance plus 5 m, and stands at its line") {
+    const std::vector<ZonePass> group{
+        ZonePass{.zone = 3, .crossing = {.in = 30.0F, .out = 50.0F}, .fromEdge = 7}};
+    JunctionPass pass;
+    const float speed = 10.0F;
+    const float asks = comfortStop(speed) + kAskMargin;
+    notePass(pass, {.group = group, .toLine = asks + 0.5F, .speed = speed}, 1);
+    CHECK(pass.zone == 3U);
+    CHECK_FALSE(pass.asking);
+    notePass(pass, {.group = group, .toLine = asks - 0.5F, .speed = speed}, 2);
+    CHECK(pass.asking);
+    CHECK(pass.askedAt == 2);
+
+    // It stands at its line. Moving off resets the count before 1 s, not after.
+    for (int k = 0; k < kMinorStopSteps - 1; ++k) {
+        notePass(pass, {.group = group, .toLine = 1.0F, .speed = 0.0F}, 3);
+    }
+    CHECK(pass.stoodAtLine == kMinorStopSteps - 1);
+    notePass(pass, {.group = group, .toLine = 0.9F, .speed = 1.0F}, 4);
+    CHECK(pass.stoodAtLine == 0);
+    for (int k = 0; k < kMinorStopSteps + 5; ++k) {
+        notePass(pass, {.group = group, .toLine = 1.0F, .speed = 0.0F}, 5);
+    }
+    CHECK(pass.stoodAtLine == kMinorStopSteps);
+    notePass(pass, {.group = group, .toLine = 0.5F, .speed = 1.0F}, 6);
+    CHECK(pass.stoodAtLine == kMinorStopSteps);
+    CHECK(pass.askedAt == 2); // it still began to ask at step 2
+
+    // No zone ahead ends the pass.
+    notePass(pass, {.group = {}, .toLine = 0.0F, .speed = 1.0F}, 7);
+    CHECK_FALSE(pass.zone);
+    CHECK_FALSE(pass.asking);
+}
+
+TEST_CASE("a car commits to its whole group once it cannot stop, and stays committed") {
+    const std::vector<ZonePass> group{
+        ZonePass{.zone = 3, .crossing = {.in = 10.0F, .out = 30.0F}, .fromEdge = 7},
+        ZonePass{.zone = 4, .crossing = {.in = 33.0F, .out = 50.0F}, .fromEdge = 8}};
+    JunctionPass pass;
+    const float speed = 6.0F;
+    notePass(pass, {.group = group, .toLine = 8.0F, .speed = speed}, 1);
+    REQUIRE(pass.asking);
+    // It may go, but it could still stop: it does not commit yet.
+    CHECK_FALSE(takeVerdict(pass, group, true, false, comfortStop(speed) + 1.0F, speed));
+    CHECK_FALSE(isCommitted(pass));
+    // It may not go: no commit.
+    CHECK_FALSE(takeVerdict(pass, group, false, false, 1.0F, speed));
+    CHECK_FALSE(isCommitted(pass));
+    // It may go, and it can no longer stop at its line.
+    CHECK_FALSE(takeVerdict(pass, group, true, false, comfortStop(speed), speed));
+    REQUIRE(isCommitted(pass));
+    CHECK(pass.committedTo == std::vector<std::size_t>{3, 4});
+
+    // It leaves zone 3. Zone 4 is first now, and it is still committed.
+    const std::vector<ZonePass> rest(group.begin() + 1, group.end());
+    notePass(pass, {.group = rest, .toLine = 5.0F, .speed = speed}, 2);
+    CHECK(isCommitted(pass));
+    // A zone it never committed to starts a new pass.
+    const std::vector<ZonePass> next{
+        ZonePass{.zone = 9, .crossing = {.in = 40.0F, .out = 60.0F}, .fromEdge = 11}};
+    notePass(pass, {.group = next, .toLine = 30.0F, .speed = speed}, 3);
+    CHECK_FALSE(isCommitted(pass));
+    CHECK(pass.zone == 9U);
+}
+
+TEST_CASE("takeVerdict counts a car the watchdog lets in once per pass") {
+    const std::vector<ZonePass> group{
+        ZonePass{.zone = 3, .crossing = {.in = 10.0F, .out = 30.0F}, .fromEdge = 7}};
+    JunctionPass pass;
+    notePass(pass, {.group = group, .toLine = 0.5F, .speed = 0.0F}, 1);
+    CHECK(takeVerdict(pass, group, true, true, 0.5F, 0.0F));
+    CHECK(pass.timedOut);
+    CHECK_FALSE(takeVerdict(pass, group, true, true, 0.5F, 0.0F)); // committed already
+}
+
+// --- In the world -------------------------------------------------------------------------
+
+TEST_CASE("four cars reach a plus junction at once: all get through in 25 s, none touch") {
+    const CityMap map = crossCity(false, true);
+    const Routes routes = routesOf(map);
+    const JunctionZones zones(map, routes);
+    const JunctionZone& center = zones.zones()[*zones.zoneOf(kCenter)];
+    World world(map);
+    quiet(world);
+
+    // Each car stands 20 m before its stop line, on its own arm.
+    std::vector<std::size_t> cars;
+    for (const std::size_t arm : {kEast, kNorth, kWest, kSouth}) {
+        const std::size_t edge = edgeOf(map, arm, kCenter);
+        const std::optional<std::size_t> car = world.startTrafficCar(
+            edge, stationBeforeLine(routes, center, edge, 20.0F), static_cast<std::uint32_t>(arm));
+        REQUIRE(car);
+        cars.push_back(*car);
+    }
+
+    // A car is through once it was in the zone and is then out of it.
+    std::vector<bool> entered(cars.size(), false);
+    std::vector<bool> through(cars.size(), false);
+    for (int step = 0; step < 25 * kSimHz; ++step) {
+        stepChecked(world);
+        for (std::size_t a = 0; a < cars.size(); ++a) {
+            const float distance = lengthOf(world.carPosition(cars[a]));
+            entered[a] = entered[a] || distance < center.radius;
+            through[a] = through[a] || (entered[a] && distance > center.radius + kCarHalfSize.x);
+            for (std::size_t b = a + 1; b < cars.size(); ++b) {
+                CHECK_FALSE(boxTouchesBox(carBox(world, cars[a]), carBox(world, cars[b])));
+            }
+        }
+    }
+    CHECK(std::ranges::all_of(through, [](bool b) { return b; }));
+    CHECK(world.trafficContactSteps() == 0);
+}
+
+TEST_CASE("a car on a minor arm stops at its stop line for 1 s, then goes") {
+    const CityMap map = crossCity(true, false);
+    const Routes routes = routesOf(map);
+    const JunctionZones zones(map, routes);
+    const JunctionZone& center = zones.zones()[*zones.zoneOf(kCenter)];
+    World world(map);
+    quiet(world);
+    const std::size_t edge = edgeOf(map, kNorth, kCenter);
+    const std::optional<std::size_t> car =
+        world.startTrafficCar(edge, stationBeforeLine(routes, center, edge, 15.0F), 1);
+    REQUIRE(car);
+
+    // The stop line lies kStopLineGap before the zone.
+    const float line = center.radius + kStopLineGap;
+    int stood = 0;
+    int longestStand = 0;
+    float standsAt = 0.0F; // where its front bumper stood
+    int step = 0;
+    for (; step < 15 * kSimHz && frontFromCenter(world, map, *car, kNorth) > center.radius;
+         ++step) {
+        stepChecked(world);
+        stood = speedOf(world, *car) < kCarStopSpeed ? stood + 1 : 0;
+        if (stood > 0) {
+            standsAt = frontFromCenter(world, map, *car, kNorth);
+        }
+        longestStand = std::max(longestStand, stood);
+    }
+    CHECK(step < 15 * kSimHz); // it went in the end
+    CHECK(longestStand >= kMinorStopSteps);
+    // It stood with its front bumper at the line, not in the zone.
+    CHECK(standsAt > line - kAtLineReach);
+    CHECK(standsAt < line + kAtLineReach);
+}
+
+TEST_CASE("a car on a minor arm waits for a main-road car about 2 s away") {
+    const CityMap map = crossCity(true, false);
+    const Routes routes = routesOf(map);
+    const JunctionZones zones(map, routes);
+    const JunctionZone& center = zones.zones()[*zones.zoneOf(kCenter)];
+    World world(map);
+    quiet(world);
+    const std::size_t minorEdge = edgeOf(map, kNorth, kCenter);
+    const std::size_t mainEdge = edgeOf(map, kEast, kCenter);
+    const std::optional<std::size_t> minor =
+        world.startTrafficCar(minorEdge, stationBeforeLine(routes, center, minorEdge, 8.0F), 1);
+    const std::optional<std::size_t> main =
+        world.startTrafficCar(mainEdge, stationBeforeLine(routes, center, mainEdge, 55.0F), 2);
+    REQUIRE(minor);
+    REQUIRE(main);
+
+    const float line = center.radius + kStopLineGap;
+    int stood = 0;
+    std::optional<float> mainSecondsAway; // when the minor car had stood 1 s
+    std::optional<int> minorIn;
+    std::optional<int> mainIn;
+    for (int step = 0; step < 20 * kSimHz && !minorIn; ++step) {
+        stepChecked(world);
+        stood = speedOf(world, *minor) < kCarStopSpeed ? stood + 1 : 0;
+        const float mainToLine = frontFromCenter(world, map, *main, kEast) - line;
+        if (stood == kMinorStopSteps) {
+            mainSecondsAway = mainToLine / std::max(speedOf(world, *main), 0.1F);
+        }
+        if (!mainIn && frontFromCenter(world, map, *main, kEast) < center.radius) {
+            mainIn = step;
+        }
+        if (frontFromCenter(world, map, *minor, kNorth) < center.radius) {
+            minorIn = step;
+        }
+    }
+    // The scene works as planned: when the minor car had stood 1 s, the
+    // main-road car was on its way, at most 3 s from the junction.
+    REQUIRE(mainSecondsAway);
+    CAPTURE(*mainSecondsAway);
+    CHECK(*mainSecondsAway > 0.5F);
+    CHECK(*mainSecondsAway < kMainRoadSeconds);
+    // The minor car let it through first.
+    REQUIRE(minorIn);
+    REQUIRE(mainIn);
+    CHECK(*mainIn < *minorIn);
+}
+
+TEST_CASE("a car does not enter the junction while its way out is full") {
+    const CityMap map = crossCity(true, false);
+    const Routes routes = routesOf(map);
+    const JunctionZones zones(map, routes);
+    const JunctionZone& center = zones.zones()[*zones.zoneOf(kCenter)];
+    World world(map);
+    quiet(world);
+
+    // Two parked cars stand on the two lanes out of the T, just past the
+    // zone. The car from the north turns into one of them, either way.
+    std::vector<std::size_t> parked;
+    for (std::size_t i = 0; i < world.carCount() && parked.size() < 2; ++i) {
+        if (!world.carIsTraffic(i) && world.carActive(i)) {
+            parked.push_back(i);
+        }
+    }
+    REQUIRE(parked.size() == 2);
+    std::vector<std::pair<Vec2, float>> homes; // where each parked car stood, and its heading
+    const float past = center.radius + kCarHalfSize.x + 2.0F;
+    for (std::size_t k = 0; k < 2; ++k) {
+        const std::size_t exit = edgeOf(map, kCenter, k == 0 ? kWest : kEast);
+        const float laneY = routes.lanes()[exit].points.front().y;
+        const float x = k == 0 ? -past : past;
+        homes.emplace_back(world.carPosition(parked[k]), world.carHeading(parked[k]));
+        world.placeCar(parked[k], {x, laneY}, k == 0 ? std::numbers::pi_v<float> : 0.0F);
+    }
+
+    const std::size_t edge = edgeOf(map, kNorth, kCenter);
+    const std::optional<std::size_t> car =
+        world.startTrafficCar(edge, stationBeforeLine(routes, center, edge, 10.0F), 1);
+    REQUIRE(car);
+    // It waits at its line for 12 s: longer than the watchdog's 8 s.
+    for (int step = 0; step < 12 * kSimHz; ++step) {
+        stepChecked(world);
+        REQUIRE(frontFromCenter(world, map, *car, kNorth) > center.radius);
+    }
+    CHECK(world.junctionTimeouts() == 0);
+
+    // The parked cars go home. The way is free, and the car goes.
+    for (std::size_t k = 0; k < 2; ++k) {
+        world.placeCar(parked[k], homes[k].first, homes[k].second);
+    }
+    bool entered = false;
+    for (int step = 0; step < 10 * kSimHz && !entered; ++step) {
+        stepChecked(world);
+        entered = frontFromCenter(world, map, *car, kNorth) < center.radius;
+    }
+    CHECK(entered);
+}
+
+TEST_CASE("two AI cars that touch crash, unless the player's car pushed them together") {
+    const CityMap map = crossCity(true, false);
+    const Routes routes = routesOf(map);
+    const auto lineUp = [&map](World& world) {
+        // Two AI cars stand nose to tail on the north arm, 1 cm apart.
+        const std::size_t edge = edgeOf(map, kNorth, kCenter);
+        const std::optional<std::size_t> back = world.startTrafficCar(edge, 20.0F, 1);
+        const std::optional<std::size_t> front =
+            world.startTrafficCar(edge, 20.0F + (2.0F * kCarHalfSize.x) + 0.01F, 2);
+        REQUIRE(back);
+        REQUIRE(front);
+        return std::pair{*back, *front};
+    };
+    const auto crashed = [](const std::vector<std::string>& broken, std::size_t a, std::size_t b) {
+        const std::string rule = "AI cars " + std::to_string(std::min(a, b)) + " and " +
+                                 std::to_string(std::max(a, b)) + " crashed";
+        return std::ranges::find(broken, rule) != broken.end();
+    };
+
+    SUBCASE("on their own, they crash") {
+        World world(map);
+        quiet(world);
+        const auto [back, front] = lineUp(world);
+        world.update(InputState{});
+        CHECK(crashed(world.checkInvariants(), back, front));
+        CHECK(world.trafficContactSteps() == 1);
+    }
+
+    SUBCASE("the player's car touches the back one: both are excused") {
+        World world(map);
+        quiet(world);
+        // The player gets into a parked car.
+        std::optional<std::size_t> parked;
+        for (std::size_t i = 0; i < world.carCount() && !parked; ++i) {
+            if (!world.carIsTraffic(i) && world.carActive(i)) {
+                parked = i;
+            }
+        }
+        REQUIRE(parked);
+        world.placePlayer(
+            add(world.carPosition(*parked), {0.0F, kCarHalfSize.y + kPlayerRadius + 0.3F}));
+        // E does nothing in the free camera, so the camera follows the
+        // player for this step. It stays high up, so no car or person
+        // appears near the center.
+        world.setFreeCamera(false);
+        InputState enter;
+        enter.enterExit = true;
+        world.update(enter);
+        world.setFreeCamera(true);
+        REQUIRE(world.playerCar() == parked);
+
+        const auto [back, front] = lineUp(world);
+        // The player's car stands just behind the back car, facing it.
+        const Vec2 behind = add(world.carPosition(back), {0.0F, (2.0F * kCarHalfSize.x) + 0.01F});
+        world.placeCar(*parked, behind, world.carHeading(back));
+        world.update(InputState{});
+        const std::vector<std::string> broken = world.checkInvariants();
+        CAPTURE(broken);
+        CHECK_FALSE(crashed(broken, back, front));
+        CHECK(world.trafficContactSteps() == 1);
+    }
+}
