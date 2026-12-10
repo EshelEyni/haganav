@@ -697,10 +697,11 @@ void Cars::limitApproaches(std::span<const Vec2> centers, float radius, std::spa
         for (const std::size_t j : leaners) {
             const Vec2 away{centers[k].x - centers[j].x, centers[k].y - centers[j].y};
             const float distance = std::hypot(away.x, away.y);
-            // A circle is no stop for itself. "Not within" also skips a NaN
-            // distance. A distance of 0 has no direction: Box2D pushes two
-            // circles on the very same spot apart.
-            if (j == k || !(distance > 0.0F && distance <= leanReach)) {
+            // A circle is no stop for itself. A distance of 0 has no
+            // direction: Box2D pushes two circles on the very same spot
+            // apart. A NaN distance fails both compares, so it is skipped.
+            const bool inWay = j != k && distance > 0.0F && distance <= leanReach;
+            if (!inWay) {
                 continue;
             }
             // The same rule as for a car: close the gap, and no more.
