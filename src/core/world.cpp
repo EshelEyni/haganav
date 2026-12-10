@@ -492,7 +492,9 @@ void World::controlPlayer(Vec2 walk, bool run) {
     // test without this, the player walked a parked car 14 m in 3 s.
     // The limit also needs the solids next to the player. Box2D slides the
     // player along a wall it touches, and that slide can turn it into a car
-    // that stands where the gap between them closes up (#225).
+    // that stands where the gap between them closes up (#225). Making the
+    // player a Box2D bullet would not stop that: Box2D never sweeps a bullet
+    // against another bullet, and every car is one.
     const std::vector<NearSolid> solids =
         physics_.solidsNear(playerPosition_, kPlayerRadius, kSolidLookout);
     const Vec2 control = cars_.limitApproach(

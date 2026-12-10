@@ -147,9 +147,10 @@ Vec2 limitAgainst(std::span<const TurnedBox> near, std::span<const NearSolid> so
     // Box2D slides a body along each solid it touches as it steps: it takes
     // away the speed into the solid, and keeps the rest. That slide can head
     // into a car beside the circle, even after the cut for that car (#225).
-    // A runner slid 10 cm into a car that was 4 cm away. So the solids get
-    // the same cut as the cars, with the same rule. A velocity that already
-    // obeys every stop is one that Box2D's slide leaves alone.
+    // A runner 4 cm from a car slid 10 cm toward it in one step, and sank
+    // 6 cm in. So the solids get the same limit as the cars, with the same
+    // rule. A velocity that already obeys every stop is one that Box2D's
+    // slide leaves alone.
     for (const NearSolid& solid : solids) {
         stops.push_back({.out = solid.out, .allowed = std::max(solid.gap, 0.0F) / dt});
     }

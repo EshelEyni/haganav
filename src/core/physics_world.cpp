@@ -401,7 +401,7 @@ std::vector<NearSolid> PhysicsWorld::solidsNear(Vec2 center, float radius, float
         const Vec2 away{s.center.x - nearest.x, s.center.y - nearest.y};
         const float distance = std::hypot(away.x, away.y);
         const float gap = distance - s.radius;
-        // "Not above 0" also skips NaN.
+        // Every compare with NaN is false, so a NaN distance is skipped too.
         if (distance > 0.0F && gap <= s.margin) {
             s.found->push_back({.out = {away.x / distance, away.y / distance}, .gap = gap});
         }
