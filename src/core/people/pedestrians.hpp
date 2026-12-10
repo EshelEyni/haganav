@@ -102,15 +102,20 @@ inline constexpr float kSidewalkReach = 0.8F; // meters
 inline constexpr float kDespawnSlack = 10.0F; // meters
 
 // No car may sink into a person by more than kCarOverlapTolerance. But the
-// player's car can throw a person into another car, or squeeze them against
-// one. A person is a light Box2D circle, and Box2D sweeps a person only
-// against walls. So the person can sink deep into the other car: 22 cm in a
-// test. The player started that pile-up, so it is not the other car's
-// fault. AI cars get the same excuse for a crash (kCrashExcuseSteps).
-// For this long after the player's car touches a person, the other cars may
-// sink into them. The player's car itself may not. It is a bullet, so it
-// stops at the person's side.
-inline constexpr int kPlayerHitExcuseSteps = 3 * kSimHz;
+// player's car can push a person into another car. A person is light, and
+// Box2D lets a light body squeezed between two heavy cars sink into one of
+// them: 29 cm in a test. The player started that pile-up, so it is not the
+// other car's fault. AI cars get a similar excuse for a crash
+// (kCrashExcuseSteps). For this long after the moving player's car touches a
+// person, the other cars may sink into them. The player's car itself may not.
+// It is a bullet, so it stops at the person's side.
+// The time is short on purpose. The brain sets each person's velocity again
+// in every step, so a person never flies on once the car lets go. In tests the
+// deep sink ended at most one step after the last touch, so 0.5 s leaves
+// plenty of room. A longer time would hide real faults. A person the car
+// knocks down lies on the road for kDownSeconds (3 s). An AI car that presses
+// them into a parked car then must still be reported.
+inline constexpr int kPlayerHitExcuseSteps = kSimHz / 2;
 
 class Pedestrians {
 public:
@@ -203,9 +208,10 @@ public:
     void afterStep(const PhysicsWorld& physics, std::span<const CarView> cars, float dt);
 
     // Call it just after afterStep(). `playerCar` is the box of the car the
-    // player drives, or std::nullopt on foot. Each active person that the
-    // box touches, within kKnockTouchMargin, gets kPlayerHitExcuseSteps.
-    // For everyone else, the count runs down by one step.
+    // player drives, if it moved in this step. Pass std::nullopt on foot or
+    // for a car that stood still. Each active person that the box touches,
+    // within kKnockTouchMargin, gets kPlayerHitExcuseSteps. For everyone
+    // else, the count runs down by one step.
     void notePlayerCar(const std::optional<TurnedBox>& playerCar);
 
     // How many knockdowns there have been since the pool was made.
@@ -237,7 +243,7 @@ public:
     // True if person `i` is farther than the despawn distance plus
     // kDespawnSlack from the center of the last step's spawn ring.
     [[nodiscard]] bool pastDespawn(std::size_t i) const;
-    // True if the player's car touched active person `i` in the last
+    // True if the moving player's car touched active person `i` in the last
     // kPlayerHitExcuseSteps steps (see notePlayerCar()). Then other cars
     // may sink into them, but the player's car still may not.
     [[nodiscard]] bool hitByPlayer(std::size_t i) const;
@@ -267,7 +273,7 @@ private:
         bool knocked = false;
         int knockStepsLeft = 0; // until the next knockdown may happen
         // Steps left in which other cars may sink into the person, after
-        // the player's car touched them (kPlayerHitExcuseSteps).
+        // the moving player's car touched them (kPlayerHitExcuseSteps).
         int playerHitStepsLeft = 0;
     };
 

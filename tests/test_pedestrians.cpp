@@ -24,6 +24,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <numbers>
 #include <optional>
 #include <span>
 #include <string>
@@ -1173,35 +1174,38 @@ float depthInto(const World& world, std::size_t i, std::size_t person) {
 
 } // namespace
 
-TEST_CASE("the player's car throws or squeezes a person into an AI car: that fails no rule") {
-    // The run of #228: the player's car hit a person at 11 m/s and threw
+TEST_CASE("the player's car pushes a person into an AI car: that fails no rule") {
+    // The run of #228: the player's car hit a person at 11 m/s and pushed
     // them against the side of an AI car that drove on at 6.8 m/s. A person
     // is light, so they sank into the AI car deeper than
     // kCarOverlapTolerance. The player started that pile-up, so it must not
     // fail the run.
     // `gap` is how far from the AI car's left side the person stands. At
-    // 2 cm the player's car squeezes them against it. At 1 m it throws them
-    // into it.
-    for (const float gap : {0.02F, 1.0F}) {
+    // 2 cm the player's car squeezes them against it at once. At 1 m it
+    // first pushes them across the gap. `hit` is the player's car's speed:
+    // as in #228, and nearly as fast as a car goes.
+    for (int run = 0; run < 4; ++run) {
+        const float gap = run < 2 ? 0.02F : 1.0F;
+        const float hit = run % 2 == 0 ? 11.0F : 20.0F;
         CAPTURE(gap);
+        CAPTURE(hit);
         const CityMap map = gridCity();
         World world(map);
         const PileUp scene = startPileUp(world, map);
         const std::uint64_t knocksBefore = world.knockdowns();
         // The person stands beside the middle of the AI car's left side.
-        // The player's car comes at them from the left at 11 m/s, square to
-        // the AI car's side, with its bumper 0.3 m from them.
+        // The player's car comes at them from the left, square to the AI
+        // car's side, with its bumper 0.3 m from them.
         const Vec2 at = besideCar(world, scene.ai, kCarHalfSize.y + kPedestrianRadius + gap);
         world.placePedestrian(scene.person, at);
         const Vec2 left = leftOf(world, scene.ai);
         const float back = kPedestrianRadius + 0.3F + kCarHalfSize.x;
         aimCar(world, scene.car, {at.x + (left.x * back), at.y + (left.y * back)},
-               {-left.x, -left.y}, 11.0F);
+               {-left.x, -left.y}, hit);
         float aiDepth = 0.0F;
         float playerDepth = 0.0F;
         for (int step = 0; step < 2 * kSimHz; ++step) {
-            const std::vector<std::string> broken =
-                stepPileUp(world, scene, holdSpeed(world, 11.0F));
+            const std::vector<std::string> broken = stepPileUp(world, scene, holdSpeed(world, hit));
             CAPTURE(step);
             CAPTURE(broken);
             REQUIRE(broken.empty());
@@ -1236,12 +1240,26 @@ TEST_CASE("an AI car that sinks into a person on its own is still reported") {
     SUBCASE("the player's car never touched them") {
         CHECK(sinkInto(scene.ai));
     }
-    SUBCASE("the excuse after a touch of the player's car lasts 3 s") {
-        // The person stands 2 cm off the left side of the player's car,
-        // which stands still. That is close enough to count as a touch.
+    SUBCASE("the player's car stands still: no excuse") {
+        // The person stands 2 cm off the left side of the player's car. That
+        // is close enough to count as a touch, but the car pushed nobody.
         world.placePedestrian(
             scene.person, besideCar(world, scene.car, kCarHalfSize.y + kPedestrianRadius + 0.02F));
         (void)stepPileUp(world, scene, InputState{});
+        CHECK(sinkInto(scene.ai));
+    }
+    SUBCASE("the excuse after a touch of the moving player's car lasts 0.5 s") {
+        // The person stands 2 cm ahead of the player's car, which rolls into
+        // them at 1 m/s for one step. Then it stops again.
+        const Vec2 spot = world.carPosition(scene.car);
+        const float heading = world.carHeading(scene.car);
+        const Vec2 ahead{std::cos(heading), std::sin(heading)};
+        const float reach = kCarHalfSize.x + kPedestrianRadius + 0.02F;
+        world.placePedestrian(scene.person,
+                              {spot.x + (ahead.x * reach), spot.y + (ahead.y * reach)});
+        aimCar(world, scene.car, spot, ahead, 1.0F);
+        (void)stepPileUp(world, scene, InputState{});
+        world.placeCar(scene.car, spot, heading);
         // From then on the person stands across the street, clear of every
         // car: 13 m right of the player's car, at x = 5.
         const Vec2 clear = besideCar(world, scene.car, -13.0F);
@@ -1249,7 +1267,7 @@ TEST_CASE("an AI car that sinks into a person on its own is still reported") {
             world.placePedestrian(scene.person, clear);
             (void)stepPileUp(world, scene, InputState{});
         }
-        // In the last step of the 3 s, the AI car may sink into them. The
+        // In the last step of the excuse, the AI car may sink into them. The
         // player's car may not.
         CHECK_FALSE(sinkInto(scene.ai));
         CHECK(sinkInto(scene.car));
@@ -1258,4 +1276,72 @@ TEST_CASE("an AI car that sinks into a person on its own is still reported") {
         (void)stepPileUp(world, scene, InputState{});
         CHECK(sinkInto(scene.ai));
     }
+}
+
+TEST_CASE("an AI car that presses a knocked-down person into a parked car is reported") {
+    // The player's car knocks a person down, so they lie on the road for
+    // kDownSeconds (3 s). The excuse ends long before they get up. An AI car
+    // that presses them into a parked car after that is the AI car's fault.
+    const CityMap map = gridCity();
+    World world(map);
+    const PileUp scene = startPileUp(world, map);
+    const std::string rule = "a car sinks into pedestrian " + std::to_string(scene.person);
+
+    // The player's car waits off the street, facing north. The person stands
+    // 0.3 m ahead of it, and it hits them at 11 m/s. Once they are down, the
+    // car goes back 20 m and stops, so it touches them no more.
+    const Vec2 spot = world.carPosition(scene.car);
+    const float heading = world.carHeading(scene.car);
+    const Vec2 ahead{std::cos(heading), std::sin(heading)};
+    const float reach = kCarHalfSize.x + kPedestrianRadius + 0.3F;
+    world.placePedestrian(scene.person, {spot.x + (ahead.x * reach), spot.y + (ahead.y * reach)});
+    aimCar(world, scene.car, spot, ahead, 11.0F);
+    int sinceHit = 0; // steps
+    while (world.pedestrianState(scene.person) != WalkerState::Down) {
+        REQUIRE(sinceHit < kSimHz / 2);
+        REQUIRE(stepPileUp(world, scene, InputState{}).empty());
+        ++sinceHit;
+    }
+    world.placeCar(scene.car, {spot.x - (ahead.x * 20.0F), spot.y - (ahead.y * 20.0F)}, heading);
+    // They lie there for 1 s: twice as long as the excuse lasts, and well
+    // within kDownSeconds.
+    for (int step = 0; step < kSimHz; ++step) {
+        REQUIRE(stepPileUp(world, scene, InputState{}).empty());
+        ++sinceHit;
+    }
+    REQUIRE(world.pedestrianState(scene.person) == WalkerState::Down);
+
+    // The person now lies on the AI car's lane, 0.3 m ahead of its front
+    // bumper. A parked car stands across the lane just past them. The AI
+    // car cannot stop in 0.3 m, so it presses them into the parked car.
+    std::optional<std::size_t> parked;
+    for (std::size_t i = 0; i < world.carCount() && !parked; ++i) {
+        if (!world.carIsTraffic(i) && i != scene.car &&
+            distanceBetween(world.carPosition(i), world.carPosition(scene.ai)) > 50.0F) {
+            parked = i;
+        }
+    }
+    REQUIRE(parked);
+    const Vec2 front = world.carPosition(scene.ai);
+    const float aiHeading = world.carHeading(scene.ai);
+    const Vec2 way{std::cos(aiHeading), std::sin(aiHeading)};
+    const float toPerson = kCarHalfSize.x + 0.3F + kPedestrianRadius;
+    const Vec2 lying{front.x + (way.x * toPerson), front.y + (way.y * toPerson)};
+    world.placePedestrian(scene.person, lying);
+    const float toParked = kPedestrianRadius + 0.02F + kCarHalfSize.y;
+    world.placeCar(*parked, {lying.x + (way.x * toParked), lying.y + (way.y * toParked)},
+                   aiHeading + (std::numbers::pi_v<float> / 2.0F));
+    const float speed = carSpeed(world, scene.ai);
+    MESSAGE("the AI car comes at " << speed << " m/s, " << sinceHit << " steps after the hit");
+    bool reported = false;
+    float deepest = 0.0F;
+    for (int step = 0; step < kSimHz / 2 && !reported; ++step) {
+        const std::vector<std::string> broken = stepPileUp(world, scene, InputState{});
+        reported = std::ranges::find(broken, rule) != broken.end();
+        deepest = std::max({deepest, depthInto(world, scene.ai, scene.person),
+                            depthInto(world, *parked, scene.person)});
+    }
+    MESSAGE("deepest sink: " << deepest << " m");
+    CHECK(speed > 5.0F);
+    CHECK(reported);
 }
