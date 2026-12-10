@@ -38,6 +38,12 @@ constexpr int kMaxFinePieces = 4096;
 
 constexpr float kInfinity = std::numeric_limits<float>::infinity();
 
+// How far outside a road the routes' RoadCover measures. It only needs to
+// tell whether a point is more than kMaxTurnOffRoad outside. A point farther
+// out than the reach measures as just the reach, so the reach must be more.
+constexpr float kCoverReach = 2.0F * kMaxTurnOffRoad; // meters
+static_assert(kCoverReach > kMaxTurnOffRoad);
+
 // + when b points to the left of a.
 float cross(Vec2 a, Vec2 b) {
     return (a.x * b.y) - (a.y * b.x);
@@ -293,25 +299,41 @@ float distanceToLine(Vec2 p, std::span<const Vec2> line) {
     return nearest;
 }
 
-// True when the curve never strays more than kThroughGap from the guide
-// line, and passes within kThroughGap of each of the guide's inner points.
-bool staysNear(const std::array<Vec2, 4>& curve, std::span<const Vec2> guide) {
+// True when the curve never strays more than `gap` from the guide line, and
+// passes within `gap` of each of the guide's inner points.
+bool staysNear(const std::array<Vec2, 4>& curve, std::span<const Vec2> guide, float gap) {
     std::vector<Vec2> samples;
     samples.reserve(static_cast<std::size_t>(kRadiusSamples) + 1);
     for (int k = 0; k <= kRadiusSamples; ++k) {
         samples.push_back(
             bezierAt(curve, static_cast<float>(k) / static_cast<float>(kRadiusSamples)));
     }
-    const auto onGuide = [&](Vec2 p) { return distanceToLine(p, guide) <= kThroughGap; };
-    const auto onCurve = [&](Vec2 p) { return distanceToLine(p, samples) <= kThroughGap; };
+    const auto onGuide = [&](Vec2 p) { return distanceToLine(p, guide) <= gap; };
+    const auto onCurve = [&](Vec2 p) { return distanceToLine(p, samples) <= gap; };
     return std::ranges::all_of(samples, onGuide) &&
            std::ranges::all_of(guide.subspan(1, guide.size() - 2), onCurve);
+}
+
+// The radius of the tightest bend of all the curves, in meters.
+float tightestOf(std::span<const std::array<Vec2, 4>> curves) {
+    float tightest = kInfinity;
+    for (const std::array<Vec2, 4>& curve : curves) {
+        tightest = std::min(tightest, tightestRadius(curve));
+    }
+    return tightest;
+}
+
+// True when no point of the curve's line is more than kMaxTurnOffRoad
+// outside every drivable road. It checks the same points a car follows.
+bool staysOnRoads(const std::array<Vec2, 4>& curve, const RoadCover& cover) {
+    return std::ranges::all_of(curveLine(curve),
+                               [&](Vec2 p) { return cover.outside(p) <= kMaxTurnOffRoad; });
 }
 
 // The curves of a turn, in driving order: from `start`, through the middle
 // point of each one-point lane, to `end`. See turnPath().
 std::vector<std::array<Vec2, 4>> turnCurves(LinePlace start, std::span<const LinePlace> middles,
-                                            LinePlace end) {
+                                            LinePlace end, const RoadCover& cover) {
     const std::array<Vec2, 4> one = turnControls(start, end);
     if (middles.empty()) {
         return {one};
@@ -323,7 +345,7 @@ std::vector<std::array<Vec2, 4>> turnCurves(LinePlace start, std::span<const Lin
         guide.push_back(middle.point);
     }
     guide.push_back(end.point);
-    if (staysNear(one, guide)) {
+    if (staysNear(one, guide, kThroughGap)) {
         return {one};
     }
     // A chain of curves, one from each guide point to the next. At a middle
@@ -339,21 +361,20 @@ std::vector<std::array<Vec2, 4>> turnCurves(LinePlace start, std::span<const Lin
             {.point = middles[i].point, .direction = hasWay ? unit(across) : middles[i].direction});
     }
     places.push_back(end);
-    std::vector<std::array<Vec2, 4>> curves;
-    curves.reserve(places.size() - 1);
+    std::vector<std::array<Vec2, 4>> chain;
+    chain.reserve(places.size() - 1);
     for (std::size_t i = 0; i + 1 < places.size(); ++i) {
-        curves.push_back(turnControls(places[i], places[i + 1]));
+        chain.push_back(turnControls(places[i], places[i + 1]));
     }
-    return curves;
-}
-
-// The radius of the tightest bend of all the curves, in meters.
-float tightestOf(std::span<const std::array<Vec2, 4>> curves) {
-    float tightest = kInfinity;
-    for (const std::array<Vec2, 4>& curve : curves) {
-        tightest = std::min(tightest, tightestRadius(curve));
+    // A chain too tight for a car would lose the turn. But the one curve may
+    // stray a little past kThroughGap and still stay on the asphalt. Then it
+    // is the turn (see kWideThroughGap and kMaxTurnOffRoad). The cheap check
+    // goes first: staysOnRoads() looks at many more points.
+    if (tightestOf(chain) < kMinChainRadius && staysNear(one, guide, kWideThroughGap) &&
+        staysOnRoads(one, cover)) {
+        return {one};
     }
-    return tightest;
+    return chain;
 }
 
 // The same line, with each corner sharper than kSharpTurnDegrees rounded
@@ -432,8 +453,9 @@ float tightestRadius(const std::array<Vec2, 4>& controls) {
 }
 
 Routes::Routes(const CityMap& map, std::vector<Lane> lanes)
-    : lanes_(std::move(lanes)), edges_(map.graph.edges), facts_(edges_.size()),
-      outEdges_(map.graph.nodes.size()), setbacks_(map.graph.nodes.size(), 0.0F) {
+    : lanes_(std::move(lanes)), edges_(map.graph.edges), cover_(map, kCoverReach),
+      facts_(edges_.size()), outEdges_(map.graph.nodes.size()),
+      setbacks_(map.graph.nodes.size(), 0.0F) {
     const std::size_t nodeCount = map.graph.nodes.size();
     std::vector<std::vector<std::size_t>> inEdges(nodeCount);
     std::vector<float> laneLengths(edges_.size(), 0.0F);
@@ -588,7 +610,7 @@ Routes::Routes(const CityMap& map, std::vector<Lane> lanes)
                         middles.push_back(ends[lane].start);
                     }
                     const std::vector<std::array<Vec2, 4>> curves =
-                        turnCurves(ends[e].end, middles, ends[next].start);
+                        turnCurves(ends[e].end, middles, ends[next].start, cover_);
                     const float needed = curves.size() > 1 ? kMinChainRadius : kMinTurnRadius;
                     if (tightestOf(curves) >= needed) {
                         addWay(e, {.to = next, .through = at.through});
@@ -719,7 +741,7 @@ std::vector<PathPoint> turnPath(const Routes& routes, std::size_t inEdge, std::s
     if (turnAngle(in->end.direction, out->start.direction) > kSharpTurn) {
         limit = std::min(limit, kSharpTurnSpeed);
     }
-    return withCaps(chainLine(turnCurves(in->end, middles, out->start)), limit);
+    return withCaps(chainLine(turnCurves(in->end, middles, out->start, routes.cover())), limit);
 }
 
 std::optional<WayOn> pickWayOn(const Routes& routes, std::size_t edge, Mulberry32& rng) {

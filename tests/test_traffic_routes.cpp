@@ -9,6 +9,7 @@
 #include "core/math.hpp"
 #include "core/traffic/lanes.hpp"
 #include "core/traffic/path.hpp"
+#include "core/traffic/road_cover.hpp"
 #include "core/traffic/routes.hpp"
 
 #include <doctest/doctest.h>
@@ -170,6 +171,12 @@ struct ReachReport {
     std::size_t largestSet = 0;         // lanes in the largest strongly connected set
     std::size_t throughLanes = 0;       // one-point lanes on the ways inside that set
     std::size_t cannotReachLargest = 0; // usable lanes with no route into that set
+    // Usable lanes with a real path that the roads join to that set, but
+    // that no route from the set reaches: a turn on the way is no way on.
+    // AI cars appear only in the set, so no car ever drives these lanes.
+    // One-point lanes are not listed: no way ends on one, a car only drives
+    // through them.
+    std::vector<std::size_t> lost;
 };
 
 // Kosaraju's method finds the strongly connected sets: the groups of lanes
@@ -279,67 +286,99 @@ ReachReport reachOf(const Routes& routes) {
     for (std::size_t e = 0; e < count; ++e) {
         report.cannotReachLargest += routes.usable(e) && !reaches[e] ? 1 : 0;
     }
-    return report;
-}
 
-// How far points are outside every drivable road of a map. A grid of square
-// cells lists the road segments near each cell. So a question about a point
-// looks at only a few segments, not at every road in the city.
-class RoadCover {
-public:
-    // `reach` is how far outside a road it still measures.
-    RoadCover(const CityMap& map, float reach) : reach_(reach) {
-        for (const Road& road : map.roads) {
-            if (!road.drivable) {
-                continue;
+    // 4. The lanes a car can get to from the set: a forward search from all
+    // of it, along the ways on.
+    const auto searchFromSet = [&](const auto& nextOf) {
+        std::vector<bool> found(count, false);
+        for (std::size_t e = 0; e < count; ++e) {
+            if (setOf[e] == largest) {
+                found[e] = true;
+                stack.push_back(e);
             }
-            const float half = road.width / 2.0F;
-            const float pad = half + reach;
-            for (std::size_t i = 1; i < road.points.size(); ++i) {
-                const Vec2 a = road.points[i - 1];
-                const Vec2 b = road.points[i];
-                // Every cell a point within `pad` of the segment can be in.
-                for (int x = cellOf(std::min(a.x, b.x) - pad);
-                     x <= cellOf(std::max(a.x, b.x) + pad); ++x) {
-                    for (int y = cellOf(std::min(a.y, b.y) - pad);
-                         y <= cellOf(std::max(a.y, b.y) + pad); ++y) {
-                        cells_[{x, y}].push_back({.a = a, .b = b, .half = half});
-                    }
+        }
+        while (!stack.empty()) {
+            const std::size_t at = stack.back();
+            stack.pop_back();
+            for (const std::size_t to : nextOf(at)) {
+                if (!found[to]) {
+                    found[to] = true;
+                    stack.push_back(to);
                 }
             }
         }
-    }
-
-    // How many meters `p` is outside the nearest drivable road: its distance
-    // to the road's center line, less half the road's width. 0 or less is on
-    // a road. It gives `reach` for a point at least that far from every road.
-    [[nodiscard]] float outside(Vec2 p) const {
-        float nearest = reach_;
-        const auto cell = cells_.find({cellOf(p.x), cellOf(p.y)});
-        if (cell == cells_.end()) {
-            return nearest;
-        }
-        for (const Segment& segment : cell->second) {
-            nearest = std::min(nearest, distanceToSegment(p, segment.a, segment.b) - segment.half);
-        }
-        return nearest;
-    }
-
-private:
-    struct Segment {
-        Vec2 a;
-        Vec2 b;
-        float half = 0.0F; // half the road's width
+        return found;
     };
-    static constexpr float kCellSize = 20.0F; // meters
-
-    static int cellOf(float coordinate) {
-        return static_cast<int>(std::floor(coordinate / kCellSize));
+    const std::vector<bool> reached =
+        searchFromSet([&](std::size_t at) -> const std::vector<std::size_t>& { return ahead[at]; });
+    // 5. The same search on the road graph itself: into every lane open to
+    // AI cars out of the node, but never straight back. It does not care
+    // whether a turn is a way on. Some lanes no car could get to even so,
+    // such as the way out of a dead end. Those are not lost to a turn.
+    const std::vector<bool> inGraph = searchFromSet([&](std::size_t at) {
+        std::vector<std::size_t> next;
+        for (const std::size_t to : routes.outEdges(routes.edges()[at].to)) {
+            if (routes.reverseOf(at) != to && routes.lanes()[to].aiAllowed) {
+                next.push_back(to);
+            }
+        }
+        return next;
+    });
+    for (std::size_t e = 0; e < count; ++e) {
+        const std::optional<LaneTrim> trim = routes.trim(e);
+        const bool realPath = trim && trim->end > trim->start;
+        if (routes.usable(e) && realPath && !reached[e] && inGraph[e]) {
+            report.lost.push_back(e);
+        }
     }
+    return report;
+}
 
-    float reach_;
-    std::map<std::pair<int, int>, std::vector<Segment>> cells_;
-};
+// The four points where streets meet a ring of this radius round (0, 0):
+// east, north, west and south.
+std::array<Vec2, 4> ringArms(float radius) {
+    return {{{radius, 0.0F}, {0.0F, radius}, {-radius, 0.0F}, {0.0F, -radius}}};
+}
+
+// A small roundabout: a one-way ring road round (0, 0), driven
+// counter-clockwise, `width` meters wide. Two-way streets meet it from the
+// east, north, west and south, and run out to 100 m from the center.
+CityMap smallRoundabout(float radius, float width) {
+    const std::array<Vec2, 4> arms = ringArms(radius);
+    CityMap map;
+    for (std::size_t i = 0; i < arms.size(); ++i) {
+        std::vector<Vec2> quarter;
+        for (int k = 0; k <= 6; ++k) {
+            const float angle = (std::numbers::pi_v<float> / 2.0F) *
+                                (static_cast<float>(i) + (static_cast<float>(k) / 6.0F));
+            quarter.push_back({radius * std::cos(angle), radius * std::sin(angle)});
+        }
+        // The ends land exactly on the nodes, so the roads join there.
+        quarter.front() = arms[i];
+        quarter.back() = arms[(i + 1) % arms.size()];
+        addRoad(map, quarter, width, "residential", true);
+    }
+    for (const Vec2 arm : arms) {
+        addRoad(map, {arm, scaled(arm, 100.0F / radius)});
+    }
+    return map;
+}
+
+// A one-way street east along y = 0. Two-way side streets leave it to the
+// north at x = 0, and to the south at x = 3. The 3 m piece of the one-way
+// street between the two junctions is a one-point lane. Every street is
+// `width` meters wide.
+CityMap staggeredJunction(float width) {
+    const Vec2 a{0.0F, 0.0F};
+    const Vec2 b{3.0F, 0.0F};
+    CityMap map;
+    addRoad(map, {{-100.0F, 0.0F}, a}, width, "residential", true);
+    addRoad(map, {a, b}, width, "residential", true);
+    addRoad(map, {b, {100.0F, 0.0F}}, width, "residential", true);
+    addRoad(map, {a, {0.0F, 100.0F}}, width);
+    addRoad(map, {b, {3.0F, -100.0F}}, width);
+    return map;
+}
 
 } // namespace
 
@@ -576,31 +615,15 @@ TEST_CASE("tightestRadius finds a curve's tightest bend, and 0 where the curve t
 }
 
 TEST_CASE("a turn through a small roundabout goes round its island, not across it") {
-    // A one-way ring of radius 8 m round (0, 0), driven counter-clockwise.
-    // Two-way streets meet it from the east, north, west and south. Each
-    // quarter of the ring is about 12.6 m long: shorter than its two 6.5 m
-    // setbacks plus 1 m, so each one is a one-point lane. The ring road is
-    // 6 m wide, so its island has a radius of 5 m.
+    // A ring of radius 8 m. Each quarter of the ring is about 12.6 m long:
+    // shorter than its two 6.5 m setbacks plus 1 m, so each one is a
+    // one-point lane. The ring road is 6 m wide, so its island has a radius
+    // of 5 m.
     constexpr float kRing = 8.0F;
     constexpr float kRingWidth = 6.0F;
     constexpr float kIsland = kRing - (kRingWidth / 2.0F);
-    const std::array<Vec2, 4> arms{{{kRing, 0.0F}, {0.0F, kRing}, {-kRing, 0.0F}, {0.0F, -kRing}}};
-    CityMap map;
-    for (std::size_t i = 0; i < arms.size(); ++i) {
-        std::vector<Vec2> quarter;
-        for (int k = 0; k <= 6; ++k) {
-            const float angle = (std::numbers::pi_v<float> / 2.0F) *
-                                (static_cast<float>(i) + (static_cast<float>(k) / 6.0F));
-            quarter.push_back({kRing * std::cos(angle), kRing * std::sin(angle)});
-        }
-        // The ends land exactly on the nodes, so the roads join there.
-        quarter.front() = arms[i];
-        quarter.back() = arms[(i + 1) % arms.size()];
-        addRoad(map, quarter, kRingWidth, "residential", true);
-    }
-    for (const Vec2 arm : arms) {
-        addRoad(map, {arm, scaled(arm, 100.0F / kRing)});
-    }
+    const std::array<Vec2, 4> arms = ringArms(kRing);
+    const CityMap map = smallRoundabout(kRing, kRingWidth);
     const Routes routes = routesFor(map);
     for (std::size_t i = 0; i < arms.size(); ++i) {
         REQUIRE(lanePath(routes, edgeBetween(map, arms[i], arms[(i + 1) % arms.size()])).size() ==
@@ -638,6 +661,77 @@ TEST_CASE("a turn through a small roundabout goes round its island, not across i
     CHECK(quarters == std::vector<std::size_t>{1, 2, 3});
 }
 
+TEST_CASE("a right turn past a short piece of road is one curve if it stays on the asphalt") {
+    // From the west, the right turn into the south street drives through the
+    // 3 m piece. The piece's middle point is on the one-way street's center
+    // line. But the turn ends in the south street's right lane, west of that
+    // street's center line. So a chain through the middle point would swing
+    // out and back, and bend at about 2 m: too tight (see kMinChainRadius).
+    const Vec2 west{-100.0F, 0.0F};
+    const Vec2 south{3.0F, -100.0F};
+
+    // Streets 6.5 m wide. The one curve passes about 2.9 m from the middle
+    // point: farther than kThroughGap, but within kWideThroughGap. It stays
+    // on the asphalt. So it is the turn.
+    const CityMap wideMap = staggeredJunction(kStreetWidth);
+    const Routes wide = routesFor(wideMap);
+    const std::size_t in = edgeBetween(wideMap, west, {0.0F, 0.0F});
+    const std::size_t piece = edgeBetween(wideMap, {0.0F, 0.0F}, {3.0F, 0.0F});
+    const std::size_t out = edgeBetween(wideMap, {3.0F, 0.0F}, south);
+    REQUIRE(lanePath(wide, piece).size() == 1);
+    const auto way = std::ranges::find(wide.waysOn(in), out, &WayOn::to);
+    REQUIRE(way != wide.waysOn(in).end());
+    REQUIRE(way->through == std::vector<std::size_t>{piece});
+    const std::vector<PathPoint> turn = turnPath(wide, in, out, way->through);
+    checkPath(turn, kSpeedLimitStreet);
+    const Vec2 middle = lanePath(wide, piece).front().point;
+    float gap = kInf;
+    float off = -kInf;
+    for (const PathPoint& p : turn) {
+        gap = std::min(gap, lengthOf(sub(p.point, middle)));
+        off = std::max(off, wide.cover().outside(p.point));
+    }
+    CHECK(gap > kThroughGap);
+    CHECK(gap <= kWideThroughGap);
+    CHECK(off <= kMaxTurnOffRoad);
+
+    // Streets 3 m wide. The one curve now cuts the corner about 0.8 m
+    // outside the roads, past kMaxTurnOffRoad. So there is no right turn.
+    // Straight on is still a way on.
+    const CityMap narrowMap = staggeredJunction(3.0F);
+    const Routes narrow = routesFor(narrowMap);
+    const auto toEdge = [&](std::size_t edge) {
+        return std::ranges::find(narrow.waysOn(in), edge, &WayOn::to) != narrow.waysOn(in).end();
+    };
+    CHECK_FALSE(toEdge(out));
+    CHECK(toEdge(edgeBetween(narrowMap, {3.0F, 0.0F}, {100.0F, 0.0F})));
+}
+
+TEST_CASE("a left turn at a tiny roundabout never passes the island on the wrong side") {
+    // A ring of radius 6.5 m, and a 5 m ring road. From the south, the way
+    // west drives through three quarters of the ring: east, north, then
+    // west. Its chain bends at about 3.9 m, tighter than kMinChainRadius.
+    // The one curve turns straight to the west. It stays within 0.3 m of the
+    // asphalt. But it passes the island on its south-west side, against the
+    // traffic on that quarter of the ring. It strays about 10 m from the
+    // lanes, past kWideThroughGap. So there is no way west.
+    constexpr float kRing = 6.5F;
+    const std::array<Vec2, 4> arms = ringArms(kRing);
+    const CityMap map = smallRoundabout(kRing, 5.0F);
+    const Routes routes = routesFor(map);
+    const std::size_t in = edgeBetween(map, {0.0F, -100.0F}, arms[3]);
+    std::vector<std::size_t> ways;
+    for (const WayOn& way : routes.waysOn(in)) {
+        ways.push_back(way.to);
+    }
+    std::ranges::sort(ways);
+    // The ways east and north still go round the ring.
+    std::vector<std::size_t> roundTheRing{edgeBetween(map, arms[0], {100.0F, 0.0F}),
+                                          edgeBetween(map, arms[1], {0.0F, 100.0F})};
+    std::ranges::sort(roundTheRing);
+    CHECK(ways == roundTheRing);
+}
+
 TEST_CASE("a U-turn through a gap in a median is a way on only when the gap is wide enough") {
     // A divided road: a one-way road east along y = 0, and one west along
     // y = gap. A short one-way link at x = 100 crosses the median. Both its
@@ -663,6 +757,14 @@ TEST_CASE("a U-turn through a gap in a median is a way on only when the gap is w
     REQUIRE(lanePath(narrow, 4).size() == 1);
     REQUIRE(narrow.waysOn(0).size() == 1);
     CHECK(narrow.waysOn(0)[0].to == 1);
+
+    // A 9.5 m gap. The chain bends at about 3.9 m. A car could drive it, but
+    // it would swing too far off its lane. So it is still no way on.
+    const CityMap middleMap = divided(9.5F);
+    const Routes middle = routesFor(middleMap);
+    REQUIRE(lanePath(middle, 4).size() == 1);
+    REQUIRE(middle.waysOn(0).size() == 1);
+    CHECK(middle.waysOn(0)[0].to == 1);
 
     // A 12 m gap. The chain bends at about 5.6 m, so the U-turn is a way on.
     // It passes right through the link's middle point, in the gap.
@@ -1122,4 +1224,24 @@ TEST_CASE("time building the routes for the whole city" * doctest::skip()) {
                              << reach.throughLanes << " one-point lanes driven through inside it; "
                              << reach.cannotReachLargest << " usable lanes cannot reach it");
     CHECK(reach.cannotReachLargest == 0);
+
+    // The lanes no car from the big set can get to. Each line says where the
+    // lane starts and which street it is on, so a reader can find it.
+    float lostLength = 0.0F;
+    for (const std::size_t e : reach.lost) {
+        const LaneTrim trim = routes.trim(e).value_or(LaneTrim{});
+        lostLength += trim.end - trim.start;
+        const Road& road = map.roads[routes.edges()[e].road];
+        const Vec2 from = map.graph.nodes[routes.edges()[e].from];
+        const Vec2 to = map.graph.nodes[routes.edges()[e].to];
+        MESSAGE("lost lane " << e << " from (" << from.x << ", " << from.y << ") to (" << to.x
+                             << ", " << to.y << "), " << trim.end - trim.start << " m, way "
+                             << road.osmId << " '" << road.nameEn << "'");
+    }
+    MESSAGE(reach.lost.size() << " usable lanes (" << lostLength
+                              << " m) cannot be reached from the largest set");
+    // Each of these is behind a turn too tight for a car (see
+    // kMinTurnRadius), often a sharp corner between two streets. A change to
+    // the turns that cuts off more lanes fails here.
+    CHECK(reach.lost.size() <= 31);
 }
