@@ -427,6 +427,9 @@ void Traffic::judgeJunctions(const PhysicsWorld& physics, const Cars& cars,
         // rear bumper once that is farther on.
         const float trackFrom = std::max(crossing.in - kCarHalfSize.x, car.rear);
         const int topRank = zones_.zones()[at.zone].topRank;
+        // The car's line at a later zone of its group lies as far past its
+        // stop line as that zone's edge lies past the first zone's edge.
+        const float toZoneLine = car.toLine + (crossing.in - car.zones.front().crossing.in);
         zoneCars.push_back(
             {.car = slot.car,
              .fromEdge = zonePass.fromEdge,
@@ -437,6 +440,8 @@ void Traffic::judgeJunctions(const PhysicsWorld& physics, const Cars& cars,
              .minor = zonePass.fromEdge && zones_.rankOf(*zonePass.fromEdge) < topRank,
              .asking = pass.asking,
              .committed = isCommitted(pass),
+             .near = at.place == 0 || nearZone(toZoneLine, car.speed),
+             .inside = car.rear >= trackFrom,
              .askedAt = pass.askedAt,
              .stoodAtLine = pass.stoodAtLine,
              .waited = pass.asking ? static_cast<int>(std::min<std::uint64_t>(
@@ -486,12 +491,18 @@ std::optional<Vec2> Traffic::wayBlocker(const Slot& slot, const PhysicsWorld& ph
     if (way.empty()) {
         return std::nullopt;
     }
-    // Anyone on foot on the way. The player in a car is that car.
-    if (!around.playerCar && way.gapTo(around.player.position, around.player.radius)) {
+    // Anyone on foot who stays on the way: they are on it now, and they
+    // will still be on it in a moment (see personLater()). The player in a
+    // car is that car.
+    const auto stays = [&way](const TrafficPerson& person) {
+        return way.gapTo(person.position, person.radius) &&
+               way.gapTo(personLater(person.position, person.velocity), person.radius);
+    };
+    if (!around.playerCar && stays(around.player)) {
         return around.player.position;
     }
     for (const TrafficPerson& person : around.pedestrians) {
-        if (way.gapTo(person.position, person.radius)) {
+        if (stays(person)) {
             return person.position;
         }
     }

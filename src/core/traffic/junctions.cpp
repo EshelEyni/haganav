@@ -341,6 +341,43 @@ std::vector<Vec2> pathStretch(std::span<const PathPoint> path, std::span<const f
 
 // --- Conflicts ------------------------------------------------------------------
 
+bool aheadOnTrack(std::span<const Vec2> track, std::span<const Vec2> other) {
+    if (track.size() < 2 || other.size() < 2) {
+        return false;
+    }
+    // Which way the other track starts: toward its first point that lies at
+    // least a meter on. The points of a track can lie very close together
+    // near its ends, and a tiny step has no clear direction.
+    const Vec2 start = other.front();
+    Vec2 toward = other.back();
+    for (const Vec2 p : other.subspan(1)) {
+        if (lengthOf(sub(p, start)) >= 1.0F) {
+            toward = p;
+            break;
+        }
+    }
+    const Vec2 step = sub(toward, start);
+    const float stepLength = lengthOf(step);
+    if (!(stepLength > 0.0F)) {
+        return false;
+    }
+    // The segment of `track` closest to that start.
+    float closest = kInfinity;
+    Vec2 there;
+    for (std::size_t i = 0; i + 1 < track.size(); ++i) {
+        const float gap = pointToSegment(start, track[i], track[i + 1]);
+        if (gap < closest) {
+            closest = gap;
+            there = sub(track[i + 1], track[i]);
+        }
+    }
+    const float thereLength = lengthOf(there);
+    if (!(closest <= kFollowGap) || !(thereLength > 0.0F)) {
+        return false;
+    }
+    return dot(step, there) >= kFollowCosine * stepLength * thereLength;
+}
+
 float trackGap(std::span<const Vec2> a, std::span<const Vec2> b) {
     if (a.empty() || b.empty()) {
         return kInfinity;
@@ -362,6 +399,21 @@ float trackGap(std::span<const Vec2> a, std::span<const Vec2> b) {
 float comfortStop(float speed) {
     const float v = std::max(speed, 0.0F);
     return v * v / (2.0F * kComfortBrake);
+}
+
+bool nearZone(float toLine, float speed) {
+    const float v = std::max(speed, 0.0F);
+    // A NaN distance fails both tests, so the zone would never judge the
+    // car. Count it as near instead: that only ever makes a car wait.
+    return std::isnan(toLine) ||
+           toLine <= std::max(comfortStop(v) + kAskMargin, v * kMainRoadSeconds);
+}
+
+Vec2 personLater(Vec2 position, Vec2 velocity) {
+    if (!isFinite(velocity)) {
+        return position;
+    }
+    return add(position, scaled(velocity, kWayPersonSeconds));
 }
 
 std::vector<ZoneVerdict> judgeZone(std::span<const ZoneCar> cars) {
@@ -409,10 +461,11 @@ std::vector<ZoneVerdict> judgeZone(std::span<const ZoneCar> cars) {
     });
 
     // Who is in the zone for the car judged now (rule 1). Every committed
-    // car is.
+    // car that is near the zone is. One that is still far gets there later,
+    // and the gap rule keeps it behind a car that went in first.
     std::vector<std::size_t> inZone;
     for (std::size_t k = 0; k < count; ++k) {
-        if (cars[k].committed) {
+        if (cars[k].committed && cars[k].near) {
             inZone.push_back(k);
         }
     }
@@ -420,8 +473,14 @@ std::vector<ZoneVerdict> judgeZone(std::span<const ZoneCar> cars) {
     for (std::size_t place = 0; place < line.size(); ++place) {
         const std::size_t k = line[place];
         const ZoneCar& car = cars[k];
-        const auto conflictsWithK = [&](std::size_t other) { return conflict(k, other); };
-        const bool rule1 = std::ranges::none_of(inZone, conflictsWithK);
+        // Rule 1. A committed car that is already ahead on this car's way,
+        // on the same lane, does not count: this car only follows it.
+        const auto blocksK = [&](std::size_t other) {
+            const ZoneCar& o = cars[other];
+            const bool followed = o.committed && o.inside && aheadOnTrack(car.track, o.track);
+            return !followed && conflict(k, other);
+        };
+        const bool rule1 = std::ranges::none_of(inZone, blocksK);
         const bool rule2 = car.wayClear;
         // Rule 3 for a minor car. An aged minor car skips it (the watchdog).
         // It is still worked out for that car, to tell whether the watchdog
