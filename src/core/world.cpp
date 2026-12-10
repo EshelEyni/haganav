@@ -276,6 +276,13 @@ const Pedestrians& World::people() const {
     return *pedestrians_;
 }
 
+std::optional<TurnedBox> World::playerCarBox() const {
+    if (!playerCar_) {
+        return std::nullopt;
+    }
+    return TurnedBox{cars_.position(*playerCar_), kCarHalfSize, cars_.heading(*playerCar_)};
+}
+
 bool World::insideArea(Vec2 p) const {
     return p.x >= areaMin_.x && p.x <= areaMax_.x && p.y >= areaMin_.y && p.y <= areaMax_.y;
 }
@@ -404,6 +411,9 @@ void World::stepMovers(Vec2 walk, bool run, DriveInput drive) {
             carViews[k].box = {cars_.position(moving[k]), kCarHalfSize, cars_.heading(moving[k])};
         }
         pedestrians_->afterStep(physics_, carViews, kStep);
+        // Who the player's car touches now. Other cars may sink into them
+        // for a while (see kPlayerHitExcuseSteps).
+        pedestrians_->notePlayerCar(playerCarBox());
     }
     if (playerCar_) {
         ridePlayer(*playerCar_);
@@ -805,9 +815,19 @@ void World::checkPedestrians(std::vector<std::string>& broken) const {
     // city has thousands of cars, so all the people are checked in one pass
     // over them (see Cars::overlapDepths()).
     const std::vector<float> depths = cars_.overlapDepths(places, kPedestrianRadius);
+    const std::optional<TurnedBox> playerBox = playerCarBox();
     for (std::size_t k = 0; k < inWorld.size(); ++k) {
+        float depth = depths[k];
+        // The player's car may have thrown this person into another car.
+        // Then only the player's car counts (see kPlayerHitExcuseSteps). The
+        // depth is the same as in Cars::overlapDepth(): the signed distance
+        // is negative inside the box.
+        if (people.hitByPlayer(inWorld[k])) {
+            depth =
+                playerBox ? kPedestrianRadius - signedDistanceToBox(places[k], *playerBox) : 0.0F;
+        }
         // Written as "not within" on purpose: a NaN depth is reported.
-        if (!(depths[k] <= kCarOverlapTolerance)) {
+        if (!(depth <= kCarOverlapTolerance)) {
             broken.push_back("a car sinks into pedestrian " + std::to_string(inWorld[k]));
         }
     }

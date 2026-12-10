@@ -101,6 +101,17 @@ inline constexpr float kSidewalkReach = 0.8F; // meters
 // the step after that pass, and a car can throw them. 10 m is plenty.
 inline constexpr float kDespawnSlack = 10.0F; // meters
 
+// No car may sink into a person by more than kCarOverlapTolerance. But the
+// player's car can throw a person into another car, or squeeze them against
+// one. A person is a light Box2D circle, and Box2D sweeps a person only
+// against walls. So the person can sink deep into the other car: 22 cm in a
+// test. The player started that pile-up, so it is not the other car's
+// fault. AI cars get the same excuse for a crash (kCrashExcuseSteps).
+// For this long after the player's car touches a person, the other cars may
+// sink into them. The player's car itself may not. It is a bullet, so it
+// stops at the person's side.
+inline constexpr int kPlayerHitExcuseSteps = 3 * kSimHz;
+
 class Pedestrians {
 public:
     // A test the world passes in: true if a circle touches a solid, a car
@@ -191,6 +202,12 @@ public:
     // in the step before.
     void afterStep(const PhysicsWorld& physics, std::span<const CarView> cars, float dt);
 
+    // Call it just after afterStep(). `playerCar` is the box of the car the
+    // player drives, or std::nullopt on foot. Each active person that the
+    // box touches, within kKnockTouchMargin, gets kPlayerHitExcuseSteps.
+    // For everyone else, the count runs down by one step.
+    void notePlayerCar(const std::optional<TurnedBox>& playerCar);
+
     // How many knockdowns there have been since the pool was made.
     [[nodiscard]] std::uint64_t knockdowns() const { return knockdowns_; }
 
@@ -220,6 +237,10 @@ public:
     // True if person `i` is farther than the despawn distance plus
     // kDespawnSlack from the center of the last step's spawn ring.
     [[nodiscard]] bool pastDespawn(std::size_t i) const;
+    // True if the player's car touched active person `i` in the last
+    // kPlayerHitExcuseSteps steps (see notePlayerCar()). Then other cars
+    // may sink into them, but the player's car still may not.
+    [[nodiscard]] bool hitByPlayer(std::size_t i) const;
 
 private:
     struct Slot {
@@ -245,6 +266,9 @@ private:
         // of it in the next one.
         bool knocked = false;
         int knockStepsLeft = 0; // until the next knockdown may happen
+        // Steps left in which other cars may sink into the person, after
+        // the player's car touched them (kPlayerHitExcuseSteps).
+        int playerHitStepsLeft = 0;
     };
 
     // The lines where people may appear: every sidewalk and corner link.
