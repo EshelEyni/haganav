@@ -337,6 +337,56 @@ Vec2 moveOnFoot(Walker& walker, const WalkNetwork& network, Vec2 position,
     }
 }
 
+// True in the states where the person means to move along the network. In
+// WaitToCross they stand still on purpose. A dodge is over in a moment, and
+// a knocked person lies still.
+bool wantsToMove(WalkerState state) {
+    return state == WalkerState::Walk || state == WalkerState::Cross ||
+           state == WalkerState::Return;
+}
+
+// Turns a stuck person back (see kStuckSeconds). The clock runs while the
+// person wants to move but stays near `stuckAt`. Headway, or a state where
+// they stand still on purpose, starts the clock again from where they are.
+//
+// Why turn back, and not walk around? The brain only knows the network
+// lines, not the shape of what blocks them. The way back along the line is
+// the one way it knows is free: the person just came along it.
+void turnBackIfStuck(Walker& walker, const WalkNetwork& network, Vec2 position, float dt) {
+    const bool nearSpot = lengthOf(sub(position, walker.stuckAt)) <= kStuckDistance;
+    if (!wantsToMove(walker.state) || !nearSpot) {
+        walker.stuckAt = position;
+        walker.stuckTimer = 0.0F;
+        return;
+    }
+    walker.stuckTimer += dt;
+    if (walker.stuckTimer < kStuckSeconds) {
+        return;
+    }
+    walker.stuckAt = position;
+    walker.stuckTimer = 0.0F;
+    // The same link, the other way. The side step turns round as they walk,
+    // so they keep right again.
+    walker.forward = !walker.forward;
+    const std::span<const WalkLink> links = network.links();
+    if (walker.state == WalkerState::Return && walker.link < links.size()) {
+        // Return aims at one spot beside the line, and that spot may lie
+        // under the very car that holds the person. Then they would never
+        // get there. So they walk on at once, with their place on the side
+        // of the line where they stand now.
+        // On a crossing, Return heads for the nearer curb. After the turn,
+        // the person crosses on to the far curb instead, because the way
+        // to the near one is blocked.
+        const WalkLink& link = links[walker.link];
+        const Vec2 off = sub(position, spotOn(link, walker.station).point);
+        if (lengthOf(off) > 0.0F) {
+            walker.side = angleOf(off);
+        }
+        walker.state = walkStateOn(link);
+        walker.timer = 0.0F;
+    }
+}
+
 // Down and GetUp: the person lies still, then stands up.
 void lieStill(Walker& walker, float dt) {
     walker.timer += dt;
@@ -397,6 +447,7 @@ Vec2 stepWalker(Walker& walker, const WalkNetwork& network, Vec2 position,
         walker.timer = downAmount(walker) * kFallSeconds;
         walker.state = WalkerState::Down;
     }
+    turnBackIfStuck(walker, network, position, dt);
     Vec2 velocity{};
     if (walker.state == WalkerState::Down || walker.state == WalkerState::GetUp) {
         lieStill(walker, dt);

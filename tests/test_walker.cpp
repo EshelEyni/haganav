@@ -383,6 +383,92 @@ TEST_CASE("a person pushed 2 m off the network is back on it within 3 s") {
     }
 }
 
+TEST_CASE("a person held back on their line turns back after 3 s, and walks away") {
+    SUBCASE("on a sidewalk") {
+        const WalkNetwork network = longLine();
+        Person person = personOn(network, 0, 100.0F, true); // at (0, -0.4), walking east
+        // Something they cannot pass stands just ahead, as a car that
+        // stands across the sidewalk. The test holds the body where it is.
+        const Vec2 heldAt = person.position;
+        int steps = 0;
+        while (person.walker.forward && steps < 10 * kStepsPerSecond) {
+            person.step(network);
+            person.position = heldAt;
+            ++steps;
+        }
+        CHECK_FALSE(person.walker.forward);
+        CHECK(static_cast<float>(steps) * kDt >= kStuckSeconds);
+        CHECK(static_cast<float>(steps) * kDt <= kStuckSeconds + (2.0F * kDt));
+        // Let go, they walk back west, the way they came.
+        for (int i = 0; i < 2 * kStepsPerSecond; ++i) {
+            person.step(network);
+        }
+        CHECK(person.walker.state == WalkerState::Walk);
+        CHECK(person.position.x < heldAt.x - 2.0F);
+        CHECK(person.topSpeed <= kPedestrianRunSpeed + kSpeedSlack);
+    }
+    SUBCASE("in Return, when the spot they walk back to is blocked") {
+        const WalkNetwork network = longLine();
+        Person person = personOn(network, 0, 100.0F, true); // at (0, -0.4), walking east
+        person.step(network);
+        // Pushed 0.9 m north, across the line: they walk back to their place
+        // south of it. A car stands in between, so the test holds them.
+        person.position.y += 0.9F;
+        const Vec2 heldAt = person.position;
+        for (int i = 0; i < 10 * kStepsPerSecond && person.walker.forward; ++i) {
+            person.step(network);
+            person.position = heldAt;
+        }
+        // They gave up on that spot. They walk west on the north side.
+        CHECK_FALSE(person.walker.forward);
+        CHECK(person.walker.state == WalkerState::Walk);
+        for (int i = 0; i < 2 * kStepsPerSecond; ++i) {
+            person.step(network);
+            CHECK(person.walker.state == WalkerState::Walk);
+        }
+        CHECK(person.position.x < heldAt.x - 2.0F);
+    }
+    SUBCASE("on a crossing") {
+        const WalkNetwork network = withCrossing();
+        Person person = personOn(network, 1, 5.0F, true); // crossing north
+        REQUIRE(person.walker.state == WalkerState::Cross);
+        const Vec2 heldAt = person.position;
+        for (int i = 0; i < 4 * kStepsPerSecond; ++i) {
+            person.step(network);
+            person.position = heldAt;
+        }
+        CHECK_FALSE(person.walker.forward);
+        // Back to the curb they came from, and on along that sidewalk.
+        for (int i = 0; i < 6 * kStepsPerSecond; ++i) {
+            person.step(network);
+        }
+        CHECK(person.walker.link == 0);
+        CHECK(person.walker.state == WalkerState::Walk);
+        CHECK(person.position.x < -2.0F);
+    }
+}
+
+TEST_CASE("a person who waits at a crossing for a long time is never stuck") {
+    // A wait is on purpose. The person keeps waiting, and crosses once it
+    // is clear.
+    const WalkNetwork network = withCrossing();
+    Person person = personOn(network, 0, 29.0F, true);
+    WalkerSurroundings around;
+    around.crossingClear = false;
+    for (int i = 0; i < 20 * kStepsPerSecond; ++i) {
+        person.step(network, around);
+    }
+    REQUIRE(person.walker.state == WalkerState::WaitToCross);
+    CHECK(person.walker.link == 1);
+    CHECK(person.walker.forward);
+    around.crossingClear = true;
+    for (int i = 0; i < 2 * kStepsPerSecond; ++i) {
+        person.step(network, around);
+    }
+    CHECK(person.walker.state == WalkerState::Cross);
+    CHECK(person.position.y > 1.0F);
+}
+
 TEST_CASE("the same seed gives the same walk") {
     const WalkNetwork network = grid();
     Person a = personOn(network, 0, 5.0F, true, 3);

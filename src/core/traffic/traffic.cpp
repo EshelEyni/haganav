@@ -212,8 +212,8 @@ void Traffic::beforeStep(PhysicsWorld& physics, Cars& cars, SpawnView view,
     drive(physics, cars, around, drivers);
 }
 
-void Traffic::afterStep(const PhysicsWorld& physics, const Cars& cars, const TrafficPerson& player,
-                        std::optional<std::size_t> playerCar) {
+void Traffic::afterStep(const PhysicsWorld& physics, const Cars& cars,
+                        const TrafficSurroundings& around) {
     for (Slot& slot : slots_) {
         if (!slot.agent) {
             continue;
@@ -233,7 +233,7 @@ void Traffic::afterStep(const PhysicsWorld& physics, const Cars& cars, const Tra
             slot.offLaneExcused = true;
         }
     }
-    noteCrashes(cars, player, playerCar);
+    noteCrashes(cars, around);
 }
 
 void Traffic::despawn(PhysicsWorld& physics, Cars& cars, float viewRadius) {
@@ -522,8 +522,7 @@ std::optional<Vec2> Traffic::wayBlocker(const Slot& slot, const PhysicsWorld& ph
     return std::nullopt;
 }
 
-void Traffic::noteCrashes(const Cars& cars, const TrafficPerson& player,
-                          std::optional<std::size_t> playerCar) {
+void Traffic::noteCrashes(const Cars& cars, const TrafficSurroundings& around) {
     crashes_.clear();
     // The AI cars on the streets, by slot.
     std::vector<std::size_t> driving;
@@ -535,19 +534,29 @@ void Traffic::noteCrashes(const Cars& cars, const TrafficPerson& player,
             slot.crashExcuseSteps = 0;
         }
     }
-    // 1. The excuses run down, and the player hands out new ones.
+    // 1. The excuses run down, and the player and the pedestrians hand out
+    // new ones (see kCrashExcuseSteps and kPedestrianCrashExcuseSteps).
+    const std::optional<std::size_t> playerCar = around.playerCar;
     const std::optional<TurnedBox> playerBox =
         playerCar && cars.active(*playerCar) ? std::optional<TurnedBox>{touchBox(cars, *playerCar)}
                                              : std::nullopt;
+    const auto touches = [](const TrafficPerson& person, const TurnedBox& box) {
+        return circleTouchesBox(person.position, person.radius, box);
+    };
     for (const std::size_t s : driving) {
         Slot& slot = slots_[s];
         slot.crashExcuseSteps = std::max(slot.crashExcuseSteps - 1, 0);
         const TurnedBox box = touchBox(cars, slot.car);
         const bool byPlayer =
             playerCar ? (playerBox && *playerCar != slot.car && boxTouchesBox(box, *playerBox))
-                      : circleTouchesBox(player.position, player.radius, box);
+                      : touches(around.player, box);
+        const bool byPedestrian = std::ranges::any_of(
+            around.pedestrians, [&](const TrafficPerson& person) { return touches(person, box); });
         if (byPlayer) {
             slot.crashExcuseSteps = kCrashExcuseSteps;
+        } else if (byPedestrian) {
+            // A short excuse. It never cuts a longer one the car has.
+            slot.crashExcuseSteps = std::max(slot.crashExcuseSteps, kPedestrianCrashExcuseSteps);
         }
     }
     // 2. Every pair of AI cars that touch. Two cars whose centers are
@@ -583,11 +592,15 @@ void Traffic::noteCrashes(const Cars& cars, const TrafficPerson& player,
         }
     }
     // 4. The crashes: neither car is stranded, and neither is excused.
+    // Every slot in `driving` has an agent. The lambda checks it again, so
+    // that clang-tidy can see the optional is never read empty.
+    const auto canCrash = [](const Slot& slot) {
+        return slot.agent && !slot.agent->stranded && slot.crashExcuseSteps == 0;
+    };
     for (const auto& [a, b] : touching) {
         const Slot& first = slots_[a];
         const Slot& second = slots_[b];
-        if (!first.agent->stranded && !second.agent->stranded && first.crashExcuseSteps == 0 &&
-            second.crashExcuseSteps == 0) {
+        if (canCrash(first) && canCrash(second)) {
             crashes_.emplace_back(std::min(first.car, second.car), std::max(first.car, second.car));
         }
     }
