@@ -1,6 +1,7 @@
 #include "core/people/pedestrians.hpp"
 
 #include "core/art/mulberry32.hpp"
+#include "core/collision_map.hpp"
 #include "core/math.hpp"
 #include "core/people/car_awareness.hpp"
 #include "core/people/pedestrian_size.hpp"
@@ -182,6 +183,22 @@ void Pedestrians::afterStep(const PhysicsWorld& physics, std::span<const CarView
     }
 }
 
+void Pedestrians::notePlayerCar(const std::optional<TurnedBox>& playerCar) {
+    for (Slot& slot : slots_) {
+        if (!slot.active) {
+            continue;
+        }
+        // The same margin as for a knock. A car that just pushed a person
+        // rests a few millimeters off them, so an exact touch could miss.
+        if (playerCar &&
+            circleTouchesBox(slot.position, kPedestrianRadius + kKnockTouchMargin, *playerCar)) {
+            slot.playerHitStepsLeft = kPlayerHitExcuseSteps;
+        } else if (slot.playerHitStepsLeft > 0) {
+            --slot.playerHitStepsLeft;
+        }
+    }
+}
+
 bool Pedestrians::crossingClear(std::size_t link, const Lookout& lookout) const {
     const std::span<const WalkLink> links = network_.links();
     if (link >= links.size() || links[link].kind != WalkLinkKind::Crossing) {
@@ -216,6 +233,7 @@ void Pedestrians::despawn(PhysicsWorld& physics, const SpawnRing& ring, float vi
             slot.pushedStepsLeft = 0;
             slot.knocked = false;
             slot.knockStepsLeft = 0;
+            slot.playerHitStepsLeft = 0;
         }
     }
 }
@@ -273,6 +291,7 @@ void Pedestrians::spawn(PhysicsWorld& physics, float inner, float outer, const B
         slot.pushedStepsLeft = 0;
         slot.knocked = false;
         slot.knockStepsLeft = 0;
+        slot.playerHitStepsLeft = 0;
     }
 }
 
@@ -341,6 +360,11 @@ bool Pedestrians::pastDespawn(std::size_t i) const {
     // Written as "not within" on purpose: a NaN distance is reported.
     return slot.active &&
            !(distanceBetween(slot.position, spawnCenter_) <= ring_.despawn + kDespawnSlack);
+}
+
+bool Pedestrians::hitByPlayer(std::size_t i) const {
+    const Slot& slot = slots_.at(i);
+    return slot.active && slot.playerHitStepsLeft > 0;
 }
 
 } // namespace haganav::core

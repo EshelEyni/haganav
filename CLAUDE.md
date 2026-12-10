@@ -198,9 +198,13 @@ A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` ru
     and the `PhysicsWorld` constructor turns it off.
   - It never moves faster than `kCarTopSpeed` + `kCarSpeedTolerance` (30 + 3.5 m/s), measured by the distance it moved in the last step.
   - It never sinks into the player on foot by more than `kCarOverlapTolerance` (5 cm) ("a car sinks into the player").
-    `Cars::overlapDepth()` takes any circle, so pedestrians can use the same check.
+    `Cars::overlapDepth()` takes any circle, so pedestrians use the same check ("a car sinks into pedestrian N").
     Every car is a Box2D bullet, so Box2D sweeps a fast car against moving bodies too, such as a person.
     A car at top speed then stops at a person's side. Box2D does not sweep a bullet against another bullet, so car against car is not swept.
+    A person is light. Box2D lets a light body squeezed between two heavy cars sink into one of them.
+    So the player's car can push a person deep into another car, and the player started that pile-up.
+    For `kPlayerHitExcuseSteps` (0.5 s) after the moving player's car touches a person, only the player's car counts for them.
+    Any other car may sink into them then. The time is short, so an AI car that later presses a knocked-down person is still reported.
   In a city, headless mode also checks the AI cars:
   - At most `kMaxTrafficCars` (40) are active.
   - None is more than `kTrafficDespawnSlack` (30 m) past the despawn distance ("AI car N is past the despawn ring").
