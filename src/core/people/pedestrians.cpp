@@ -121,7 +121,7 @@ void Pedestrians::beforeStep(PhysicsWorld& physics, SpawnView view, const Blocke
     // A person cannot push a car, just as the player cannot. Box2D alone
     // would let a person who walks into a car hold it back, because the
     // brain sets their speed again in every step. Then a moving car can
-    // sink into them.
+    // sink into them. Nor can people push each other into a car (#237).
     limit(places, controls);
     auto control = controls.begin();
     for (Slot& slot : slots_) {

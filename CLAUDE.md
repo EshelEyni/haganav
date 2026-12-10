@@ -212,7 +212,8 @@ A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` ru
     A car that touched something in the last 2 s is excused until it is back on its lane.
   - No two AI cars that are not stranded touch ("AI cars N and M crashed").
     A car is excused for 3 s (`kCrashExcuseSteps`) after the player, the player's car,
-    or another excused AI car touches it. People can nudge a car (#237), and a crowd can push it into the next one.
+    or another excused AI car touches it. Pedestrians cannot push a car, alone or in a line or crowd (#237).
+    But the player on foot can still push a pedestrian into a car (#239).
     So a car is also excused for 0.5 s (`kPedestrianCrashExcuseSteps`) after a pedestrian touches it.
   From the default start, a run of a full cycle must touch a wall on foot and drive a car.
   Otherwise it fails with "the player never touched a solid in a full script cycle"

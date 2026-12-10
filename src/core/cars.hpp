@@ -273,6 +273,15 @@ public:
     // place. Like overlapDepths(), it makes one pass over all the cars, not
     // one for each circle. The world limits all its pedestrians with it.
     // If the spans differ in size, the extra entries are left alone.
+    //
+    // It also keeps the circles from pushing each other into a car (#237).
+    // Box2D lets one circle push another. So a person who walks into the
+    // back of someone at a car's side would push them, and the car, along.
+    // A circle that leans on a car stops the others the way a car does:
+    // they may only close the gap to it. A circle leans if it can reach a
+    // car in this step, or a circle that leans. So a line or a crowd of
+    // people cannot push a car either. The player is not one of the
+    // circles, so the player can still push a person into a car (#239).
     void limitApproaches(std::span<const Vec2> centers, float radius, std::span<Vec2> velocities,
                          float dt) const;
 
