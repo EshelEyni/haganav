@@ -10,8 +10,9 @@
 // path never runs out, and it never grows long.
 //
 // When something knocks the car off its lane, the agent gives up: the car
-// is "stranded". A stranded car holds still, and the world removes it once
-// the player cannot see it (#195).
+// is "stranded". A stranded car holds still. It drives back onto its lane
+// when the way is clear (detour.hpp, #236). Otherwise the world removes it
+// once the player cannot see it (#195).
 //
 // This is pure logic with no raylib and no Box2D.
 
@@ -24,6 +25,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <span>
 #include <vector>
 
 namespace haganav::core {
@@ -106,6 +109,12 @@ struct TrafficAgent {
     bool pathEnds = false;
     bool stranded = false;
     StrandCause strandCause = StrandCause::None; // why `stranded` is true
+    // While the car drives a detour (detour.hpp): the station on the path
+    // where the detour ends. The path is moved to the side before it, and
+    // back on the lane after it. The agent moves it back with the path when
+    // it drops the path behind the car, and clears it once the car's center
+    // is past it.
+    std::optional<float> detourEnd;
 };
 
 // Starts an agent for a car that stands on `edge`, `station` meters along
@@ -140,5 +149,17 @@ struct TrafficAgent {
 //   whose position or motion is not a finite number is stranded too.
 [[nodiscard]] DriveInput stepAgent(TrafficAgent& agent, const Routes& routes, const CarMotion& now,
                                    Vec2 position, float stopDistance);
+
+// How far a car's nose, at `heading`, turns away from the path's direction
+// at `along`, in radians: 0 when it points along the path, pi when it
+// points back.
+[[nodiscard]] float headingError(std::span<const PathPoint> path, float along, float heading);
+
+// Finds the car's spot again after it backed up (detour.hpp). stepAgent()
+// only looks for the car ahead of its last spot, and it moves the path on.
+// This looks behind the spot too, and it leaves the path as it is. It sets
+// `along` and `lateralError`. A stranded agent, or a car it cannot find,
+// stays as it was.
+void trackBackward(TrafficAgent& agent, Vec2 position);
 
 } // namespace haganav::core

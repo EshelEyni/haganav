@@ -11,7 +11,8 @@
 //
 // Each car keeps a safe gap to what is ahead of it: other cars, the player
 // and the pedestrians (gap.hpp). At junctions the cars take turns by
-// give-way rules (junctions.hpp).
+// give-way rules (junctions.hpp). A car drives around a car that stands
+// still for good, and a stranded car drives back onto its lane (detour.hpp).
 //
 // Cars owns the cars and the PhysicsWorld owns their bodies. This class
 // keeps only the AI part of each car, so it gets both as parameters.
@@ -28,6 +29,7 @@
 #include "core/physics_world.hpp"
 #include "core/spawn_ring.hpp"
 #include "core/traffic/agent.hpp"
+#include "core/traffic/detour.hpp"
 #include "core/traffic/gap.hpp"
 #include "core/traffic/junctions.hpp"
 #include "core/traffic/routes.hpp"
@@ -78,8 +80,9 @@ inline constexpr float kTrafficFirstFillInner = 15.0F; // meters
 inline constexpr std::size_t kTrafficFirstFillTries = 2 * kMaxTrafficCars;
 
 // A stranded car (see agent.hpp) holds still in the road, and so does a
-// blocked one (see gap.hpp). It leaves once it is this far past the edge of
-// the view, so nobody sees it vanish.
+// blocked one (see gap.hpp), until a detour (detour.hpp) gets it going
+// again. It leaves once it is this far past the edge of the view, so nobody
+// sees it vanish.
 inline constexpr float kStrandedViewMargin = 10.0F; // meters
 
 // --- What World::checkInvariants() allows ---------------------------------------
@@ -124,6 +127,51 @@ inline constexpr int kCrashExcuseSteps = 3 * kSimHz;
 // crash: a person brushes a waiting car, and a moment later another AI car
 // drives into it. The excuse spreads down a pile-up as above.
 inline constexpr int kPedestrianCrashExcuseSteps = kSimHz / 2;
+
+// --- Detours (detour.hpp) ---------------------------------------------------------
+
+// A detour's way must be clear for this far past its end, on the lane. The
+// car can then pull all the way back in, and never stops half on the other
+// side: kStandstillGap plus a car.
+inline constexpr float kDetourClearAhead = kStandstillGap + (2.0F * kCarHalfSize.x); // meters
+
+// A person in a detour's way keeps the car from starting on it only when
+// they are within kDetourClearAhead of the car's front, or stand still:
+// slower than kDetourStillPerson. A person farther along who walks moves on
+// before the car gets there. If not, the car's gap keeping stops it for
+// them, as on its lane. And a walker who cannot get past the car turns
+// back after a few seconds (see kStuckSeconds in walker.hpp).
+inline constexpr float kDetourStillPerson = 0.3F; // meters per second
+
+// No other AI car may be on its way into a detour, as far as it looks ahead
+// (gapLookAhead()) plus this. A car farther off sees the detour in time, and
+// stops short of it.
+inline constexpr float kDetourWatchExtra = 20.0F; // meters
+
+// A car that backs up keeps this much room to whatever is behind it. It
+// backs up at kBackUpSpeed, with the brake pedal at kBackUpPedal (at rest,
+// the brake pedal drives a car backward, see stepCarMotion()). It counts as
+// far enough back within kBackUpDone of its goal.
+inline constexpr float kBackUpGap = 0.5F;   // meters
+inline constexpr float kBackUpSpeed = 1.0F; // meters per second
+inline constexpr float kBackUpPedal = 0.3F;
+inline constexpr float kBackUpDone = 0.2F; // meters
+
+// The car's own sweep (sweptBoxes() in detour.hpp) guards every move of a
+// detour. A car starts a detour, a rejoin, or the drive off after it backs
+// up only when its sweep over the next kDetourStartSweep meters keeps
+// kDetourSweepGap to every other car and every person, and touches no
+// solid. The sweep covers the turn from the car's heading onto the moved
+// path. On the way, the car looks kDetourHoldSweep meters ahead along its
+// sweep in each step. If that would come within kDetourSweepGap of a car or
+// a person, it stops and waits. The gap is small on purpose: a car on its
+// lane keeps only about 0.25 m to the cars parked at the curb.
+inline constexpr float kDetourStartSweep = 8.0F; // meters
+inline constexpr float kDetourHoldSweep = 3.0F;  // meters
+inline constexpr float kDetourSweepGap = 0.05F;  // meters
+// A stranded car came to rest after a crash, often right next to another
+// car. It starts back only once it has kDetourStartGap all around it now.
+inline constexpr float kDetourStartGap = 0.2F; // meters
 
 // The edges where AI cars may appear: the usable edges (Routes::usable())
 // in the largest group of lanes where a car can drive from any lane to any
@@ -182,8 +230,13 @@ public:
     //   the first call the pool fills up at once, from
     //   kTrafficFirstFillInner out. Later calls add at most one car.
     // - Each AI car's agent picks its pedals and wheel. Its stop distance
-    //   keeps kStandstillGap to the nearest thing ahead (gap.hpp). The input
+    //   keeps kStandstillGap to the nearest thing ahead (gap.hpp), or
+    //   kDetourStandoff to a car that stands still for good. The input
     //   goes on the end of `drivers`, for Cars::beforeStep().
+    // - A car that waits behind a car that stands still for good drives
+    //   around it, and a stranded car drives back onto its lane, when the
+    //   way is clear (detour.hpp). `touchesSolid` tells whether the way
+    //   runs into a building or a wall.
     // A pool car that something else turned on has no agent: it gets no
     // driver, but it still leaves when it is far away. One that something
     // else turned off loses its agent.
@@ -231,6 +284,8 @@ public:
 
     // True if the car's agent gave up (see TrafficAgent::stranded).
     [[nodiscard]] bool stranded(std::size_t car) const;
+    // True if the car drives a detour now, or backs up to start one.
+    [[nodiscard]] bool onDetour(std::size_t car) const;
     // True if the car is not stranded, is more than kMaxLaneError off its
     // lane, and no touch excuses it (see kMaxLaneError).
     [[nodiscard]] bool leftLane(std::size_t car) const;
@@ -239,6 +294,25 @@ public:
     [[nodiscard]] bool pastDespawn(const Cars& cars, std::size_t car) const;
 
 private:
+    // A detour that a car takes (detour.hpp).
+    struct Detour {
+        // Car-sized boxes along the moved path, a meter apart, from where
+        // the car starts to where it is back on its lane. Other AI cars stop
+        // short of them (see nearestAhead()). A box drops out once the car
+        // is past it.
+        std::vector<TurnedBox> region;
+        GrowingBox bounds; // around the region, for a quick first test
+        // While the car first backs up: the moved path it drives after
+        // that, the station on it where the detour ends, and the station
+        // where the car's center must be when it starts. Once the car
+        // drives the moved path, `path` is empty.
+        std::vector<PathPoint> path;
+        float end = 0.0F;
+        float backTo = 0.0F;
+
+        [[nodiscard]] bool backingUp() const { return !path.empty(); }
+    };
+
     // One slot of the pool.
     struct Slot {
         std::size_t car = 0; // the index in Cars
@@ -255,6 +329,12 @@ private:
         JunctionPass pass;
         // Steps left until a crash is its own fault again (kCrashExcuseSteps).
         int crashExcuseSteps = 0;
+        // How many steps in a row the car stood still, up to
+        // kDetourWaitSteps.
+        int standSteps = 0;
+        // Steps left until the car may look for a detour again.
+        int detourRetry = 0;
+        std::optional<Detour> detour;
     };
 
     // What drive() works out for one car before the junction rules judge it.
@@ -299,7 +379,7 @@ private:
                const SolidTest& touchesSolid, float inner, std::size_t tries);
     // Each AI car's agent picks its input for this step.
     void drive(const PhysicsWorld& physics, const Cars& cars, const TrafficSurroundings& around,
-               std::vector<Cars::Driver>& drivers);
+               const SolidTest& touchesSolid, std::vector<Cars::Driver>& drivers);
     // Fills in carSteps_[s] for each slot s with an agent that is not
     // stranded, and moves its junction pass on.
     void seeJunctions(const PhysicsWorld& physics, const Cars& cars);
@@ -323,6 +403,58 @@ private:
     [[nodiscard]] std::optional<Obstacle> nearestAhead(const Slot& slot, const Cars& cars,
                                                        const TrafficSurroundings& around,
                                                        Vec2 position, const CarMotion& now);
+
+    // --- Detours (detour.hpp) ---
+
+    // True if car `car` stands still for good: it is not the player's car,
+    // no AI driver drives it (a parked car, a car the player left, or a
+    // stranded AI car), and it stands still.
+    [[nodiscard]] bool stillCar(const PhysicsWorld& physics, const Cars& cars,
+                                const TrafficSurroundings& around, std::size_t car) const;
+    // Looks for a way around the still car `still` for the car in `slot`.
+    // If it finds a clear one, the car starts on it, and it gives true.
+    bool planPass(Slot& slot, const PhysicsWorld& physics, const Cars& cars,
+                  const TrafficSurroundings& around, const SolidTest& touchesSolid,
+                  std::size_t still);
+    // The same for a stranded car: a way back onto its lane.
+    bool planRejoin(Slot& slot, const PhysicsWorld& physics, const Cars& cars,
+                    const TrafficSurroundings& around, const SolidTest& touchesSolid);
+    // The detour along `moved` for the car in `slot`, for its center from
+    // station `from` to `to`, if its way is clear: no solid, no junction
+    // zone, no car or person, no other detour, and no AI car on its way
+    // into it. Otherwise std::nullopt.
+    [[nodiscard]] std::optional<Detour>
+    clearDetour(const Slot& slot, const PhysicsWorld& physics, const Cars& cars,
+                const TrafficSurroundings& around, const SolidTest& touchesSolid,
+                std::span<const PathPoint> moved, float from, float to);
+    // True if the car in `slot` can back up `distance` meters and still
+    // keep kBackUpGap to any car, person or solid behind it. It is static:
+    // it needs nothing of the Traffic itself, only what it is given.
+    [[nodiscard]] static bool roomBehind(const Slot& slot, const Cars& cars,
+                                         const TrafficSurroundings& around,
+                                         const SolidTest& touchesSolid, float distance);
+    // One step of a car that backs up to the start of its detour.
+    DriveInput backUp(Slot& slot, const PhysicsWorld& physics, const Cars& cars,
+                      const TrafficSurroundings& around, const SolidTest& touchesSolid);
+    // A car's sweep (sweptBoxes()) to check: from `position` and `heading`,
+    // along `path` for `distance` meters. `along` is near the car's spot
+    // on the path. The boxes after the first must keep `gap`. The first box
+    // is where the car stands now. It must keep `nowGap`, if there is one.
+    struct Sweep {
+        std::span<const PathPoint> path;
+        Vec2 position;
+        float heading = 0.0F;
+        float along = 0.0F;
+        float distance = 0.0F;
+        float gap = 0.0F;
+        std::optional<float> nowGap;
+    };
+    // True if the sweep comes too close to another car, the player on foot
+    // or a pedestrian. With `touchesSolid`, a box that touches a solid
+    // counts as well.
+    [[nodiscard]] bool sweepTouches(const Slot& slot, const Cars& cars,
+                                    const TrafficSurroundings& around, const Sweep& sweep,
+                                    const SolidTest* touchesSolid);
 
     // True if `p` is closer than kTrafficNodeClearance to a graph node.
     [[nodiscard]] bool nearNode(Vec2 p) const;
