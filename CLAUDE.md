@@ -184,6 +184,12 @@ A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` ru
   - It never moves faster than a run (`fasterThanRun()`), measured by the distance it moved in the last step.
     A moving body (a car or the crate) may push the player faster. After a push from a nearby moving body,
     the player may move at a run plus the push speed, for 1 s (`kPushMemorySteps`).
+    A gap too narrow for the player once threw it out faster than a run (#266). Box2D pushed it out of both
+    sides at once, and the pushes added up along the gap. So `makeCollisionMap()` fills every gap where two
+    faces of buildings, garden walls or the city edge face each other, at most 30 degrees apart (`kNarrowGapCos`),
+    closer than `kNarrowGapWidth` (0.92 m). The fill is solid for people and cars, and it is not drawn
+    (`CollisionMap::closeNarrowGaps()`). Trunks and poles get no fill: a round solid cannot throw the player.
+    A `--player-at` spot in such a gap is solid now, so the player starts at the closest free spot.
   - The player's controls never ask for more than a run ("player controls ask for more than a run").
     They get the same push allowance, because after a push they start from the pushed speed.
   - It stays inside the play area, and its walk cycle stays in range.
