@@ -438,6 +438,54 @@ TEST_CASE("the car stops just before a stop point and stays there") {
     }
 }
 
+TEST_CASE("a slow car past its stop point keeps the brake fully down until it stops") {
+    // The traffic's stop distance is the gap ahead minus kStandstillGap
+    // (2.5 m, gap.hpp). So a car 2 m behind something gets -0.5 m: it is
+    // already past its stop point. With a target of zero, the usual brake
+    // pedal is less than full below 2.8 m/s, and it eases off as the car
+    // slows. Then the car would roll on toward what is ahead.
+    std::vector<PathPoint> path = startPath({0.0F, 0.0F}, kCitySpeed);
+    lineTo(path, {200.0F, 0.0F}, kCitySpeed);
+
+    for (const float startSpeed : {2.5F, 1.0F}) {
+        CAPTURE(startSpeed);
+        AiCar car({0.0F, 0.0F}, 0.0F, startSpeed);
+        const float startAlong = whereOnPath(path, car).distance;
+        // The stop point is 0.5 m behind the front bumper's start.
+        const float stopAt = startAlong + kCarHalfSize.x - 0.5F;
+        const auto stopDistance = [&] {
+            return stopAt - (whereOnPath(path, car).distance + kCarHalfSize.x);
+        };
+        const auto moving = [&car] {
+            return std::hypot(car.motion.velocity.x, car.motion.velocity.y) >= 0.001F;
+        };
+
+        for (int i = 0; i < stepsFor(1.0F) && moving(); ++i) {
+            const bool rolling = car.forward() > kCarStopSpeed;
+            const DriverCommand command = car.step(path, stopDistance());
+            if (rolling) {
+                // The brake fully down, and no gas.
+                CHECK(command.input.brake == 1.0F);
+                CHECK(command.input.throttle == 0.0F);
+            } else {
+                // Both pedals: the brake is still fully down, and the car
+                // never backs up.
+                checkHeldStop(command);
+            }
+        }
+        CHECK_FALSE(moving());
+
+        // A full brake stops the car in v^2 / (2 * kCarBrakeDeceleration):
+        // 0.22 m from 2.5 m/s. One step's roll is the slack. The eased pedal
+        // takes about twice as far.
+        const float rolled = whereOnPath(path, car).distance - startAlong;
+        const float fullBrakeRoll =
+            (startSpeed * startSpeed / (2.0F * kCarBrakeDeceleration)) + (startSpeed * kStep);
+        CHECK(rolled <= fullBrakeRoll);
+        checkDrivingRules(car);
+    }
+}
+
 TEST_CASE("a car that starts 1 m off its line gets back on it before it speeds up") {
     std::vector<PathPoint> path = startPath({0.0F, 0.0F}, kCitySpeed);
     lineTo(path, {200.0F, 0.0F}, kCitySpeed);

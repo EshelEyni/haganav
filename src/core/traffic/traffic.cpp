@@ -465,7 +465,8 @@ void Traffic::drive(const PhysicsWorld& physics, const Cars& cars,
         // The car must always be able to stop kStandstillGap short of the
         // obstacle, or kDetourStandoff short of a still car. A gap shorter
         // than that gives a stop distance below zero: the driver then stops
-        // as fast as it can.
+        // as fast as it can, with the brake fully down until the car stands
+        // (drivePath()).
         float stopDistance = gap - (stillAhead ? kDetourStandoff : kStandstillGap);
         if (car.held) {
             stopDistance = std::min(stopDistance, car.toLine); // stop at the stop line
