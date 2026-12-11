@@ -82,6 +82,15 @@ inline constexpr float kWaitMoveTolerance = 0.5F; // meters
 // speed below zero counts as zero, and a NaN speed gives the longest look.
 [[nodiscard]] float gapLookAhead(float speed);
 
+// How far a car's front corners reach past the side of its corridor, in
+// meters. The car's center is `lateral` meters to the side of its path, and
+// its nose points `headingError` radians away from the path's direction
+// (see headingError() in agent.hpp). A car on its line gives
+// -kGapSideMargin: its sides are well inside. The answer does not know to
+// which side the nose turns, so it takes the worse case: the nose turns the
+// same way the car is off. A NaN gives NaN.
+[[nodiscard]] float cornersOutside(float lateral, float headingError);
+
 // The corridor ahead of one AI car, ready to measure gaps.
 class GapCorridor {
 public:

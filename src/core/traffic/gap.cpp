@@ -49,6 +49,17 @@ float gapLookAhead(float speed) {
     return std::clamp(stopping + kGapLookAheadExtra, kMinGapLookAhead, kMaxGapLookAhead);
 }
 
+float cornersOutside(float lateral, float headingError) {
+    // A front corner lies half a car ahead of the center and half a car to
+    // the side. Turned by the heading error, the first half moves it
+    // sideways by sin(error), and the second half by cos(error). The cos
+    // can be below zero for a car turned more than 90 degrees, so it takes
+    // its size: that corner then lies on the far side.
+    const float reach = std::abs(lateral) + (kCarHalfSize.x * std::sin(headingError)) +
+                        (kCarHalfSize.y * std::abs(std::cos(headingError)));
+    return reach - kGapCorridorHalfWidth;
+}
+
 GapCorridor::GapCorridor(std::span<const PathPoint> path, Vec2 position, PathRange search,
                          float lookAhead) {
     // "Not" on purpose: a NaN fails each of these tests.

@@ -232,6 +232,14 @@ public:
     [[nodiscard]] bool trafficOnDetour(std::size_t i) const {
         return traffic_ && traffic_->onDetour(i);
     }
+    // True if car `i` is an AI car that waited in a knot in the last step,
+    // or that gives way in one now (see kKnotWaitSteps in traffic.hpp).
+    [[nodiscard]] bool trafficInKnot(std::size_t i) const {
+        return traffic_ && traffic_->inKnot(i);
+    }
+    [[nodiscard]] bool trafficYielding(std::size_t i) const {
+        return traffic_ && traffic_->yielding(i);
+    }
     // Puts an AI car with its agent on lane `edge`, `station` meters along
     // it, at rest (see Traffic::startCar()). Like placeCar(), it does not
     // check for solids or other cars. Tests use it to set up a junction.
