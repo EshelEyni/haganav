@@ -1148,6 +1148,81 @@ TEST_CASE("AI cars that touch crash, unless a person the player's car hit touche
     }
 }
 
+TEST_CASE("after one push, two AI cars that keep touching crash once the excuse runs out") {
+    // An excused AI car passes on only the excuse it has left (see
+    // kCrashExcuseSteps). Before #253 it passed on a full one. Then two
+    // excused cars that kept touching renewed each other's excuse in every
+    // step, and it never ran out.
+    World world(stripCity());
+    world.placePlayer({0.0F, kStripDepth / 2.0F});
+    world.update(InputState{});
+    const std::size_t mine = getInCarOffStreet(world);
+    for (const std::size_t i : activeTraffic(world)) {
+        world.deactivateCar(i);
+    }
+    // Two AI cars stand nose to tail on the south street, going east, 4 mm
+    // apart: as close as two boxes that Box2D lets rest against each other.
+    constexpr float kTouching = 0.004F;
+    const float carLength = 2.0F * kCarHalfSize.x;
+    const std::optional<std::size_t> back = world.startTrafficCar(0, kStripHalf, 1);
+    const std::optional<std::size_t> front =
+        world.startTrafficCar(0, kStripHalf + carLength + kTouching, 2);
+    REQUIRE(back);
+    REQUIRE(front);
+    const float heading = world.carHeading(*front);
+    const Vec2 forward = facingOf(heading);
+    // `gap` meters ahead of the front car's front bumper, in its lane: the
+    // center of a car whose rear bumper is there.
+    const auto ahead = [&](float gap) {
+        return add(world.carPosition(*front), scaled(forward, carLength + gap));
+    };
+    // One step. Only our two AI cars drive. The pool may fill again in a
+    // step, so every other AI car is turned off after it.
+    const auto step = [&] {
+        world.update(InputState{});
+        for (const std::size_t i : activeTraffic(world)) {
+            if (i != *back && i != *front) {
+                world.deactivateCar(i);
+            }
+        }
+        return world.checkInvariants();
+    };
+
+    // The push: for one step, the player's car stands against the front
+    // car's front bumper. That excuses the front car, and it passes the
+    // excuse to the back one.
+    world.placeCar(mine, ahead(kTouching), heading);
+    REQUIRE(step().empty());
+    REQUIRE(carsTouch(world, mine, *front));
+    REQUIRE(carsTouch(world, *back, *front));
+    // Then the player's car waits 1.5 m ahead. That is closer than an AI
+    // car waits behind a car, so both AI cars stand still and keep touching.
+    // A car with the player in it may drive on at any moment, so the AI
+    // cars do not drive around it.
+    world.placeCar(mine, ahead(1.5F), heading);
+    // The excuse covers the step of the push and kCrashExcuseSteps - 1
+    // steps after it: 3 s in all.
+    for (int i = 1; i < kCrashExcuseSteps; ++i) {
+        CAPTURE(i);
+        const std::vector<std::string> broken = step();
+        CAPTURE(broken);
+        REQUIRE(broken.empty());
+        REQUIRE(carsTouch(world, *back, *front));
+    }
+    // Then it runs out, though they still touch. Now it is the AI's crash.
+    const std::vector<std::string> broken = step();
+    CAPTURE(broken);
+    REQUIRE(carsTouch(world, *back, *front));
+    CHECK(reports(broken, crashOf(*back, *front)));
+
+    // A new push excuses them again, at once.
+    world.placeCar(mine, ahead(kTouching), heading);
+    const std::vector<std::string> pushedAgain = step();
+    CAPTURE(pushedAgain);
+    REQUIRE(carsTouch(world, mine, *front));
+    CHECK(pushedAgain.empty());
+}
+
 TEST_CASE("the player's car squeezes a person into a waiting AI car, into the next: no crash") {
     // The case behind the rule for people in kCrashExcuseSteps. The player's
     // car hits a person at a waiting AI car's rear bumper. It never touches

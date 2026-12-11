@@ -736,16 +736,21 @@ void Traffic::noteCrashes(const Cars& cars, const TrafficSurroundings& around) {
     if (!touching.empty()) {
         ++contactSteps_;
     }
-    // 3. An excused car that touches another hands it a full excuse. Each
-    // pass can only raise an excuse to full, so this ends.
+    // 3. An excused car that touches another passes its excuse on. It
+    // passes only the steps it has left, not a fresh kCrashExcuseSteps. So
+    // every excuse in a pile-up runs out with the touch from the player
+    // that started it. Two excused cars that keep touching cannot renew
+    // each other (#253). A car only ever takes a longer excuse than its
+    // own, so a fresh push still passes a full excuse down the pile-up.
+    // Each pass only raises an excuse to one that some car already has, so
+    // the loop ends.
     bool spread = true;
     while (spread) {
         spread = false;
         for (const auto& [a, b] : touching) {
             for (const auto& [from, to] : {std::pair{a, b}, std::pair{b, a}}) {
-                if (slots_[from].crashExcuseSteps > 0 &&
-                    slots_[to].crashExcuseSteps < kCrashExcuseSteps) {
-                    slots_[to].crashExcuseSteps = kCrashExcuseSteps;
+                if (slots_[to].crashExcuseSteps < slots_[from].crashExcuseSteps) {
+                    slots_[to].crashExcuseSteps = slots_[from].crashExcuseSteps;
                     spread = true;
                 }
             }

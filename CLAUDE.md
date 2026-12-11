@@ -220,8 +220,11 @@ A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` ru
     A car that backs up stops if someone comes up behind it.
     Its center ends within `kYieldLaneError` (1 m) of its lane, or no farther off than it was.
   - No two AI cars that are not stranded touch ("AI cars N and M crashed").
-    A car is excused for 3 s (`kCrashExcuseSteps`) after the player, the player's car,
-    or another excused AI car touches it. People on foot cannot push a car: not alone, not in a line or crowd (#237),
+    A car is excused for 3 s (`kCrashExcuseSteps`) after the player or the player's car touches it.
+    An excused AI car passes its excuse to every AI car it touches, but only the time it has left.
+    So a whole pile-up runs out 3 s after the player's last touch. Two excused cars that keep touching
+    do not renew each other (#253). If they still touch then, it is a crash.
+    People on foot cannot push a car: not alone, not in a line or crowd (#237),
     and not the player through a pedestrian, or a pedestrian through the player (#239).
     But the player's car can squeeze a pedestrian into an AI car and shove it into the next one.
     So a pedestrian whom the moving player's car touched in the last 0.5 s (`kPlayerHitExcuseSteps`) counts as the player.

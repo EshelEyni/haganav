@@ -110,8 +110,12 @@ inline constexpr int kTrafficContactMemorySteps = 2 * kSimHz;
 inline constexpr float kTrafficTouchMargin = 0.01F; // meters
 
 // A crash that the player starts is not the AI's fault. An AI car is
-// excused for this long after the player on foot, the player's car, or
-// another excused AI car touches it. So the excuse spreads down a pile-up.
+// excused for this long after the player on foot or the player's car
+// touches it. An excused AI car passes its excuse on to every AI car it
+// touches, so the excuse spreads down a pile-up. But it passes on only the
+// steps it has left. So the whole pile-up runs out together, this long
+// after the player's last touch. Two excused cars that keep touching do
+// not renew each other (#253). If they still touch then, it is a crash.
 //
 // A pedestrian whom the player's car just hit counts as the player here
 // (TrafficPerson::hitByPlayer). People on foot cannot push a car: the limit
