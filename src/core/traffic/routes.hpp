@@ -20,12 +20,14 @@
 #include "core/art/mulberry32.hpp"
 #include "core/map/city_map.hpp"
 #include "core/math.hpp"
+#include "core/traffic/driver.hpp"
 #include "core/traffic/lanes.hpp"
 #include "core/traffic/path.hpp"
 #include "core/traffic/road_cover.hpp"
 
 #include <array>
 #include <cstddef>
+#include <functional>
 #include <optional>
 #include <span>
 #include <vector>
@@ -166,6 +168,53 @@ inline constexpr float kMinTurnRadius = 2.5F; // meters
 // chain that bends at 4 m or more stays within 0.7 m of its lane.
 inline constexpr float kMinChainRadius = 4.0F; // meters
 
+// --- Keeping clear of buildings (#260) --------------------------------------------
+// A lane runs a fixed distance from its road's middle. But in the map data, a
+// building can reach into the road. In Rosh HaAyin, one corner pokes a meter
+// into a 6.5 m street, right at a sharp bend. The lane there runs 7 cm from
+// it, so every car on that lane scraped the building and got stuck. A lane
+// path also rounds off a sharp corner (kLaneCornerCut). That cuts toward the
+// inside of the bend, where a building often stands. And a car cuts a bend a
+// little more than its path does.
+//
+// So a lane path and a turn path move sideways away from a solid that stops
+// a car (a building, a garden wall or the city edge). At each point of the
+// path, two boxes must be clear of every such solid:
+// - the car's box on the path, facing along it, and
+// - the car's box on the chord that cuts the bend there: the line between the
+//   path's points kSolidChordReach before and after this one. The driver
+//   steers by pure pursuit, and a car that aims kMinLookAhead ahead drives
+//   about that chord through a bend.
+// Both boxes are kSolidClearance bigger than the car on every side. Where
+// either box touches a solid, the path moves to the side by the smallest
+// step of kSolidPushStep that clears both, up to kMaxSolidPush. Where no step
+// clears them, the path stays where it is: the road there is too narrow,
+// and moving the path would not help.
+//
+// The path slides over to its new line and back again. It keeps each shift
+// for kSolidPushHold on both sides of the point that needs it, so a bend
+// moves out evenly and does not get sharper. It moves sideways no more than
+// kSolidPushSlope meters per meter along. Its two end points never move, so
+// the paths before and after it still meet it.
+inline constexpr float kSolidClearance = 0.3F;                  // meters, on every side of the car
+inline constexpr float kSolidChordReach = kMinLookAhead / 2.0F; // meters
+inline constexpr float kSolidPushStep = 0.1F;                   // meters
+inline constexpr float kMaxSolidPush = 2.0F;                    // meters
+inline constexpr float kSolidPushHold = 4.0F;                   // meters
+inline constexpr float kSolidPushSlope = 0.2F;                  // meters sideways per meter along
+
+// A test the traffic passes in: true if a car's box touches a solid that
+// stops a car. An empty test means "no solids", and no path moves.
+using CarSolidTest = std::function<bool(const TurnedBox& box)>;
+
+// The line, moved sideways away from the solids that `touchesSolid` finds
+// (see the numbers above). It keeps every point, in the same order, and
+// moves each one only to its side. Its first and last points stay exactly
+// where they are. A line with fewer than 3 points, or an empty test, comes
+// back as it is.
+[[nodiscard]] std::vector<Vec2> clearOfSolids(std::span<const Vec2> line,
+                                              const CarSolidTest& touchesSolid);
+
 // --- Picking the next road ------------------------------------------------------
 // The chance of each road out of a node is its weight over the sum of all
 // the weights. So straight on is twice as likely as each turn.
@@ -200,12 +249,19 @@ public:
     // (fewer than 2 points, a point that is not finite, or no proper speed
     // limit) is left out: it has no path, it is not usable, and it does not
     // count as an arm of its nodes.
-    Routes(const CityMap& map, std::vector<Lane> lanes);
+    //
+    // lanePath() and turnPath() keep clear of the solids that `touchesSolid`
+    // finds (see clearOfSolids()). Routes keeps the test and calls it later,
+    // so whatever the test reads must outlive the Routes. With no test, the
+    // paths keep to their lanes.
+    Routes(const CityMap& map, std::vector<Lane> lanes, CarSolidTest touchesSolid = {});
 
     [[nodiscard]] std::span<const Lane> lanes() const { return lanes_; }
     [[nodiscard]] std::span<const RoadEdge> edges() const { return edges_; }
     // The map's drivable road surfaces. turnPath() checks a turn against them.
     [[nodiscard]] const RoadCover& cover() const { return cover_; }
+    // The solid test that lanePath() and turnPath() keep clear of.
+    [[nodiscard]] const CarSolidTest& solidTest() const { return touchesSolid_; }
 
     // The edges that leave a node, in edge order. Empty for a bad index.
     [[nodiscard]] std::span<const std::size_t> outEdges(std::size_t node) const;
@@ -254,6 +310,7 @@ private:
     std::vector<Lane> lanes_;
     std::vector<RoadEdge> edges_;
     RoadCover cover_;
+    CarSolidTest touchesSolid_;
     std::vector<EdgeFacts> facts_;                   // one per edge
     std::vector<std::vector<std::size_t>> outEdges_; // one list per node
     std::vector<float> setbacks_;                    // one per node
@@ -261,7 +318,9 @@ private:
 
 // The edge's lane, cut back to its trim. It has a point at least every
 // kPathStep meters, and each point's cap is the lane's speed limit, or less
-// in a curve. An edge that was left out, or a bad index, gives an empty path.
+// in a curve. It keeps clear of the routes' solids (clearOfSolids()), so it
+// may run a little to the side of its lane. An edge that was left out, or a
+// bad index, gives an empty path.
 //
 // A route joins paths end to start: a lane path, a turn path, the next lane
 // path. Each joint point is in both paths. A route should keep the lower of
@@ -281,7 +340,8 @@ private:
 // kMinChainRadius is the one curve after all, if that curve stays near
 // enough and on the roads (see kWideThroughGap).
 //
-// Its points are evenly spaced along the curve, at most kPathStep apart. The
+// Its points are evenly spaced along the curve, at most kPathStep apart,
+// before the curve moves clear of the routes' solids (clearOfSolids()). The
 // caps use the lowest speed limit of the lanes, and kSharpTurnSpeed for a
 // turn of more than kSharpTurnDegrees.
 //

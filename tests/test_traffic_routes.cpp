@@ -484,6 +484,152 @@ TEST_CASE("a lane path rounds off a sharp corner of its road, and slows down the
     CHECK(near(path.back().point, {100.0F - kHalfLane, kStreetSetback}, 0.01F));
 }
 
+// --- Keeping clear of buildings -------------------------------------------------
+
+namespace {
+
+// A straight line 60 m east along y = 0, a point every meter.
+std::vector<Vec2> eastLine() {
+    std::vector<Vec2> line;
+    for (int x = 0; x <= 60; ++x) {
+        line.push_back({static_cast<float>(x), 0.0F});
+    }
+    return line;
+}
+
+// The solid test of one box building, from `low` to `high`.
+CarSolidTest oneBuilding(Vec2 low, Vec2 high) {
+    CollisionMap solids({-100.0F, -100.0F}, {100.0F, 100.0F});
+    const std::array<Vec2, 4> ring{{low, {high.x, low.y}, high, {low.x, high.y}}};
+    solids.addPolygon(ring);
+    // The lambda keeps its own copy of the map, so the test can outlive it.
+    return [solids = std::move(solids)](const TurnedBox& box) {
+        return solids.overlapsBox(box, SolidFilter::CarBlockers);
+    };
+}
+
+// The car's own box at point i of a line, facing along the line there.
+TurnedBox carAt(std::span<const Vec2> line, std::size_t i) {
+    const Vec2 along = sub(line[std::min(i + 1, line.size() - 1)], line[i == 0 ? 0 : i - 1]);
+    return {line[i], kCarHalfSize, std::atan2(along.y, along.x)};
+}
+
+} // namespace
+
+TEST_CASE("clearOfSolids moves a line away from a building, slides over and back, and keeps its "
+          "ends") {
+    // A building south of the line, from x = 25 to 35. Its north wall is
+    // 0.5 m south of the line, so a car on the line would sit 0.4 m deep in
+    // it. With kSolidClearance, the line must move more than 0.8 m north.
+    const CarSolidTest touchesSolid = oneBuilding({25.0F, -10.0F}, {35.0F, -0.5F});
+    const std::vector<Vec2> line = eastLine();
+    const std::vector<Vec2> moved = clearOfSolids(line, touchesSolid);
+    REQUIRE(moved.size() == line.size());
+    CHECK(moved.front().x == line.front().x);
+    CHECK(moved.front().y == line.front().y);
+    CHECK(moved.back().x == line.back().x);
+    CHECK(moved.back().y == line.back().y);
+    float most = 0.0F;
+    for (std::size_t i = 0; i < moved.size(); ++i) {
+        CAPTURE(i);
+        // Each point moves only to its side, and only away from the building.
+        CHECK(moved[i].x == doctest::Approx(line[i].x));
+        CHECK(moved[i].y >= 0.0F);
+        CHECK(moved[i].y <= kMaxSolidPush);
+        most = std::max(most, moved[i].y);
+        // The car's own box never touches the building.
+        CHECK_FALSE(touchesSolid(carAt(moved, i)));
+        if (i > 0) {
+            CHECK(std::abs(moved[i].y - moved[i - 1].y) <= kSolidPushSlope + 1e-4F);
+        }
+    }
+    MESSAGE("the line moves up to " << most << " m north");
+    CHECK(most > 0.7F);
+    CHECK(most < 1.0F);
+    // Far from the building, the line stays where it was.
+    CHECK(moved[10].y == 0.0F);
+    CHECK(moved[50].y == 0.0F);
+}
+
+TEST_CASE("clearOfSolids keeps a line that needs no move, has no test, or cannot get clear") {
+    const std::vector<Vec2> line = eastLine();
+    const auto same = [&line](const std::vector<Vec2>& moved) {
+        REQUIRE(moved.size() == line.size());
+        for (std::size_t i = 0; i < line.size(); ++i) {
+            CAPTURE(i);
+            CHECK(moved[i].x == line[i].x);
+            CHECK(moved[i].y == line[i].y);
+        }
+    };
+    // A building 2 m south of the line leaves room enough.
+    same(clearOfSolids(line, oneBuilding({25.0F, -10.0F}, {35.0F, -2.0F})));
+    // No test: no solids.
+    same(clearOfSolids(line, {}));
+    // A building across the whole road: no move to the side gets past it.
+    same(clearOfSolids(line, oneBuilding({25.0F, -10.0F}, {35.0F, 10.0F})));
+    // Two points have no inner point to move.
+    const std::vector<Vec2> two{{25.0F, 0.0F}, {35.0F, 0.0F}};
+    const std::vector<Vec2> kept = clearOfSolids(two, oneBuilding({20.0F, -1.0F}, {40.0F, 0.5F}));
+    REQUIRE(kept.size() == 2);
+    CHECK(kept[0].y == 0.0F);
+    CHECK(kept[1].y == 0.0F);
+}
+
+TEST_CASE("a lane path near the end of its lane moves only as far as the slope from that end "
+          "allows") {
+    // The building's wall sits next to the first 4 m of the line. The first
+    // point cannot move, so the points near it move less than they need.
+    const CarSolidTest touchesSolid = oneBuilding({-10.0F, -10.0F}, {4.0F, -0.5F});
+    const std::vector<Vec2> moved = clearOfSolids(eastLine(), touchesSolid);
+    REQUIRE(moved.size() == 61);
+    for (std::size_t i = 0; i < moved.size(); ++i) {
+        CAPTURE(i);
+        CHECK(moved[i].y <= (kSolidPushSlope * static_cast<float>(i)) + 1e-4F);
+    }
+    CHECK(moved.front().y == 0.0F);
+    CHECK(moved[5].y > 0.7F); // far enough from the end to clear the wall
+}
+
+TEST_CASE("a lane path and its turns keep clear of a building the routes know of") {
+    // The plus junction in a ring. A building pokes 1 m into the street
+    // north of the center, on the east side, 40 to 60 m north. The lane
+    // north runs on that side, 1.625 m from the street's middle, so a car
+    // on it would sit 0.3 m deep in the building.
+    const CityMap map = plusInARing();
+    const CarSolidTest touchesSolid =
+        oneBuilding({kStreetWidth / 2.0F - 1.0F, 40.0F}, {20.0F, 60.0F});
+    const Routes blind = routesFor(map);
+    const Routes routes(map, buildLanes(map, {}, kCarHalfSize), touchesSolid);
+    CHECK(static_cast<bool>(routes.solidTest()));
+    const std::size_t north = edgeBetween(map, kCenter, kNorth);
+    const std::vector<PathPoint> before = lanePath(blind, north);
+    const std::vector<PathPoint> path = lanePath(routes, north);
+    checkPath(path, kSpeedLimitStreet);
+    const auto touches = [&touchesSolid](std::span<const PathPoint> points) {
+        std::vector<Vec2> line;
+        for (const PathPoint& p : points) {
+            line.push_back(p.point);
+        }
+        for (std::size_t i = 0; i < line.size(); ++i) {
+            if (touchesSolid(carAt(line, i))) {
+                return true;
+            }
+        }
+        return false;
+    };
+    CHECK(touches(before));
+    CHECK_FALSE(touches(path));
+    // The ends stay, so the turns on either side still meet the path.
+    CHECK(near(path.front().point, before.front().point, 1e-4F));
+    CHECK(near(path.back().point, before.back().point, 1e-4F));
+    for (const WayOn& way : routes.waysOn(north)) {
+        const std::vector<PathPoint> turn = turnPath(routes, north, way.to, way.through);
+        CHECK(near(turn.front().point, path.back().point, 1e-4F));
+    }
+    // The path slows down where it slides over, but it still drives.
+    CHECK(slowest(path) >= kMinCornerSpeed);
+}
+
 TEST_CASE("a lane shorter than its setbacks plus 1 m keeps only its middle point") {
     // Two T junctions 8 m apart. Their setbacks add up to 13 m.
     CityMap map;
@@ -1093,6 +1239,78 @@ TEST_CASE("a bad edge or a bad index gives no path, no pick and no usable edge")
 // A timing check for the real city. It is skipped by default, because it
 // reads a big file and its time depends on the machine. Run it with:
 //   haganav_tests --no-skip --test-case="*routes*whole city*"
+// How many of the city's lane paths and turn paths run so close to a
+// building or a wall that a car on them would touch it, with paths that know
+// the solids (clearOfSolids()) and without. It is skipped by default, because
+// it reads a big file. Run it with:
+//   haganav_tests --no-skip --test-case="*close to a building*"
+TEST_CASE("count the city's paths that run close to a building" * doctest::skip()) {
+    const MapLoadResult loaded = loadCityMap(std::filesystem::path(HAGANAV_TEST_DATA_DIR) / ".." /
+                                             ".." / "data" / "rosh-haayin.json");
+    REQUIRE(loaded.map);
+    const CityMap& map = *loaded.map;
+    const CollisionMap solids = makeCollisionMap(map, placeCityProps(map));
+    const std::vector<ParkedCar> parked =
+        placeParkedCars(map, solids, kCarHalfSize, kParkedCarSeed);
+    const CarSolidTest touchesSolid = [&solids](const TurnedBox& box) {
+        return solids.overlapsBox(box, SolidFilter::CarBlockers);
+    };
+
+    // A path counts as "touching" when the car's own box touches a solid at
+    // one of its points, and as "close" when that box with kSolidClearance
+    // on every side does.
+    struct Count {
+        std::size_t paths = 0;
+        std::size_t touching = 0;
+        std::size_t close = 0;
+    };
+    const auto count = [&touchesSolid](Count& c, std::span<const PathPoint> path) {
+        bool touching = false;
+        bool close = false;
+        for (std::size_t i = 0; i < path.size(); ++i) {
+            const Vec2 along =
+                sub(path[std::min(i + 1, path.size() - 1)].point, path[i == 0 ? 0 : i - 1].point);
+            const float heading = std::atan2(along.y, along.x);
+            touching = touching || touchesSolid({path[i].point, kCarHalfSize, heading});
+            const Vec2 roomy{kCarHalfSize.x + kSolidClearance, kCarHalfSize.y + kSolidClearance};
+            close = close || touchesSolid({path[i].point, roomy, heading});
+        }
+        ++c.paths;
+        c.touching += touching ? 1 : 0;
+        c.close += close ? 1 : 0;
+    };
+    const auto countAll = [&count](const Routes& routes, Count& lanes, Count& turns) {
+        for (std::size_t e = 0; e < routes.edges().size(); ++e) {
+            if (!routes.usable(e)) {
+                continue;
+            }
+            count(lanes, lanePath(routes, e));
+            for (const WayOn& way : routes.waysOn(e)) {
+                if (routes.usable(way.to)) {
+                    count(turns, turnPath(routes, e, way.to, way.through));
+                }
+            }
+        }
+    };
+    Count blindLanes;
+    Count blindTurns;
+    countAll(Routes(map, buildLanes(map, parked, kCarHalfSize)), blindLanes, blindTurns);
+    Count lanes;
+    Count turns;
+    countAll(Routes(map, buildLanes(map, parked, kCarHalfSize), touchesSolid), lanes, turns);
+    MESSAGE("without the solids: of " << blindLanes.paths << " lane paths, " << blindLanes.touching
+                                      << " touch and " << blindLanes.close << " come close; of "
+                                      << blindTurns.paths << " turn paths, " << blindTurns.touching
+                                      << " touch and " << blindTurns.close << " come close");
+    MESSAGE("with them: " << lanes.touching << " lane paths touch and " << lanes.close
+                          << " come close; " << turns.touching << " turn paths touch and "
+                          << turns.close << " come close");
+    CHECK(lanes.touching < blindLanes.touching);
+    CHECK(lanes.close < blindLanes.close);
+    CHECK(turns.touching <= blindTurns.touching);
+    CHECK(turns.close <= blindTurns.close);
+}
+
 TEST_CASE("time building the routes for the whole city" * doctest::skip()) {
     const MapLoadResult loaded = loadCityMap(std::filesystem::path(HAGANAV_TEST_DATA_DIR) / ".." /
                                              ".." / "data" / "rosh-haayin.json");
