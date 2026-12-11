@@ -1,20 +1,26 @@
 #include "core/car.hpp"
 #include "core/collision_map.hpp"
+#include "core/input.hpp"
 #include "core/map/city_map.hpp"
+#include "core/map/city_props.hpp"
+#include "core/map/plants.hpp"
 #include "core/map/prop_geometry.hpp"
 #include "core/map/triangulate.hpp"
 #include "core/math.hpp"
 #include "core/physics_world.hpp"
+#include "core/player.hpp"
 #include "core/world.hpp"
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <filesystem>
 #include <limits>
 #include <numbers>
+#include <string>
 #include <vector>
 
 using namespace haganav::core;
@@ -464,4 +470,236 @@ TEST_CASE("nearestOnBox keeps a point inside and moves a point outside onto the 
     const Vec2 broken = nearestOnBox({kNaN, 0.0F}, car({0.0F, 0.0F}, 0.0F));
     CHECK_FALSE(isFinite(broken));
     CHECK_FALSE(isFinite(nearestOnBox({1.0F, 1.0F}, car({0.0F, 0.0F}, kInfinity))));
+}
+
+// ---- Gaps too narrow for the player (#266) ----
+
+namespace {
+
+// A box from `lo` to `hi`, counter-clockwise.
+std::vector<Vec2> boxRing(Vec2 lo, Vec2 hi) {
+    return {lo, {hi.x, lo.y}, hi, {lo.x, hi.y}};
+}
+
+// Two 10 m long boxes, one above the other, with `gap` meters between them.
+CollisionMap twoBoxes(float gap) {
+    CollisionMap solids({-50.0F, -50.0F}, {50.0F, 50.0F});
+    solids.addPolygon(boxRing({0.0F, 0.0F}, {10.0F, 2.0F}));
+    solids.addPolygon(boxRing({0.0F, -gap - 2.0F}, {10.0F, -gap}));
+    return solids;
+}
+
+// How much the gap in wedgeCity() widens per meter east: 2 degrees.
+const float kWedgeSlope = std::tan(2.0F * std::numbers::pi_v<float> / 180.0F);
+
+// A house and a garden wall below it, as in Rosh HaAyin at (-694.3, 146.8).
+// The house's south face lies on y = 0. The wall's north face starts 0.5 m
+// below it at x = 0 and turns 2 degrees away, so the gap between them
+// widens from 0.5 m at x = 0 to about 1.2 m at x = 20.
+CityMap wedgeCity() {
+    CityMap map;
+    map.attribution = "Map data (c) OpenStreetMap contributors, ODbL";
+    map.city.boundsMin = {-50.0F, -50.0F};
+    map.city.boundsMax = {50.0F, 50.0F};
+    MapBuilding house;
+    house.height = 6.0F;
+    house.footprint = boxRing({0.0F, 0.0F}, {20.0F, 8.0F});
+    map.buildings.push_back(house);
+    // The wall is a building here too: the map file has no walls, but a
+    // building is the same kind of solid polygon.
+    const float drop = 20.0F * kWedgeSlope;
+    MapBuilding wall;
+    wall.height = 1.2F;
+    wall.footprint = {{0.0F, -0.8F}, {20.0F, -0.8F - drop}, {20.0F, -0.5F - drop}, {0.0F, -0.5F}};
+    map.buildings.push_back(wall);
+    return map;
+}
+
+// Runs the player from `start` in direction `in` for `inSteps` steps, then
+// back the other way for 40 steps. Every step, it checks that the player
+// never moves faster than a run and that the world stays healthy. Returns
+// how far the player got from `start` in direction `in`, at most.
+float runInAndBack(World& world, Vec2 start, Vec2 in, int inSteps) {
+    world.placePlayer(start);
+    const float inLength = std::hypot(in.x, in.y);
+    float reach = 0.0F;
+    for (int step = 0; step < inSteps + 40; ++step) {
+        InputState input;
+        input.run = true;
+        input.move = step < inSteps ? in : Vec2{-in.x, -in.y};
+        world.update(input);
+        const Vec2 p = world.playerPosition();
+        reach = std::max(reach, (((p.x - start.x) * in.x) + ((p.y - start.y) * in.y)) / inLength);
+        CHECK_FALSE(fasterThanRun(world.previousPlayerPosition(), p));
+        const std::vector<std::string> broken = world.checkInvariants();
+        if (!broken.empty()) {
+            FAIL(broken.front()); // one failure says enough
+        }
+    }
+    return reach;
+}
+
+} // namespace
+
+TEST_CASE("a gap narrower than the player between two solids is filled") {
+    CollisionMap solids = twoBoxes(0.8F);
+    // Before: the middle of the gap is free.
+    CHECK_FALSE(solids.overlaps({5.0F, -0.4F}, 0.0F));
+
+    CHECK(solids.closeNarrowGaps() == 1);
+    REQUIRE(solids.polygons().size() == 3);
+    // After: the whole gap is solid, from end to end.
+    for (const float x : {0.1F, 5.0F, 9.9F}) {
+        CAPTURE(x);
+        CHECK(solids.overlaps({x, -0.4F}, 0.0F));
+    }
+    // Past the ends of the boxes there is no gap, so nothing is filled.
+    CHECK_FALSE(solids.overlaps({-0.5F, -0.4F}, 0.0F));
+    CHECK_FALSE(solids.overlaps({10.5F, -0.4F}, 0.0F));
+    // The fill stops a car too, like the solids on both sides of it.
+    const TurnedBox car{.center = {5.0F, -0.4F}, .halfSize = {2.0F, 0.1F}, .heading = 0.0F};
+    CHECK(solids.overlapsBox(car, SolidFilter::CarBlockers));
+
+    // Box2D gets the fill too: 2 triangles for each of the 3 boxes.
+    PhysicsWorld physics;
+    const CityColliders colliders = addCityColliders(physics, solids);
+    CHECK(colliders.triangleShapes == 6);
+    CHECK(colliders.skippedSlivers == 0);
+}
+
+TEST_CASE("a gap the player fits through stays open") {
+    // Just wider than kNarrowGapWidth: open. Just narrower: filled.
+    CollisionMap wide = twoBoxes(kNarrowGapWidth + 0.01F);
+    CHECK(wide.closeNarrowGaps() == 0);
+    CHECK_FALSE(wide.overlaps({5.0F, -0.4F}, 0.0F));
+    CollisionMap narrow = twoBoxes(kNarrowGapWidth - 0.01F);
+    CHECK(narrow.closeNarrowGaps() == 1);
+
+    // Two solids that touch leave no gap, so there is nothing to fill.
+    CHECK(twoBoxes(0.0F).closeNarrowGaps() == 0);
+}
+
+TEST_CASE("a gap that narrows is filled only where it is narrower than the player") {
+    const CityMap map = wedgeCity();
+    CollisionMap solids(map.city.boundsMin, map.city.boundsMax);
+    for (const MapBuilding& building : map.buildings) {
+        solids.addPolygon(building.footprint);
+    }
+    CHECK(solids.closeNarrowGaps() == 1);
+
+    // The gap is kNarrowGapWidth wide here. West of it the fill closes the
+    // gap. East of it the gap stays open.
+    const float end = (kNarrowGapWidth - 0.5F) / kWedgeSlope;
+    const auto middle = [](float x) { return Vec2{x, -(0.5F + (x * kWedgeSlope)) / 2.0F}; };
+    CHECK(solids.overlaps(middle(1.0F), 0.0F));
+    CHECK(solids.overlaps(middle(end - 0.1F), 0.0F));
+    CHECK_FALSE(solids.overlaps(middle(end + 0.1F), 0.0F));
+    CHECK_FALSE(solids.overlaps(middle(19.0F), 0.0F));
+}
+
+TEST_CASE("a wall that meets a house at a right angle leaves its corners open") {
+    CollisionMap solids({-50.0F, -50.0F}, {50.0F, 50.0F});
+    solids.addPolygon(boxRing({0.0F, 0.0F}, {10.0F, 10.0F}));   // the house
+    solids.addPolygon(boxRing({10.0F, 4.85F}, {20.0F, 5.15F})); // the wall, out east
+    CHECK(solids.closeNarrowGaps() == 0);
+    // The player still fits into the corner between them.
+    const float r = kPlayerRadius;
+    CHECK_FALSE(solids.overlaps({10.0F + r + 0.01F, 5.15F + r + 0.01F}, r));
+}
+
+TEST_CASE("the arms of a U-shaped building closer than the player are filled") {
+    // A 10 m square with a slot cut into it from the north side.
+    const auto slotted = [](float slot) {
+        CollisionMap solids({-50.0F, -50.0F}, {50.0F, 50.0F});
+        const float west = 5.0F - (slot / 2.0F);
+        const float east = 5.0F + (slot / 2.0F);
+        solids.addPolygon(std::vector<Vec2>{
+            {0, 0}, {10, 0}, {10, 10}, {east, 10}, {east, 3}, {west, 3}, {west, 10}, {0, 10}});
+        return solids;
+    };
+    CollisionMap narrow = slotted(0.6F);
+    CHECK(narrow.closeNarrowGaps() == 1);
+    CHECK(narrow.overlaps({5.0F, 6.0F}, 0.0F));
+    CollisionMap wide = slotted(1.5F);
+    CHECK(wide.closeNarrowGaps() == 0);
+    CHECK_FALSE(wide.overlaps({5.0F, 6.0F}, 0.0F));
+}
+
+TEST_CASE("a gap between a building and the city edge is filled") {
+    CollisionMap solids({-50.0F, -50.0F}, {50.0F, 50.0F});
+    solids.addPolygon(boxRing({-10.0F, 40.0F}, {10.0F, 49.4F})); // 0.6 m from the north edge
+    CHECK(solids.closeNarrowGaps() == 1);
+    CHECK(solids.overlaps({0.0F, 49.7F}, 0.0F));
+}
+
+TEST_CASE("closeNarrowGaps does nothing for a width that is not a positive number") {
+    for (const float width : {0.0F, -1.0F, kNaN, kInfinity}) {
+        CAPTURE(width);
+        CollisionMap solids = twoBoxes(0.5F);
+        CHECK(solids.closeNarrowGaps(width) == 0);
+        CHECK(solids.polygons().size() == 2);
+    }
+}
+
+TEST_CASE(
+    "the player running in and out of a gap narrower than itself never goes faster than a run") {
+    // Without the fill, the player sank into both sides of the gap. Box2D
+    // pushed it out of both, and the pushes added up along the gap. The
+    // player then shot out east at up to 15 m/s (#266).
+    World world(wedgeCity());
+    REQUIRE(world.solids().has_value());
+    CHECK(world.solids()->polygons().size() == 3); // the house, the wall and the fill
+
+    // Start east, where the gap is 1.3 m wide. Run west into the gap, then
+    // turn and run back out. Different run lengths and slants reach the
+    // gap at different speeds and depths.
+    const float startX = (1.3F - 0.5F) / kWedgeSlope;
+    float reach = 0.0F;
+    for (const int inSteps : {10, 15, 20, 25, 30, 40, 60, 90}) {
+        for (const float slant : {0.0F, 0.1F, -0.1F, 0.3F, -0.3F}) {
+            CAPTURE(inSteps);
+            CAPTURE(slant);
+            reach = std::max(reach, runInAndBack(world, {startX, -0.65F}, {-1.0F, slant}, inSteps));
+        }
+    }
+    // The player really reached the part of the gap that is less than 1 m
+    // wide, where it touches both sides.
+    CHECK(startX - reach < (1.0F - 0.5F) / kWedgeSlope);
+}
+
+TEST_CASE("a trunk near a wall gets no fill, and the player running past it never goes faster than "
+          "a run") {
+    for (const float gap : {0.6F, 0.8F, 0.88F}) {
+        CAPTURE(gap);
+        // A house whose south face lies on y = 0, and a tree in front of it.
+        CityMap map;
+        map.attribution = "Map data (c) OpenStreetMap contributors, ODbL";
+        map.city.boundsMin = {-50.0F, -50.0F};
+        map.city.boundsMax = {50.0F, 50.0F};
+        MapBuilding house;
+        house.height = 6.0F;
+        house.footprint = boxRing({-20.0F, 0.0F}, {20.0F, 8.0F});
+        map.buildings.push_back(house);
+        CityProps props;
+        Plant tree;
+        tree.kind = PlantKind::Tree;
+        tree.position = {0.0F, -gap - (kTreeTrunkWidth / 2.0F)};
+        props.plants.push_back(tree);
+        World world(map, props);
+        REQUIRE(world.solids().has_value());
+        CHECK(world.solids()->polygons().size() == 1); // only the house: no fill
+
+        // Run east along the house's face into the gap, then back west. The
+        // trunk is 6 m east of the start: a run of 0.5 s or more reaches it.
+        float reach = 0.0F;
+        for (const int inSteps : {30, 45, 60}) {
+            for (const float slant : {0.0F, 0.2F, -0.2F}) {
+                CAPTURE(inSteps);
+                CAPTURE(slant);
+                reach = std::max(
+                    reach, runInAndBack(world, {-6.0F, -kPlayerRadius}, {1.0F, slant}, inSteps));
+            }
+        }
+        CHECK(reach > 5.0F); // the player really got to the trunk
+    }
 }
