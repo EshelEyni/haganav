@@ -58,12 +58,17 @@
 //    aheadOnTrack()). This happens at a merge, such as where a roundabout's
 //    entry meets the ring. Once the car on the ring is past the merge, the
 //    car at the entry need not wait until it has left the whole zone.
+//    The same holds the other way round. A push can leave the asking car
+//    in the zone, ahead of another car on that car's way. That car only
+//    follows the asking car, so it does not count either (#265).
 // 2. Its way has room: no car slower than kExitCrawlSpeed and no person who
 //    stays there is on its way through the group, or in the first
 //    kExitRoom meters past it. Otherwise it could stop in the junction, in
 //    someone else's way. A person "stays" on the way if they will still be
 //    on it kWayPersonSeconds from now (see personLater()). A person who
-//    walks across will be gone by the time the car gets there.
+//    walks across will be gone by the time the car gets there. The way
+//    starts at the zone's edge. A car that a push left past that edge has
+//    only the way ahead of its front bumper left (#265).
 // 3. Main roads first. A car on a minor arm (its road ranks below the
 //    zone's biggest road, as for the painted stop lines in
 //    street_details.hpp) must first stand still at its stop line for
