@@ -471,7 +471,8 @@ TrafficSurroundings World::trafficSurroundings() const {
         around.pedestrians.push_back(
             {.position = at,
              .velocity = {(at.x - before.x) / kStep, (at.y - before.y) / kStep},
-             .radius = kPedestrianRadius});
+             .radius = kPedestrianRadius,
+             .hitByPlayer = people().hitByPlayer(i)});
     }
     return around;
 }

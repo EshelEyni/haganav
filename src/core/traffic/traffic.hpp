@@ -112,21 +112,20 @@ inline constexpr float kTrafficTouchMargin = 0.01F; // meters
 // A crash that the player starts is not the AI's fault. An AI car is
 // excused for this long after the player on foot, the player's car, or
 // another excused AI car touches it. So the excuse spreads down a pile-up.
-inline constexpr int kCrashExcuseSteps = 3 * kSimHz;
-
-// A person can be pushed into an AI car, and that is not the AI's fault
-// either. People on foot no longer push a car: the limit
+//
+// A pedestrian whom the player's car just hit counts as the player here
+// (TrafficPerson::hitByPlayer). People on foot cannot push a car: the limit
 // (Cars::limitApproaches()) stops a person, a line or a crowd (#237), and
 // the player on foot too (#239). But the player's car can squeeze a person
 // into an AI car and shove it along, and never touch the AI car itself. In
 // a test, the player's car hit a person at a waiting AI car's rear bumper
-// at 5 to 20 m/s. It shoved the AI car about 2.5 m, into the car ahead.
+// at 5 to 20 m/s, with the gas held down. It shoved the AI car 3.8 to 5.1 m,
+// into the car ahead.
 // Only the person's touch shows that the player started it.
-// So a pedestrian who touches an AI car excuses it too, but only for this
-// long. The touch is short on purpose. A longer excuse would hide a real
-// crash: a person brushes a waiting car, and a moment later another AI car
-// drives into it. The excuse spreads down a pile-up as above.
-inline constexpr int kPedestrianCrashExcuseSteps = kSimHz / 2;
+// A touch from any other person excuses nothing. That person cannot move
+// the car, so an excuse would only hide a real crash: a person brushes a
+// waiting car, and a moment later it drives into another one (#245).
+inline constexpr int kCrashExcuseSteps = 3 * kSimHz;
 
 // --- Detours (detour.hpp) ---------------------------------------------------------
 
@@ -188,6 +187,10 @@ struct TrafficPerson {
     Vec2 position;
     Vec2 velocity; // meters per second
     float radius = 0.0F;
+    // True for a pedestrian whom the moving player's car touched in the
+    // last kPlayerHitExcuseSteps steps (Pedestrians::hitByPlayer()). The
+    // player may have thrown them into an AI car (see kCrashExcuseSteps).
+    bool hitByPlayer = false;
 };
 
 // Everyone who is not an AI car, in one step. The world fills it in before
