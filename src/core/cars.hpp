@@ -268,22 +268,37 @@ public:
     [[nodiscard]] Vec2 limitApproach(Vec2 center, float radius, Vec2 velocity, float dt,
                                      std::span<const NearSolid> solids = {}) const;
 
-    // limitApproach() for many circles of the same radius at once. It
-    // changes velocities[k], the velocity of the circle at centers[k], in
-    // place. Like overlapDepths(), it makes one pass over all the cars, not
-    // one for each circle. The world limits all its pedestrians with it.
-    // If the spans differ in size, the extra entries are left alone.
+    // One person on foot for limitApproaches(): a pedestrian, or the player.
+    struct Person {
+        Vec2 center;
+        float radius = 0.0F;
+        // The velocity the person asks for. limitApproaches() slows it.
+        Vec2 velocity;
+        // The solids next to the person, as for limitApproach(). It may be
+        // empty. The span only looks at the caller's list, so that list
+        // must outlive the call.
+        std::span<const NearSolid> solids;
+    };
+
+    // limitApproach() for many people at once. It changes each person's
+    // velocity in place. Like overlapDepths(), it makes one pass over all
+    // the cars, not one for each person. The world limits all its
+    // pedestrians and the player on foot with it, in one call.
     //
-    // It also keeps the circles from pushing each other into a car (#237).
+    // It also keeps the people from pushing each other into a car (#237).
     // Box2D lets one circle push another. So a person who walks into the
     // back of someone at a car's side would push them, and the car, along.
-    // A circle that leans on a car stops the others the way a car does:
-    // they may only close the gap to it. A circle leans if it can reach a
-    // car in this step, or a circle that leans. So a line or a crowd of
-    // people cannot push a car either. The player is not one of the
-    // circles, so the player can still push a person into a car (#239).
-    void limitApproaches(std::span<const Vec2> centers, float radius, std::span<Vec2> velocities,
-                         float dt) const;
+    // A person who leans on a car stops the others the way a car does:
+    // they may only close the gap to them. A person leans if they can reach
+    // a car in this step, or a person who leans. So a line or a crowd of
+    // people cannot push a car either. People may have different sizes, so
+    // the player is one of them too (#239). The player cannot push a person
+    // into a car, and a person cannot push the player into one.
+    // "Reach" counts pushes too. A person who stands near a car, but not at
+    // it, leans when someone who heads their way could push them into it.
+    // A leaner counts like a car for a person's solids: with a leaner in
+    // reach, a wall's slide must not head into the leaner too fast either.
+    void limitApproaches(std::span<Person> people, float dt) const;
 
 private:
     struct Car {

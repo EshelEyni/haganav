@@ -1035,10 +1035,11 @@ TEST_CASE("AI cars that touch crash, unless a pedestrian touches one of them") {
         CHECK(crashed(broken, 1));
     }
     SUBCASE("a person who touches the back one: the excuse passes to the front") {
-        // A crowd that pushes a car into the next one is not the AI's fault
-        // (#227). One person at the back bumper stands for the crowd. They
-        // walk off to the side, along the bumper, so they still touch it
-        // after the step.
+        // The player's car can squeeze a person into an AI car and shove it
+        // into the next one. That is not the AI's fault (see
+        // kPedestrianCrashExcuseSteps). One person at the back bumper stands
+        // for that. They walk off to the side, along the bumper, so they
+        // still touch it after the step.
         world.placePedestrian(*person, behindBack(0.002F));
         world.update(InputState{});
         const std::vector<std::string> broken = world.checkInvariants();

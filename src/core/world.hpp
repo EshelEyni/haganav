@@ -407,8 +407,16 @@ private:
     // scene.
     void movePedestrians(std::span<const CarView> cars);
 
+    // The limit that keeps people on foot from pushing a car, for one step
+    // (Cars::limitApproaches()). The pedestrians call it once their brains
+    // have chosen. It slows velocities[k], for the person at centers[k].
+    // The player on foot takes part too (#239), so it may also slow the
+    // velocity that controlPlayer() gave the player's body.
+    void limitPeople(std::span<const Vec2> centers, std::span<Vec2> velocities);
+
     // The player on foot, before the physics step: the controls set the
-    // body's velocity and the facing.
+    // body's velocity and the facing. In a city, limitPeople() may slow
+    // that velocity again, once the pedestrians have chosen theirs.
     void controlPlayer(Vec2 walk, bool run);
 
     // The player on foot, after the physics step: the position, the push
