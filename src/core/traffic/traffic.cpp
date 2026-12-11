@@ -534,8 +534,9 @@ void Traffic::noteCrashes(const Cars& cars, const TrafficSurroundings& around) {
             slot.crashExcuseSteps = 0;
         }
     }
-    // 1. The excuses run down, and the player and the pedestrians hand out
-    // new ones (see kCrashExcuseSteps and kPedestrianCrashExcuseSteps).
+    // 1. The excuses run down, and the player hands out new ones (see
+    // kCrashExcuseSteps). So does a pedestrian whom the player's car just
+    // hit. Any other pedestrian's touch excuses nothing.
     const std::optional<std::size_t> playerCar = around.playerCar;
     const std::optional<TurnedBox> playerBox =
         playerCar && cars.active(*playerCar) ? std::optional<TurnedBox>{touchBox(cars, *playerCar)}
@@ -550,13 +551,12 @@ void Traffic::noteCrashes(const Cars& cars, const TrafficSurroundings& around) {
         const bool byPlayer =
             playerCar ? (playerBox && *playerCar != slot.car && boxTouchesBox(box, *playerBox))
                       : touches(around.player, box);
-        const bool byPedestrian = std::ranges::any_of(
-            around.pedestrians, [&](const TrafficPerson& person) { return touches(person, box); });
-        if (byPlayer) {
+        const bool byThrownPedestrian =
+            std::ranges::any_of(around.pedestrians, [&](const TrafficPerson& person) {
+                return person.hitByPlayer && touches(person, box);
+            });
+        if (byPlayer || byThrownPedestrian) {
             slot.crashExcuseSteps = kCrashExcuseSteps;
-        } else if (byPedestrian) {
-            // A short excuse. It never cuts a longer one the car has.
-            slot.crashExcuseSteps = std::max(slot.crashExcuseSteps, kPedestrianCrashExcuseSteps);
         }
     }
     // 2. Every pair of AI cars that touch. Two cars whose centers are

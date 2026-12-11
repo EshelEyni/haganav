@@ -215,7 +215,8 @@ A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` ru
     or another excused AI car touches it. People on foot cannot push a car: not alone, not in a line or crowd (#237),
     and not the player through a pedestrian, or a pedestrian through the player (#239).
     But the player's car can squeeze a pedestrian into an AI car and shove it into the next one.
-    So a car is also excused for 0.5 s (`kPedestrianCrashExcuseSteps`) after a pedestrian touches it.
+    So a pedestrian whom the moving player's car touched in the last 0.5 s (`kPlayerHitExcuseSteps`) counts as the player.
+    Their touch excuses a car for 3 s too. A touch from any other pedestrian excuses nothing.
   From the default start, a run of a full cycle must touch a wall on foot and drive a car.
   Otherwise it fails with "the player never touched a solid in a full script cycle"
   or "the player never drove in a full script cycle". In a city with AI lanes, it must also see an AI car,
