@@ -222,9 +222,15 @@ public:
     // The test scene has none.
     [[nodiscard]] bool hasTrafficLanes() const { return traffic_ && traffic_->hasLanes(); }
     // True if car `i` is an AI car whose agent gave up (see
-    // TrafficAgent::stranded). It holds still until it is out of view.
+    // TrafficAgent::stranded). It holds still until it drives back onto its
+    // lane (detour.hpp), or until it is out of view.
     [[nodiscard]] bool trafficStranded(std::size_t i) const {
         return traffic_ && traffic_->stranded(i);
+    }
+    // True if car `i` is an AI car on a detour (detour.hpp): around a car
+    // that stands still for good, or back onto its lane.
+    [[nodiscard]] bool trafficOnDetour(std::size_t i) const {
+        return traffic_ && traffic_->onDetour(i);
     }
     // Puts an AI car with its agent on lane `edge`, `station` meters along
     // it, at rest (see Traffic::startCar()). Like placeCar(), it does not

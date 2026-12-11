@@ -61,9 +61,10 @@ inline constexpr float kStandstillGap = 2.5F;
 
 // --- Blocked ----------------------------------------------------------------------
 // A car that stands still behind something that does not move would wait
-// there forever, as behind a car the player left across the lane. After
-// kBlockedSeconds it counts as "blocked", and the traffic removes it once
-// the player cannot see it (like a stranded car).
+// there forever, as behind a car the player left across the lane. Most such
+// cars drive around it (detour.hpp). One that cannot counts as "blocked"
+// after kBlockedSeconds, and the traffic removes it once the player cannot
+// see it (like a stranded car).
 
 inline constexpr int kBlockedSeconds = 15;
 inline constexpr int kBlockedSteps = kBlockedSeconds * kSimHz;
@@ -185,6 +186,10 @@ private:
 struct Obstacle {
     float gap = 0.0F; // meters, see GapCorridor::gapTo()
     Vec2 center;      // its center, to tell whether it moves
+    // Its index in Cars when it is a car, so the traffic can ask whether
+    // it stands still for good (detour.hpp). std::nullopt for anything
+    // else.
+    std::optional<std::size_t> car;
 };
 
 // How long a car has stood still behind the same obstacle.
