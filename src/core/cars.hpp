@@ -294,6 +294,8 @@ public:
     // people cannot push a car either. People may have different sizes, so
     // the player is one of them too (#239). The player cannot push a person
     // into a car, and a person cannot push the player into one.
+    // A leaner counts like a car for a person's solids: with a leaner in
+    // reach, a wall's slide must not head into the leaner too fast either.
     void limitApproaches(std::span<Person> people, float dt) const;
 
 private:

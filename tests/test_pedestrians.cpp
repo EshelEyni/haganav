@@ -1367,7 +1367,8 @@ TEST_CASE("the player on foot cannot move a car through a person, nor a person t
     // #239. A person, a line or a crowd cannot push a car (#237). The player
     // was not part of that rule. So the player who walked into the back of a
     // person at a car's nose pushed the car along, and so did a person who
-    // walked into the player at a car's nose.
+    // walked into the player at a car's nose. This runs the whole world, so
+    // it also checks that World puts the player into the people's limit.
     for (const bool playerPushes : {true, false}) {
         CAPTURE(playerPushes);
         World world(gridCity());
@@ -1428,9 +1429,12 @@ TEST_CASE("the player on foot cannot move a car through a person, nor a person t
                 ++pressSteps;
             }
         }
+        // They press for nearly 3 s. Then the person gives up and turns
+        // back (kStuckSeconds). Before the fix for #239, the car moved 4.1 m
+        // with the player behind, and 0.47 m with the person behind.
         const float moved = distanceBetween(carAt, world.carPosition(*car));
         MESSAGE("pressed for " << pressSteps << " steps, the car moved " << moved << " m");
-        CHECK(pressSteps > kSimHz);
+        CHECK(pressSteps > 5 * kSimHz / 2);
         CHECK(moved < 0.01F);
     }
 }

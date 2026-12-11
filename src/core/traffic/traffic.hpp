@@ -111,18 +111,18 @@ inline constexpr float kTrafficTouchMargin = 0.01F; // meters
 // another excused AI car touches it. So the excuse spreads down a pile-up.
 inline constexpr int kCrashExcuseSteps = 3 * kSimHz;
 
-// People can push an AI car too, and that is not the AI's fault either.
-// A crowd of about 13 people once pushed a standing AI car 1.6 m back into
-// the car behind it (#227). Neither AI car drove into anything there. The
-// limit (Cars::limitApproaches()) now stops a person, a line or a crowd
-// from pushing a car (#237). But the player on foot can still push a
-// person into a car (#239).
+// A person can be pushed into an AI car, and that is not the AI's fault
+// either. People on foot no longer push a car: the limit
+// (Cars::limitApproaches()) stops a person, a line or a crowd (#237), and
+// the player on foot too (#239). But the player's car can squeeze a person
+// into an AI car and shove it along, and never touch the AI car itself. In
+// a test, the player's car hit a person at a waiting AI car's rear bumper
+// at 5 to 20 m/s. It shoved the AI car about 2.5 m, into the car ahead.
+// Only the person's touch shows that the player started it.
 // So a pedestrian who touches an AI car excuses it too, but only for this
-// long. The touch is short on purpose. A person's brain sets their
-// velocity again in every step, so a push stops as soon as the people do.
-// A longer excuse would hide a real crash: a person brushes a waiting car,
-// and a moment later another AI car drives into it. The excuse spreads
-// down a pile-up as above.
+// long. The touch is short on purpose. A longer excuse would hide a real
+// crash: a person brushes a waiting car, and a moment later another AI car
+// drives into it. The excuse spreads down a pile-up as above.
 inline constexpr int kPedestrianCrashExcuseSteps = kSimHz / 2;
 
 // The edges where AI cars may appear: the usable edges (Routes::usable())

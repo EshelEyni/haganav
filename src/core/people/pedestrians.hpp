@@ -125,7 +125,8 @@ public:
     // Another test the world passes in. It slows the velocities that would
     // take a person into a car, or into someone who leans on a car: people
     // cannot push a car. velocities[k] belongs to the person at centers[k]
-    // (see Cars::limitApproaches()).
+    // (see Cars::limitApproaches()). The world puts the player on foot into
+    // the same limit, so nobody pushes a car through the player either.
     using LimitMoves =
         std::function<void(std::span<const Vec2> centers, std::span<Vec2> velocities)>;
 

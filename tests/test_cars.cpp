@@ -26,6 +26,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace haganav::core;
@@ -1004,6 +1005,36 @@ TEST_CASE("limitApproaches stops a circle at the back of one that leans on a car
     CHECK(moves[0].x == doctest::Approx(0.0F));
     CHECK(moves[1].x == -6.0F);
     CHECK(moves[2].x == doctest::Approx(-0.005F / kStep));
+}
+
+TEST_CASE("limitApproaches stops people of two sizes at each other's backs") {
+    PhysicsWorld physics;
+    Cars cars;
+    addTwoParkedAndPool(physics, cars, 1);
+    // East of car 0, heading west into it: someone just touching the car,
+    // and someone else behind them. The gap between their edges is 5 mm.
+    // The gap counts from the edges, so it is the same for every pair of
+    // sizes.
+    const auto behind = [&cars](float front, float back) {
+        const float frontAt = kCarHalfSize.x + front;
+        std::array<Cars::Person, 2> people{
+            Cars::Person{.center = {frontAt, 0.0F}, .radius = front, .velocity = {-1.0F, 0.0F}},
+            Cars::Person{.center = {frontAt + front + back + 0.005F, 0.0F},
+                         .radius = back,
+                         .velocity = {-7.0F, 0.0F}}};
+        cars.limitApproaches(people, kStep);
+        return people;
+    };
+    for (const auto& [front, back] :
+         {std::pair{kPedestrianRadius, kPlayerRadius}, std::pair{kPlayerRadius, kPedestrianRadius},
+          std::pair{kPedestrianRadius, kPedestrianRadius}}) {
+        CAPTURE(front);
+        CAPTURE(back);
+        const std::array<Cars::Person, 2> people = behind(front, back);
+        // The one at the car stops. The one behind may only close the 5 mm.
+        CHECK(people[0].velocity.x == doctest::Approx(0.0F));
+        CHECK(people[1].velocity.x == doctest::Approx(-0.005F / kStep));
+    }
 }
 
 namespace {
