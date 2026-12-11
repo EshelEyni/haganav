@@ -124,16 +124,25 @@ inline constexpr float kTrafficTouchMargin = 0.01F; // meters
 //
 // But a touch that an excuse covers keeps its excuse while both cars stand
 // still (#256). The touch counts down from the excuse the cars had, and only
-// in a step in which one of the two moved faster than kCarStopSpeed. The
-// player's car can shove a waiting queue together, or two cars head-on, and
-// drive away. In a run, two AI cars then stood pressed head-on, and no AI car
-// drove into anything. An AI car waits while the car it touches stands still,
-// so such cars can stay pressed for a long time. Once one of them moves, the
-// countdown goes on. So a car that drives on and keeps pressing into the
-// other one still crashes, once the touch's time runs out. This time belongs
-// to the touch, not to the cars, and no car passes it on. A third car that
-// later drives into one of them crashes as soon as their own excuses have
-// run out.
+// while one of the two moves. The player's car can shove a waiting queue
+// together, or two cars head-on, and drive away. In a run, two AI cars then
+// stood pressed head-on, and no AI car drove into anything. An AI car waits
+// while the car it touches stands still, so such cars can stay pressed for a
+// long time.
+// The touch runs down by one step in each step in which one of the two cars
+// moves faster than kCarStopSpeed. A slow push counts too: one step for each
+// kCarStopSpeed times one step (8.3 mm) that it moves a car. A car that
+// pushes a car which holds still is slowed down by it. In a test, a car that
+// backed into a held car at 0.6 m/s pushed it 1.6 m in 9 s, under 8.3 mm in
+// every step. An AI car's engine (kCarEngineAcceleration) is weaker than the
+// brake of a car that holds still (kCarBrakeDeceleration), so a faulty AI car
+// can push like that. So a car that drives on and keeps pressing into the
+// other one still crashes, fast or slow, once the touch's time runs out.
+// One case is still not caught: a car that presses with the gas, but cannot
+// move the other car at all, is not reported while the touch lasts.
+// This time belongs to the touch, not to the cars, and no car passes it on.
+// A third car that later drives into one of them crashes as soon as their
+// own excuses have run out.
 // A car that first touches another one late, near the end of its excuse,
 // passes on only a few steps. Once both cars stand still, the touch keeps
 // those steps, however few. They run out only if the two cars still move
@@ -562,6 +571,10 @@ private:
         std::size_t first = 0;
         std::size_t second = 0;
         int stepsLeft = 0; // steps until the touch is a crash
+        // Where the two cars stood when the touch last ran down, or when it
+        // began. A slow push moves them away from these spots.
+        Vec2 firstAt;
+        Vec2 secondAt;
     };
     // Finds the AI cars that touch, spreads the crash excuses, and lists
     // the crashes (see afterStep()).

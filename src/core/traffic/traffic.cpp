@@ -50,15 +50,16 @@ TurnedBox touchBox(const Cars& cars, std::size_t car) {
             cars.heading(car)};
 }
 
+// How far a car moves in one step at kCarStopSpeed: about 8.3 mm.
+constexpr float kStopStepDistance = kCarStopSpeed * static_cast<float>(kSimStepSeconds);
+
 // True if car `car` moved faster than kCarStopSpeed in the last step. The
 // speed comes from the distance it moved, as in World::movingPlayerCarBox().
 // A car that hit something may have lost its velocity by the end of the
 // step, but it still moved, and pushed, during it. A place that is not a
 // finite number gives false, because NaN fails every comparison.
 bool movedInLastStep(const Cars& cars, std::size_t car) {
-    const auto stepSeconds = static_cast<float>(kSimStepSeconds);
-    return distanceBetween(cars.previousPosition(car), cars.position(car)) >
-           kCarStopSpeed * stepSeconds;
+    return distanceBetween(cars.previousPosition(car), cars.position(car)) > kStopStepDistance;
 }
 
 // kMaxRejoinDegrees in radians, the unit headingError() works in.
@@ -859,8 +860,13 @@ void Traffic::noteCrashes(const Cars& cars, const TrafficSurroundings& around) {
         }
     }
     // 4. A touch that an excuse covered in the last step keeps its own
-    // excuse while both cars stand still (#256). It runs down only in a step
-    // in which one of them moved. The touch never passes it on to a car.
+    // excuse while both cars stand still (#256). It runs down by one step
+    // each time one of them moves: faster than kCarStopSpeed in a step, or
+    // kStopStepDistance away from where it stood when the touch last ran
+    // down. The second test catches a slow push. A car that pushes a car
+    // which holds still is slowed down by it, and may move less than
+    // kStopStepDistance in every step. The touch never passes its excuse on
+    // to a car.
     // 5. The crashes: neither car is stranded, and no excuse covers either
     // car or their touch. Every slot in `driving` has an agent. The lambda
     // checks it again, so that clang-tidy can see the optional is never
@@ -877,12 +883,27 @@ void Traffic::noteCrashes(const Cars& cars, const TrafficSurroundings& around) {
         const auto before = std::ranges::find_if(excusedTouches_, [&](const ExcusedTouch& t) {
             return t.first == first && t.second == second;
         });
+        // Where the cars stand now. A touch that ran down keeps these spots.
+        Vec2 firstAt = cars.position(first);
+        Vec2 secondAt = cars.position(second);
         if (before != excusedTouches_.end()) {
-            const bool moved = movedInLastStep(cars, first) || movedInLastStep(cars, second);
-            stepsLeft = std::max(stepsLeft, moved ? before->stepsLeft - 1 : before->stepsLeft);
+            const bool moved = movedInLastStep(cars, first) || movedInLastStep(cars, second) ||
+                               distanceBetween(before->firstAt, firstAt) > kStopStepDistance ||
+                               distanceBetween(before->secondAt, secondAt) > kStopStepDistance;
+            if (moved) {
+                stepsLeft = std::max(stepsLeft, before->stepsLeft - 1);
+            } else {
+                stepsLeft = std::max(stepsLeft, before->stepsLeft);
+                firstAt = before->firstAt;
+                secondAt = before->secondAt;
+            }
         }
         if (stepsLeft > 0) {
-            excused.push_back({.first = first, .second = second, .stepsLeft = stepsLeft});
+            excused.push_back({.first = first,
+                               .second = second,
+                               .stepsLeft = stepsLeft,
+                               .firstAt = firstAt,
+                               .secondAt = secondAt});
         } else if (mayCrash(one) && mayCrash(other)) {
             crashes_.emplace_back(first, second);
         }

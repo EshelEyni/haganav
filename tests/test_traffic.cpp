@@ -1179,6 +1179,37 @@ bool movedInStep(const World& world, std::size_t car) {
            kCarStopSpeed * static_cast<float>(kSimStepSeconds);
 }
 
+// Counts the moves of two AI cars that touch, as the crash check counts
+// them for their touch (see kCrashExcuseSteps). Each move runs the touch's
+// excuse down by one step. A move is a step in which a car moved faster
+// than kCarStopSpeed, or got more than kCarStopSpeed times one step away
+// from where it stood at the last move. The second kind catches a slow push.
+struct TouchMoves {
+    std::size_t first = 0;
+    std::size_t second = 0;
+    Vec2 firstAt;
+    Vec2 secondAt;
+    int count = 0;
+
+    // Starts to count from where the two cars stand now.
+    void start(const World& world) {
+        firstAt = world.carPosition(first);
+        secondAt = world.carPosition(second);
+        count = 0;
+    }
+    // Call it after each step.
+    void step(const World& world) {
+        const float stopStep = kCarStopSpeed * static_cast<float>(kSimStepSeconds);
+        if (movedInStep(world, first) || movedInStep(world, second) ||
+            distanceBetween(firstAt, world.carPosition(first)) > stopStep ||
+            distanceBetween(secondAt, world.carPosition(second)) > stopStep) {
+            ++count;
+            firstAt = world.carPosition(first);
+            secondAt = world.carPosition(second);
+        }
+    }
+};
+
 } // namespace
 
 TEST_CASE("AI cars that touch crash, unless a person the player's car hit touches one") {
@@ -1310,14 +1341,9 @@ TEST_CASE("after one push, two AI cars that stand pressed together stay excused 
         return add(world.carPosition(front), scaled(forward, carLength + gap));
     };
     constexpr float kTouching = 0.004F;
-    // The steps after the push in which one of the two AI cars moved. Only
-    // those run their touch's excuse down.
-    int moving = 0;
-    const auto countMove = [&] {
-        if (movedInStep(world, back) || movedInStep(world, front)) {
-            ++moving;
-        }
-    };
+    // The moves of the two AI cars after the push. Only those run their
+    // touch's excuse down.
+    TouchMoves moves{.first = back, .second = front};
 
     // The push: for one step, the player's car touches the front car's
     // front bumper. That excuses the front car, and it passes the excuse to
@@ -1338,6 +1364,7 @@ TEST_CASE("after one push, two AI cars that stand pressed together stay excused 
     REQUIRE(stepOnly(world, ours).empty());
     REQUIRE(carsTouch(world, mine, front));
     REQUIRE(carsTouch(world, back, front));
+    moves.start(world);
     // Then the player's car waits 1.5 m ahead. That is closer than an AI
     // car waits behind a car, so both AI cars stand still and keep touching.
     // A car with the player in it may drive on at any moment, so the AI
@@ -1350,16 +1377,16 @@ TEST_CASE("after one push, two AI cars that stand pressed together stay excused 
         CAPTURE(broken);
         REQUIRE(broken.empty());
         REQUIRE(carsTouch(world, back, front));
-        countMove();
+        moves.step(world);
     }
-    MESSAGE("steps in which a car moved after the push: " << moving);
+    MESSAGE("moves after the push: " << moves.count);
     // They came to rest soon after the push.
-    REQUIRE(moving < kSimHz / 2);
+    REQUIRE(moves.count < kSimHz / 2);
 
     // Then the front car backs into the back one at 1.5 m/s, as if its
     // agent had a bug, and keeps pressing. It pushes the back car along.
-    // Each step in which they move runs the touch's excuse down. When it
-    // runs out, it is the AI's crash.
+    // Each move runs the touch's excuse down. When it runs out, it is the
+    // AI's crash.
     bool reported = false;
     for (int i = 0; i < 2 * kCrashExcuseSteps && !reported; ++i) {
         CAPTURE(i);
@@ -1368,10 +1395,10 @@ TEST_CASE("after one push, two AI cars that stand pressed together stay excused 
         const std::vector<std::string> broken = stepOnly(world, ours);
         CAPTURE(broken);
         REQUIRE(carsTouch(world, back, front));
-        countMove();
-        CAPTURE(moving);
+        moves.step(world);
+        CAPTURE(moves.count);
         reported = reports(broken, crashOf(back, front));
-        CHECK(reported == (moving >= kCrashExcuseSteps));
+        CHECK(reported == (moves.count >= kCrashExcuseSteps));
         if (!reported) {
             REQUIRE(broken.empty());
         }
@@ -1439,6 +1466,71 @@ TEST_CASE("two AI cars that stand pressed together keep their excuse to themselv
         reported = reports(broken, crashOf(*third, back));
         CHECK_FALSE(reports(broken, crashOf(back, front)));
     }
+    CHECK(reported);
+}
+
+TEST_CASE("two AI cars that stand pressed together crash when one keeps pushing slowly") {
+    // A car that pushes a car which holds still is slowed down by it. An AI
+    // car's engine is weaker than the brake of a car that holds still. So a
+    // faulty AI car can push another one for meters, and move less than
+    // kCarStopSpeed in every step. Such a slow push runs the touch's excuse
+    // down too: one step for each kCarStopSpeed times one step (8.3 mm) that
+    // it moves a car (see kCrashExcuseSteps). Before, only a step faster than
+    // kCarStopSpeed counted, and a slow push was never reported.
+    World world(stripCity());
+    world.placePlayer({0.0F, kStripDepth / 2.0F});
+    world.update(InputState{});
+    const std::size_t mine = getInCarOffStreet(world);
+    const std::vector<std::size_t> ours = touchingQueue(world, 2);
+    const std::size_t back = ours[0];
+    const std::size_t front = ours[1];
+    const float heading = world.carHeading(front);
+    const Vec2 forward = facingOf(heading);
+    const float carLength = 2.0F * kCarHalfSize.x;
+    // The push: for one step, the player's car touches the front car's
+    // front bumper. Then it waits 1.5 m ahead, and both AI cars stand still
+    // for 3.5 s.
+    world.placeCar(mine, add(world.carPosition(front), scaled(forward, carLength + 0.004F)),
+                   heading);
+    REQUIRE(stepOnly(world, ours).empty());
+    REQUIRE(carsTouch(world, mine, front));
+    TouchMoves moves{.first = back, .second = front};
+    moves.start(world);
+    world.placeCar(mine, add(world.carPosition(front), scaled(forward, carLength + 1.5F)), heading);
+    for (int i = 1; i < kCrashExcuseSteps + (kSimHz / 2); ++i) {
+        CAPTURE(i);
+        REQUIRE(stepOnly(world, ours).empty());
+        REQUIRE(carsTouch(world, back, front));
+        moves.step(world);
+    }
+    REQUIRE(moves.count == 0);
+
+    // Then the front car backs into the back one at 0.6 m/s, as if its
+    // agent had a bug, and keeps pressing. The back car holds still with its
+    // brake, so both move less than kCarStopSpeed in every step.
+    const Vec2 pushedFrom = world.carPosition(back);
+    bool reported = false;
+    int steps = 0;
+    for (; steps < 20 * kSimHz && !reported; ++steps) {
+        CAPTURE(steps);
+        world.placeCar(front, world.carPosition(front), world.carHeading(front),
+                       scaled(forward, -0.6F));
+        const std::vector<std::string> broken = stepOnly(world, ours);
+        CAPTURE(broken);
+        REQUIRE(carsTouch(world, back, front));
+        REQUIRE_FALSE(movedInStep(world, back));
+        REQUIRE_FALSE(movedInStep(world, front));
+        moves.step(world);
+        CAPTURE(moves.count);
+        reported = reports(broken, crashOf(back, front));
+        CHECK(reported == (moves.count >= kCrashExcuseSteps));
+        if (!reported) {
+            REQUIRE(broken.empty());
+        }
+    }
+    MESSAGE("the front car pushed the back car "
+            << distanceBetween(pushedFrom, world.carPosition(back)) << " m in " << steps
+            << " steps");
     CHECK(reported);
 }
 
