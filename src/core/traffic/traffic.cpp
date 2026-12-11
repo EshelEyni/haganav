@@ -50,15 +50,16 @@ TurnedBox touchBox(const Cars& cars, std::size_t car) {
             cars.heading(car)};
 }
 
+// How far a car moves in one step at kCarStopSpeed: about 8.3 mm.
+constexpr float kStopStepDistance = kCarStopSpeed * static_cast<float>(kSimStepSeconds);
+
 // True if car `car` moved faster than kCarStopSpeed in the last step. The
 // speed comes from the distance it moved, as in World::movingPlayerCarBox().
 // A car that hit something may have lost its velocity by the end of the
 // step, but it still moved, and pushed, during it. A place that is not a
 // finite number gives false, because NaN fails every comparison.
 bool movedInLastStep(const Cars& cars, std::size_t car) {
-    const auto stepSeconds = static_cast<float>(kSimStepSeconds);
-    return distanceBetween(cars.previousPosition(car), cars.position(car)) >
-           kCarStopSpeed * stepSeconds;
+    return distanceBetween(cars.previousPosition(car), cars.position(car)) > kStopStepDistance;
 }
 
 // kMaxRejoinDegrees in radians, the unit headingError() works in.
@@ -396,6 +397,7 @@ void Traffic::spawn(PhysicsWorld& physics, Cars& cars, const TrafficSurroundings
         }
         // A fresh slot: everything else goes back to its start value.
         *free = Slot{.car = free->car, .agent = std::move(agent)};
+        forgetTouches(free->car);
     }
 }
 
@@ -857,19 +859,63 @@ void Traffic::noteCrashes(const Cars& cars, const TrafficSurroundings& around) {
             }
         }
     }
-    // 4. The crashes: neither car is stranded, and neither is excused.
-    // Every slot in `driving` has an agent. The lambda checks it again, so
-    // that clang-tidy can see the optional is never read empty.
-    const auto canCrash = [](const Slot& slot) {
-        return slot.agent && !slot.agent->stranded && slot.crashExcuseSteps == 0;
-    };
+    // 4. A touch that an excuse covered in the last step keeps its own
+    // excuse while both cars stand still (#256). It runs down by one step
+    // each time one of them moves: faster than kCarStopSpeed in a step, or
+    // kStopStepDistance away from where it stood when the touch last ran
+    // down. The second test catches a slow push. A car that pushes a car
+    // which holds still is slowed down by it, and may move less than
+    // kStopStepDistance in every step. The touch never passes its excuse on
+    // to a car.
+    // 5. The crashes: neither car is stranded, and no excuse covers either
+    // car or their touch. Every slot in `driving` has an agent. The lambda
+    // checks it again, so that clang-tidy can see the optional is never
+    // read empty.
+    const auto mayCrash = [](const Slot& slot) { return slot.agent && !slot.agent->stranded; };
+    std::vector<ExcusedTouch> excused;
     for (const auto& [a, b] : touching) {
-        const Slot& first = slots_[a];
-        const Slot& second = slots_[b];
-        if (canCrash(first) && canCrash(second)) {
-            crashes_.emplace_back(std::min(first.car, second.car), std::max(first.car, second.car));
+        const Slot& one = slots_[a];
+        const Slot& other = slots_[b];
+        const std::size_t first = std::min(one.car, other.car);
+        const std::size_t second = std::max(one.car, other.car);
+        // After step 3, two cars that touch have the same excuse.
+        int stepsLeft = std::max(one.crashExcuseSteps, other.crashExcuseSteps);
+        const auto before = std::ranges::find_if(excusedTouches_, [&](const ExcusedTouch& t) {
+            return t.first == first && t.second == second;
+        });
+        // Where the cars stand now. A touch that ran down keeps these spots.
+        Vec2 firstAt = cars.position(first);
+        Vec2 secondAt = cars.position(second);
+        if (before != excusedTouches_.end()) {
+            const bool moved = movedInLastStep(cars, first) || movedInLastStep(cars, second) ||
+                               distanceBetween(before->firstAt, firstAt) > kStopStepDistance ||
+                               distanceBetween(before->secondAt, secondAt) > kStopStepDistance;
+            if (moved) {
+                stepsLeft = std::max(stepsLeft, before->stepsLeft - 1);
+            } else {
+                stepsLeft = std::max(stepsLeft, before->stepsLeft);
+                firstAt = before->firstAt;
+                secondAt = before->secondAt;
+            }
+        }
+        if (stepsLeft > 0) {
+            excused.push_back({.first = first,
+                               .second = second,
+                               .stepsLeft = stepsLeft,
+                               .firstAt = firstAt,
+                               .secondAt = secondAt});
+        } else if (mayCrash(one) && mayCrash(other)) {
+            crashes_.emplace_back(first, second);
         }
     }
+    // A touch that ended, or that no excuse covers now, is forgotten.
+    excusedTouches_ = std::move(excused);
+}
+
+void Traffic::forgetTouches(std::size_t car) {
+    std::erase_if(excusedTouches_, [car](const ExcusedTouch& touch) {
+        return touch.first == car || touch.second == car;
+    });
 }
 
 std::optional<std::size_t> Traffic::startCar(PhysicsWorld& physics, Cars& cars, std::size_t edge,
@@ -889,6 +935,7 @@ std::optional<std::size_t> Traffic::startCar(PhysicsWorld& physics, Cars& cars, 
         return std::nullopt;
     }
     *free = Slot{.car = free->car, .agent = std::move(agent)};
+    forgetTouches(free->car);
     return free->car;
 }
 
