@@ -1345,3 +1345,92 @@ TEST_CASE("an AI car that presses a knocked-down person into a parked car is rep
     CHECK(speed > 5.0F);
     CHECK(reported);
 }
+
+namespace {
+
+// A person who walks north or south along a sidewalk, mid-block. Every
+// north-south street is a narrow one, with no parked cars.
+std::optional<std::size_t> northSouthWalker(const World& world) {
+    for (const std::size_t i : activePeople(world)) {
+        const float fromStreet = std::abs(std::remainder(world.pedestrianPosition(i).y, kBlock));
+        if (world.pedestrianState(i) == WalkerState::Walk && fromStreet > 20.0F &&
+            fromStreet < 40.0F && std::abs(facingOf(world, i).y) > 0.999F) {
+            return i;
+        }
+    }
+    return std::nullopt;
+}
+
+} // namespace
+
+TEST_CASE("the player on foot cannot move a car through a person, nor a person through them") {
+    // #239. A person, a line or a crowd cannot push a car (#237). The player
+    // was not part of that rule. So the player who walked into the back of a
+    // person at a car's nose pushed the car along, and so did a person who
+    // walked into the player at a car's nose.
+    for (const bool playerPushes : {true, false}) {
+        CAPTURE(playerPushes);
+        World world(gridCity());
+        REQUIRE(stepQuiet(world, InputState{}).empty());
+        const std::optional<std::size_t> pick = northSouthWalker(world);
+        REQUIRE(pick);
+        const std::size_t person = *pick;
+        sendOthersAway(world, person);
+        const Vec2 at = world.pedestrianPosition(person);
+        const Vec2 way = facingOf(world, person);
+        // A parked car stands on their sidewalk, nose toward them, with its
+        // bumper 3 m ahead of them.
+        std::optional<std::size_t> car;
+        for (std::size_t i = 0; i < world.carCount() && !car; ++i) {
+            if (!world.carIsTraffic(i)) {
+                car = i;
+            }
+        }
+        REQUIRE(car);
+        const float toCar = kPedestrianRadius + 3.0F + kCarHalfSize.x;
+        const Vec2 carAt{at.x + (way.x * toCar), at.y + (way.y * toCar)};
+        world.placeCar(*car, carAt, std::atan2(-way.y, -way.x));
+        REQUIRE_FALSE(world.carTouchesSolid({carAt, kCarHalfSize, world.carHeading(*car)}));
+        InputState input;
+        if (playerPushes) {
+            // The player walks after the person, into their back. At 40 %
+            // of a walk (2.8 m/s), the player is no threat (kPlayerThreatSpeed),
+            // so the person does not step aside.
+            world.placePlayer({at.x - (way.x * 1.2F), at.y - (way.y * 1.2F)});
+            input.move = {way.x * 0.4F, way.y * 0.4F};
+        } else {
+            // The player stands still at the car's nose, so the person walks
+            // into the player's back.
+            const float toPlayer = toCar - kCarHalfSize.x - kPlayerRadius - 0.002F;
+            world.placePlayer({at.x + (way.x * toPlayer), at.y + (way.y * toPlayer)});
+        }
+        // Both press on the car at once: one touches it, and the other
+        // touches them. Box2D keeps two touching bodies a hair apart. 1 cm
+        // is a touch.
+        const auto touchesCar = [&](Vec2 center, float radius) {
+            return gapToCar(world, *car, center) <= radius + 0.01F;
+        };
+        const auto touch = [](Vec2 a, float ra, Vec2 b, float rb) {
+            return distanceBetween(a, b) <= ra + rb + 0.01F;
+        };
+        int pressSteps = 0;
+        for (int step = 0; step < 5 * kSimHz; ++step) {
+            const std::vector<std::string> broken = stepQuiet(world, input);
+            CAPTURE(step);
+            CAPTURE(broken);
+            REQUIRE(broken.empty());
+            const Vec2 them = world.pedestrianPosition(person);
+            const Vec2 player = world.playerPosition();
+            const bool touching = touch(them, kPedestrianRadius, player, kPlayerRadius);
+            const bool pressed = playerPushes ? touchesCar(them, kPedestrianRadius)
+                                              : touchesCar(player, kPlayerRadius);
+            if (touching && pressed) {
+                ++pressSteps;
+            }
+        }
+        const float moved = distanceBetween(carAt, world.carPosition(*car));
+        MESSAGE("pressed for " << pressSteps << " steps, the car moved " << moved << " m");
+        CHECK(pressSteps > kSimHz);
+        CHECK(moved < 0.01F);
+    }
+}

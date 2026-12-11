@@ -502,7 +502,7 @@ void World::movePedestrians(std::span<const CarView> cars) {
         return touchesPlayer || touchesSolid(center, radius) || touchesCar(center, radius);
     };
     const auto limit = [this](std::span<const Vec2> centers, std::span<Vec2> velocities) {
-        cars_.limitApproaches(centers, kPedestrianRadius, velocities, kStep);
+        limitPeople(centers, velocities);
     };
     // The player on foot may make people step aside. controlPlayer() just
     // set the body's velocity for this step. A player in a car is that car,
@@ -517,6 +517,43 @@ void World::movePedestrians(std::span<const CarView> cars) {
     const Pedestrians::Lookout lookout{.cars = cars, .player = player, .carTouches = carTouches};
     pedestrians_->beforeStep(physics_, SpawnView{cameraFocus_, cameraDistance_}, blocked, limit,
                              lookout, kStep);
+}
+
+void World::limitPeople(std::span<const Vec2> centers, std::span<Vec2> velocities) {
+    const std::size_t count = std::min(centers.size(), velocities.size());
+    std::vector<Cars::Person> people;
+    people.reserve(count + 1);
+    for (std::size_t k = 0; k < count; ++k) {
+        people.push_back(
+            {.center = centers[k], .radius = kPedestrianRadius, .velocity = velocities[k]});
+    }
+    // The player on foot is one of the people here (#239). With a limit of
+    // its own, the player's limit knew nothing of the pedestrians, and
+    // theirs knew nothing of the player. So the player could walk into the
+    // back of a person at a car's nose and push the car along through them:
+    // 4 m in 5 s in a test. And a person who walked into the player at a
+    // car's nose pushed the car through the player. In one limit, whoever
+    // leans on the car stops the other, big or small.
+    // controlPlayer() already set the body's velocity, so the brains saw it.
+    // This limit can only slow it down. The solids are the same as there:
+    // nothing has moved since.
+    std::vector<NearSolid> solids;
+    if (!playerCar_) {
+        solids = physics_.solidsNear(playerPosition_, kPlayerRadius, kSolidLookout);
+        people.push_back({.center = playerPosition_,
+                          .radius = kPlayerRadius,
+                          .velocity = physics_.velocity(player_),
+                          .solids = solids});
+    }
+    cars_.limitApproaches(people, kStep);
+    for (std::size_t k = 0; k < count; ++k) {
+        velocities[k] = people[k].velocity;
+    }
+    if (!playerCar_) {
+        const Vec2 control = people.back().velocity;
+        physics_.setVelocity(player_, control);
+        playerControlSpeed_ = speedOf(control);
+    }
 }
 
 void World::controlPlayer(Vec2 walk, bool run) {
@@ -535,6 +572,8 @@ void World::controlPlayer(Vec2 walk, bool run) {
     // that stands where the gap between them closes up (#225). Making the
     // player a Box2D bullet would not stop that: Box2D never sweeps a bullet
     // against another bullet, and every car is one.
+    // This limit knows only cars and solids. In a city, limitPeople() then
+    // adds the pedestrians, so the player cannot push a car through them.
     const std::vector<NearSolid> solids =
         physics_.solidsNear(playerPosition_, kPlayerRadius, kSolidLookout);
     const Vec2 control = cars_.limitApproach(

@@ -140,19 +140,20 @@ Vec2 closestAllowed(Vec2 wanted, std::span<const Stop> stops) {
 }
 
 // The cut of Cars::limitApproach(), against the cars in `near` and the
-// solids in `solids`. `leaners` are stops for the circles that lean on a
+// solids in `solids`. `leanStops` are stops for the people who lean on a
 // car (see Cars::limitApproaches()). They count with no car in reach too:
-// a circle behind a leaner is often too far from the car to reach it.
+// a person behind a leaner is often too far from the car to reach it.
 Vec2 limitAgainst(std::span<const TurnedBox> near, std::span<const NearSolid> solids,
-                  std::span<const Stop> leaners, Vec2 center, float radius, Vec2 velocity,
+                  std::span<const Stop> leanStops, Vec2 center, float radius, Vec2 velocity,
                   float dt) {
-    if (near.empty() && leaners.empty()) {
+    if (near.empty() && leanStops.empty()) {
         return velocity; // nothing in reach to push. Box2D stops the circle at solids by itself.
     }
     // Each stop allows just enough speed to close the gap in this step, and
     // no more.
-    std::vector<Stop> stops(leaners.begin(), leaners.end());
-    stops.reserve(leaners.size() + solids.size() + near.size());
+    std::vector<Stop> stops;
+    stops.reserve(leanStops.size() + solids.size() + near.size());
+    stops.assign(leanStops.begin(), leanStops.end());
     // Box2D slides a body along each solid it touches as it steps: it takes
     // away the speed into the solid, and keeps the rest. That slide can head
     // into a car beside the circle, even after the cut for that car (#225).
@@ -176,32 +177,35 @@ Vec2 limitAgainst(std::span<const TurnedBox> near, std::span<const NearSolid> so
     return closestAllowed(velocity, stops);
 }
 
-// The circles that lean on a car in `cars`, directly or through others.
-// Circle k moves at velocities[k], and every circle has the same radius.
-// A circle leans on a thing if it can reach it in this step: if the gap is
-// at most the circle's speed times `dt`, plus kLeanMargin. It leans if it
-// can reach a car, or a circle that leans. Returns their indices into
-// `centers`: first those at a car, then ring after ring of those behind.
+// How far `person` can move in a step of `dt` seconds, in meters.
+float stepReach(const Cars::Person& person, float dt) {
+    return std::hypot(person.velocity.x, person.velocity.y) * dt;
+}
+
+// The people who lean on a car in `cars`, directly or through others.
+// A person leans on a thing if they can reach it in this step: if the gap
+// is at most their speed times `dt`, plus kLeanMargin. They lean if they
+// can reach a car, or a person who leans. Returns their indices into
+// `people`: first those at a car, then ring after ring of those behind.
 //
 // Why "can reach", and not "touches"? Say a line of runners reaches a car.
 // In this step the front runner reaches the car, and the one behind reaches
 // the front runner. If only touches counted, nothing would stop the second
 // runner yet. It would push the first one into the car.
-std::vector<std::size_t> findLeaners(std::span<const Vec2> centers,
-                                     std::span<const Vec2> velocities, float radius, float dt,
+std::vector<std::size_t> findLeaners(std::span<const Cars::Person> people, float dt,
                                      std::span<const TurnedBox> cars) {
-    // How close to a thing each circle must be to lean on it. A NaN center
+    // How close to a thing each person must be to lean on it. A NaN center
     // or velocity gives a NaN distance or reach, and "NaN <= x" is false.
-    // So a broken circle never leans.
-    std::vector<float> reach(centers.size());
-    for (std::size_t k = 0; k < centers.size(); ++k) {
-        reach[k] = kLeanMargin + (std::hypot(velocities[k].x, velocities[k].y) * dt);
+    // So a broken person never leans.
+    std::vector<float> reach(people.size());
+    for (std::size_t k = 0; k < people.size(); ++k) {
+        reach[k] = kLeanMargin + stepReach(people[k], dt);
     }
     std::vector<std::size_t> leaners;
-    std::vector<bool> leaning(centers.size(), false);
-    for (std::size_t k = 0; k < centers.size(); ++k) {
+    std::vector<bool> leaning(people.size(), false);
+    for (std::size_t k = 0; k < people.size(); ++k) {
         const bool atCar = std::ranges::any_of(cars, [&](const TurnedBox& box) {
-            return distanceToBox(centers[k], box) - radius <= reach[k];
+            return distanceToBox(people[k].center, box) - people[k].radius <= reach[k];
         });
         if (atCar) {
             leaning[k] = true;
@@ -212,9 +216,11 @@ std::vector<std::size_t> findLeaners(std::span<const Vec2> centers,
     // list it reads. push_back() may move a vector's items to new memory,
     // and a range-for loop would go on reading the old memory.
     for (std::size_t n = 0; n < leaners.size(); ++n) {
-        const Vec2 leaner = centers[leaners[n]];
-        for (std::size_t k = 0; k < centers.size(); ++k) {
-            if (!leaning[k] && within(centers[k], leaner, (2.0F * radius) + reach[k])) {
+        const Cars::Person& leaner = people[leaners[n]];
+        for (std::size_t k = 0; k < people.size(); ++k) {
+            // Two people touch when their centers are their two radii apart.
+            const float touching = people[k].radius + leaner.radius;
+            if (!leaning[k] && within(people[k].center, leaner.center, touching + reach[k])) {
                 leaning[k] = true;
                 leaners.push_back(k);
             }
@@ -640,28 +646,27 @@ Vec2 Cars::limitApproach(Vec2 center, float radius, Vec2 velocity, float dt,
     return limitAgainst(near, solids, {}, center, radius, velocity, dt);
 }
 
-void Cars::limitApproaches(std::span<const Vec2> centers, float radius, std::span<Vec2> velocities,
-                           float dt) const {
-    const std::size_t count = std::min(centers.size(), velocities.size());
-    if (!(dt > 0.0F) || count == 0) {
+void Cars::limitApproaches(std::span<Person> people, float dt) const {
+    if (!(dt > 0.0F) || people.empty()) {
         return;
     }
-    // The box around every circle, grown by its reach, as in
-    // overlapDepths(). A car outside it is out of reach of every circle. A
-    // circle with a value that is not finite reaches no car, as in
-    // limitApproach(), so it stays out of the box. The box grows by
-    // kLeanMargin more, so it holds every car a circle can lean on (see
+    // The box around every person, grown by their reach, as in
+    // overlapDepths(). A car outside it is out of reach of everyone. A
+    // person with a value that is not finite reaches no car, as in
+    // limitApproach(), so they stay out of the box. The box grows by
+    // kLeanMargin more, so it holds every car a person can lean on (see
     // findLeaners()).
     constexpr float kInf = std::numeric_limits<float>::infinity();
     Vec2 low{kInf, kInf};
     Vec2 high{-kInf, -kInf};
-    for (std::size_t k = 0; k < count; ++k) {
-        const float reach = approachReach(radius, velocities[k], dt) + kLeanMargin;
-        if (!isFinite(centers[k]) || !std::isfinite(reach)) {
+    for (const Person& person : people) {
+        const Vec2 c = person.center;
+        const float reach = approachReach(person.radius, person.velocity, dt) + kLeanMargin;
+        if (!isFinite(c) || !std::isfinite(reach)) {
             continue;
         }
-        low = {std::min(low.x, centers[k].x - reach), std::min(low.y, centers[k].y - reach)};
-        high = {std::max(high.x, centers[k].x + reach), std::max(high.y, centers[k].y + reach)};
+        low = {std::min(low.x, c.x - reach), std::min(low.y, c.y - reach)};
+        high = {std::max(high.x, c.x + reach), std::max(high.y, c.y + reach)};
     }
     // One pass over all the cars keeps the few inside the box.
     std::vector<TurnedBox> inBox;
@@ -675,40 +680,46 @@ void Cars::limitApproaches(std::span<const Vec2> centers, float radius, std::spa
     // back of someone at a car's side pushes them into the car, and the car
     // moves (#237). The cut for each car cannot stop that: the person at
     // the car is pushed, and the one who pushes is not at a car. So the
-    // circles that lean on a car, directly or through others, stop the
-    // rest as a car does.
-    const std::vector<std::size_t> leaners =
-        findLeaners(centers.first(count), velocities.first(count), radius, dt, inBox);
-    // Then each circle only looks at those cars and leaners.
+    // people who lean on a car, directly or through others, stop the rest
+    // as a car does.
+    const std::vector<std::size_t> leaners = findLeaners(people, dt, inBox);
+    // Then each person only looks at those cars and leaners. The loop
+    // changes person k's velocity, and no other person's limit reads it:
+    // findLeaners() already ran, and the stops below only use centers. So
+    // the order of the people does not change the result.
     std::vector<TurnedBox> near;
     std::vector<Stop> leanStops;
-    for (std::size_t k = 0; k < count; ++k) {
-        const float reach = approachReach(radius, velocities[k], dt);
+    for (std::size_t k = 0; k < people.size(); ++k) {
+        Person& person = people[k];
+        const float reach = approachReach(person.radius, person.velocity, dt);
         near.clear();
         for (const TurnedBox& box : inBox) {
-            if (within(centers[k], box.center, reach)) {
+            if (within(person.center, box.center, reach)) {
                 near.push_back(box);
             }
         }
-        // A leaner this close may be in the way in this step.
-        const float leanReach =
-            (2.0F * radius) + (std::hypot(velocities[k].x, velocities[k].y) * dt);
+        const float move = stepReach(person, dt);
         leanStops.clear();
         for (const std::size_t j : leaners) {
-            const Vec2 away{centers[k].x - centers[j].x, centers[k].y - centers[j].y};
+            const Vec2 away{person.center.x - people[j].center.x,
+                            person.center.y - people[j].center.y};
             const float distance = std::hypot(away.x, away.y);
-            // A circle is no stop for itself. A distance of 0 has no
+            // The two touch when their centers are this far apart. A leaner
+            // closer than that plus this step's move may be in the way.
+            const float touching = person.radius + people[j].radius;
+            // A person is no stop for themselves. A distance of 0 has no
             // direction: Box2D pushes two circles on the very same spot
             // apart. A NaN distance fails both compares, so it is skipped.
-            const bool inWay = j != k && distance > 0.0F && distance <= leanReach;
+            const bool inWay = j != k && distance > 0.0F && distance <= touching + move;
             if (!inWay) {
                 continue;
             }
             // The same rule as for a car: close the gap, and no more.
             leanStops.push_back({.out = {away.x / distance, away.y / distance},
-                                 .allowed = std::max(distance - (2.0F * radius), 0.0F) / dt});
+                                 .allowed = std::max(distance - touching, 0.0F) / dt});
         }
-        velocities[k] = limitAgainst(near, {}, leanStops, centers[k], radius, velocities[k], dt);
+        person.velocity = limitAgainst(near, person.solids, leanStops, person.center, person.radius,
+                                       person.velocity, dt);
     }
 }
 
