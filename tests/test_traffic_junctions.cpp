@@ -490,6 +490,37 @@ TEST_CASE("rule 1: a car follows a committed car that is already ahead on its la
     CHECK_FALSE(mayEnter(cars, 1));
 }
 
+TEST_CASE("rule 1: a car in the zone does not wait for a car behind it on its way (#265)") {
+    // A push left the asking car in the zone, past its stop line. Its track
+    // starts at its rear bumper, on the lane of kEastbound. Its own lane
+    // starts at this junction, so it is not known which lane it came in
+    // on.
+    ZoneCar pushed = askingCar(1, {{4.0F, -1.5F}, {12.0F, -1.5F}}, 20);
+    pushed.fromEdge.reset();
+    pushed.toLine = -9.0F;
+    pushed.inside = true;
+    // A committed car comes up behind it on that lane. Its way runs through
+    // the pushed car, but it only follows that car.
+    std::vector<ZoneCar> cars{committedCar(0, kEastbound, 10), pushed};
+    CHECK(mayEnter(cars, 1));
+    // The same for a car behind it that asks, past its own line. It is
+    // first in the line, so it is in the zone for the pushed car (rule 4).
+    cars[0] = askingCar(0, kEastbound, 10);
+    cars[0].toLine = -4.0F;
+    cars[0].wayClear = false; // the pushed car fills its way
+    CHECK(mayEnter(cars, 1));
+    // A car whose track only crosses the pushed car's way still holds it.
+    cars[0] = committedCar(0, {{8.0F, -12.0F}, {8.0F, 12.0F}}, 10);
+    CHECK_FALSE(mayEnter(cars, 1));
+    // So does a car behind it while the pushed car's center is not in the
+    // zone yet. The pushed car's track then starts where it will enter, not
+    // where it is.
+    cars[0] = committedCar(0, kEastbound, 10);
+    cars[1].toLine = -2.0F;
+    cars[1].inside = false;
+    CHECK_FALSE(mayEnter(cars, 1));
+}
+
 TEST_CASE("rule 2 looks where a person will be a moment from now") {
     const Vec2 at{1.0F, 2.0F};
     const Vec2 later = personLater(at, {1.4F, 0.0F});
@@ -1071,6 +1102,86 @@ TEST_CASE("a car follows a car that is past its turn, before that car leaves the
     CAPTURE(*yMoves);
     CAPTURE(*xOut);
     CHECK(*yMoves < *xOut);
+}
+
+TEST_CASE("a car shoved past its stop line goes, though a car waits close behind it (#265)") {
+    const CityMap map = pairCity();
+    const Routes routes = routesOf(map);
+    const JunctionZones zones(map, routes);
+    const JunctionZone& first = zones.zones()[*zones.zoneOf(kFirst)];
+    World world(map);
+    quiet(world);
+
+    // The lane in from the west runs straight east, so a station on it is
+    // an x. It enters the first zone where it crosses the zone's circle.
+    const std::size_t fromWest = edgeOf(map, kPairWest, kFirst);
+    const Vec2 laneStart = routes.lanes()[fromWest].points.front();
+    const float laneY = laneStart.y;
+    const float zoneEdge =
+        first.center.x - std::sqrt((first.radius * first.radius) - (laneY * laneY));
+
+    std::optional<std::size_t> pushed;
+    std::optional<std::size_t> behind;
+    SUBCASE("the car behind asks for its own turn") {
+        // A push left this car 5 m inside the zone, 9 m past its stop line,
+        // as in the Rosh HaAyin run of #265. Its rear bumper is 0.5 m
+        // inside. Its lane path ends a little short of that spot. So the
+        // car starts 2 m back and then moves there, close enough for its
+        // agent to find it.
+        const float pushedX = zoneEdge + 5.0F - kCarHalfSize.x;
+        pushed = world.startTrafficCar(fromWest, pushedX - laneStart.x - 2.0F, 1);
+        REQUIRE(pushed);
+        world.placeCar(*pushed, {pushedX, laneY}, 0.0F);
+        // This car waits right behind it, so its nose is in the zone too.
+        // 1.5 cm is as close as two AI cars stand without a touch (see
+        // kTrafficTouchMargin). It asks for its turn, but the pushed car
+        // fills its way (rule 2).
+        const float behindX = pushedX - ((2.0F * kCarHalfSize.x) + 0.015F);
+        behind = world.startTrafficCar(fromWest, behindX - laneStart.x, 2);
+        REQUIRE(behind);
+        REQUIRE(frontOf(world, *behind).x > zoneEdge);
+    }
+    SUBCASE("the car behind went in first, and comes up behind it") {
+        // This car drives in from the west. The junction is clear, so it
+        // goes, and it commits before its stop line.
+        behind = world.startTrafficCar(
+            fromWest, stationBeforeLine(routes, first, fromWest, 15.0F, kFirst), 2);
+        REQUIRE(behind);
+        for (int step = 0; step < 10 * kSimHz && frontOf(world, *behind).x < zoneEdge; ++step) {
+            stepChecked(world);
+        }
+        REQUIRE(frontOf(world, *behind).x >= zoneEdge);
+        // Once it is in the zone, a pushed car appears in front of it, still
+        // in the zone: on the lane on to the east, 0.5 m past that lane's
+        // start. The pushed car's own lane starts at this junction, so the
+        // junction no longer knows which lane it came in on. It asks for its
+        // turn. The committed car comes up behind it, and it is in the zone
+        // for rule 1.
+        const std::size_t toEast = edgeOf(map, kFirst, kSecond);
+        const std::optional<LaneTrim> trim = routes.trim(toEast);
+        REQUIRE(trim);
+        pushed = world.startTrafficCar(toEast, trim->start + 0.5F, 1);
+        REQUIRE(pushed);
+    }
+
+    // The junction is clear ahead of the pushed car, so it goes, and the
+    // car behind follows it through. Before #265, the pushed car waited for
+    // the car behind it. That car waited for the pushed car, for good.
+    std::optional<int> pushedThrough;
+    std::optional<int> behindThrough;
+    const float pastZone = first.center.x + first.radius;
+    for (int step = 0; step < 15 * kSimHz && !(pushedThrough && behindThrough); ++step) {
+        stepChecked(world);
+        if (!pushedThrough && rearOf(world, *pushed).x > pastZone) {
+            pushedThrough = step;
+        }
+        if (!behindThrough && rearOf(world, *behind).x > pastZone) {
+            behindThrough = step;
+        }
+    }
+    CHECK(pushedThrough);
+    CHECK(behindThrough);
+    CHECK(world.junctionTimeouts() == 0);
 }
 
 TEST_CASE("AI cars that touch crash, unless the player's car started the pile-up") {

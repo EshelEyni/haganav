@@ -689,11 +689,24 @@ std::optional<Vec2> Traffic::wayBlocker(const Slot& slot, const PhysicsWorld& ph
     const TrafficAgent& agent = *slot.agent;
     // A corridor as if the car stood with its front bumper at the first
     // zone's edge. It reaches kExitRoom past the group's far edge.
+    //
+    // A push can shove a car past that edge, into the zone (#265). Then the
+    // corridor starts at the car's own front bumper instead. The car only
+    // drives forward, so nothing behind its front bumper is in its way.
+    // Without this, the corridor would reach back over the car's own body,
+    // and past its rear bumper. A car that waits close behind it, for this
+    // very car, would fill its way. Each car would wait for the other one,
+    // for good.
     const float in = car.zones.front().crossing.in;
     const float out = car.zones[car.group - 1].crossing.out;
-    const float center = in - kCarHalfSize.x;
+    const float carFront = car.rear + (2.0F * kCarHalfSize.x); // meters along the path
+    const float from = std::max(in, carFront);
+    const float center = from - kCarHalfSize.x;
+    // A car already kExitRoom past the group has no way left ahead of it.
+    // The look-ahead is then 0 or less, so the corridor is empty, and the
+    // way is clear.
     const GapCorridor way(agent.path, pointAlongPath(agent.path, center),
-                          {.from = center, .to = center}, (out - in) + kExitRoom);
+                          {.from = center, .to = center}, (out - from) + kExitRoom);
     if (way.empty()) {
         return std::nullopt;
     }
