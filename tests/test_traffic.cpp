@@ -944,9 +944,11 @@ TEST_CASE("a pedestrian who walks into the front of a standing AI car turns back
     }
     CHECK(gap() > 2.0F);
     CHECK(dot(facingOf(world.pedestrianFacing(*person)), way) < -0.9F);
-    // At the end, the car stands still. While the person pressed on it, it
-    // crept a little (#237), but it never drove.
+    // The car never moved. In this run another person walks into the back
+    // of the one at the car. The two of them once pushed the car 0.45 m
+    // along (#237).
     CHECK(speedOf(world, lone.car) < 0.1F);
+    CHECK(distanceBetween(spot.center, world.carPosition(lone.car)) < 0.01F);
 }
 
 TEST_CASE("AI cars that touch crash, unless a pedestrian touches one of them") {
