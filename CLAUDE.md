@@ -236,6 +236,16 @@ A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` ru
     The player's car can also shove a car that nobody drives (a parked car, or a car the player left) into an AI car (#258).
     So such a car counts as the player's car for 0.5 s (`kPlayerPushExcuseSteps`) after the moving player's car touches it.
     Its touch excuses an AI car for a fresh 3 s. An AI car never counts this way. The player's touch excuses it, and it passes on only the time it has left.
+  - AI cars take turns at a sharp bend of a narrow street (#255). There the lanes lie closer than `kConflictGap` (2.4 m),
+    so two cars have no room to pass. A bend that turns more than `kBendZoneDegrees` (20°) gets a bend zone (`junctions.hpp`),
+    inside a lane or at a node with two arms. The junction rules make the cars take turns there.
+    A car waits at its stop line, 12 m from the bend, while a car comes round the bend the other way.
+    A bend zone acts like a junction zone in every other way too. No new AI car appears within 14.2 m of a bend's center.
+    No detour runs within 10.2 m of it, to pass a still car or to bring a stranded car back.
+    Rule 2 of `junctions.hpp` (the way out must be clear) holds a car at its stop line while any car slower than 2 m/s
+    stands on its way through the bend, or up to 8 m past it.
+    A parked car or a car the player left counts too, and a held car does not plan a detour.
+    So a car that stands still for good near a narrow bend closes that lane until the waiting cars despawn (#246).
   From the default start, a run of a full cycle must touch a wall on foot and drive a car.
   Otherwise it fails with "the player never touched a solid in a full script cycle"
   or "the player never drove in a full script cycle". In a city with AI lanes, it must also see an AI car,

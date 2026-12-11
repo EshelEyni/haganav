@@ -9,6 +9,7 @@
 #include "core/map/street_details.hpp"
 #include "core/math.hpp"
 #include "core/player.hpp"
+#include "core/traffic/agent.hpp"
 #include "core/traffic/driver.hpp"
 #include "core/traffic/junctions.hpp"
 #include "core/traffic/lanes.hpp"
@@ -180,6 +181,71 @@ CityMap pairCity() {
     road({kPairEast, kPairNe, kPairNorth, kPairNw, kPairWest, kPairSw, kPairSouth, kPairSe,
           kPairEast},
          false);
+    return map;
+}
+
+// A loop of three narrow residential streets between three nodes, each with
+// two arms. The streets meet at 90 degree corners at the nodes. The street
+// from kLoopC back to kLoopA also bends inside its edge, at each of its
+// `corners`, in that order. One corner at (-50, 50) turns 90 degrees too.
+// A `width` of 4.5 m leaves
+// no room to park. So the lanes lie 2.25 m apart, as on a narrow street of
+// Rosh HaAyin with cars parked on one side. The player's spot in quiet()
+// lies inside the loop, off the streets.
+//
+// With `walls`, a small building stands right at the road's edge on the
+// inside of the 90 degree corners at kLoopCorner and kLoopC. A car on the
+// inner lane cuts the corner and scrapes it. That slows the car and pushes
+// it off its line, as on the street in Rosh HaAyin where two cars touched
+// (#255).
+constexpr float kLoopHalf = 50.0F;
+constexpr float kNarrowWidth = 4.5F;
+const Vec2 kLoopCorner{-kLoopHalf, kLoopHalf};
+
+enum LoopNode : std::size_t { kLoopA, kLoopB, kLoopC };
+
+CityMap loopCity(float width, const std::vector<Vec2>& corners = {kLoopCorner},
+                 bool walls = false) {
+    CityMap map;
+    map.attribution = "Map data (c) OpenStreetMap contributors, ODbL";
+    map.city.boundsMin = {-kCityHalf, -kCityHalf};
+    map.city.boundsMax = {kCityHalf, kCityHalf};
+    map.graph.nodes = {{-kLoopHalf, -kLoopHalf}, {kLoopHalf, -kLoopHalf}, {kLoopHalf, kLoopHalf}};
+    const auto road = [&map, width](std::size_t from, std::size_t to, std::vector<Vec2> points) {
+        float length = 0.0F;
+        for (std::size_t k = 0; k + 1 < points.size(); ++k) {
+            length += lengthOf(sub(points[k + 1], points[k]));
+        }
+        const std::size_t index = map.roads.size();
+        map.roads.push_back(makeRoad(std::move(points), false));
+        map.roads.back().width = width;
+        map.graph.edges.push_back({from, to, length, index});
+        map.graph.edges.push_back({to, from, length, index});
+    };
+    const std::vector<Vec2>& nodes = map.graph.nodes;
+    road(kLoopA, kLoopB, {nodes[kLoopA], nodes[kLoopB]});
+    road(kLoopB, kLoopC, {nodes[kLoopB], nodes[kLoopC]});
+    std::vector<Vec2> bending{nodes[kLoopC]};
+    bending.insert(bending.end(), corners.begin(), corners.end());
+    bending.push_back(nodes[kLoopA]);
+    road(kLoopC, kLoopA, std::move(bending));
+    if (walls) {
+        // A 5 m square in the loop's inner corner at `at`: `inward` points
+        // from the corner into the loop, along both axes.
+        const auto wall = [&map, width](Vec2 at, Vec2 inward) {
+            constexpr float kSide = 5.0F;
+            const Vec2 near = add(at, scaled(inward, width / 2.0F));
+            const Vec2 far = add(near, scaled(inward, kSide));
+            MapBuilding building;
+            building.height = 9.0F;
+            const Vec2 low{std::min(near.x, far.x), std::min(near.y, far.y)};
+            const Vec2 high{std::max(near.x, far.x), std::max(near.y, far.y)};
+            building.footprint = {low, {high.x, low.y}, high, {low.x, high.y}};
+            map.buildings.push_back(std::move(building));
+        };
+        wall(kLoopCorner, {1.0F, -1.0F});
+        wall(nodes[kLoopC], {-1.0F, -1.0F});
+    }
     return map;
 }
 
@@ -1090,4 +1156,169 @@ TEST_CASE("AI cars that touch crash, unless the player's car started the pile-up
         CHECK_FALSE(crashed(broken, cars[1], cars[2]));
         CHECK(world.trafficContactSteps() == 1);
     }
+}
+
+// --- Narrow bends (#255) --------------------------------------------------------------
+
+TEST_CASE("a sharp bend of a narrow street gets a bend zone, at a node or inside a lane") {
+    SUBCASE("lanes 2.25 m apart: each 90 degree corner gets a zone") {
+        const CityMap map = loopCity(kNarrowWidth);
+        const Routes routes = routesOf(map);
+        const JunctionZones zones(map, routes);
+        CHECK(zones.zones().size() == 4);
+
+        // Each node is a corner with two arms. Its zone sits on the node.
+        // Both arms are residential, so neither is minor.
+        for (const std::size_t node : {kLoopA, kLoopB, kLoopC}) {
+            CAPTURE(node);
+            REQUIRE(zones.zoneOf(node));
+            const JunctionZone& zone = zones.zones()[*zones.zoneOf(node)];
+            CHECK(zone.center.x == map.graph.nodes[node].x);
+            CHECK(zone.center.y == map.graph.nodes[node].y);
+            CHECK(zone.radius == kBendZoneRadius);
+            CHECK(zone.topRank == zones.rankOf(edgeOf(map, kLoopA, kLoopB)));
+        }
+
+        // The corner inside the street from C to A. Both of its lanes list
+        // the same zone, which lies halfway between the lanes.
+        const std::size_t ahead = edgeOf(map, kLoopC, kLoopA);
+        const std::size_t back = edgeOf(map, kLoopA, kLoopC);
+        REQUIRE(zones.bendsOf(ahead).size() == 1);
+        REQUIRE(zones.bendsOf(back).size() == 1);
+        CHECK(zones.bendsOf(ahead)[0] == zones.bendsOf(back)[0]);
+        const JunctionZone& bend = zones.zones()[zones.bendsOf(ahead)[0]];
+        CHECK(lengthOf(sub(bend.center, kLoopCorner)) < 1.5F);
+        CHECK(bend.radius == kBendZoneRadius);
+
+        // The straight streets have no bend inside them.
+        CHECK(zones.bendsOf(edgeOf(map, kLoopA, kLoopB)).empty());
+        CHECK(zones.bendsOf(edgeOf(map, kLoopC, kLoopB)).empty());
+        CHECK(zones.bendsOf(map.graph.edges.size()).empty());
+    }
+
+    SUBCASE("lanes 3 m apart have room for two cars, even at a bend") {
+        const CityMap map = loopCity(6.0F);
+        const JunctionZones zones(map, routesOf(map));
+        CHECK(zones.zones().empty());
+        CHECK(zones.bendsOf(edgeOf(map, kLoopC, kLoopA)).empty());
+    }
+
+    SUBCASE("a corner that turns less than kBendZoneDegrees gets no zone") {
+        // This corner turns about 11 degrees. The nodes still turn sharply.
+        const CityMap map = loopCity(kNarrowWidth, {Vec2{-5.0F, 5.0F}});
+        const JunctionZones zones(map, routesOf(map));
+        CHECK(zones.zones().size() == 3);
+        CHECK(zones.bendsOf(edgeOf(map, kLoopC, kLoopA)).empty());
+    }
+
+    SUBCASE("two bends in one lane: each lane lists them in its own driving order") {
+        // From C, the street turns 45 degrees at the first corner, then
+        // about 29 degrees at the second one, on its way to A.
+        const Vec2 first{0.0F, kLoopHalf};
+        const Vec2 second{-30.0F, 20.0F};
+        const CityMap map = loopCity(kNarrowWidth, {first, second});
+        const Routes routes = routesOf(map);
+        const JunctionZones zones(map, routes);
+        const std::size_t ahead = edgeOf(map, kLoopC, kLoopA);
+        const std::size_t back = edgeOf(map, kLoopA, kLoopC);
+        REQUIRE(zones.bendsOf(ahead).size() == 2);
+        REQUIRE(zones.bendsOf(back).size() == 2);
+        const auto centerOf = [&zones](std::size_t zone) { return zones.zones()[zone].center; };
+        const auto near = [](Vec2 a, Vec2 b) { return lengthOf(sub(a, b)) < 1.5F; };
+
+        // From C, a car meets the first corner first. From A, the second.
+        CHECK(near(centerOf(zones.bendsOf(ahead)[0]), first));
+        CHECK(near(centerOf(zones.bendsOf(ahead)[1]), second));
+        CHECK(zones.bendsOf(back)[0] == zones.bendsOf(ahead)[1]);
+        CHECK(zones.bendsOf(back)[1] == zones.bendsOf(ahead)[0]);
+
+        // zonesAhead() hands them to a car in the same order. Each car
+        // starts about 15 m before its first bend, so both bends lie in its
+        // window, and the node it came from lies behind it.
+        for (const std::size_t edge : {ahead, back}) {
+            CAPTURE(edge);
+            const std::vector<Vec2>& points = routes.lanes()[edge].points;
+            const float firstBend = lengthOf(sub(points[1], points[0]));
+            const TrafficAgent agent = startAgent(routes, edge, firstBend - 15.0F, 1);
+            const std::vector<float> stations = pathStations(agent.path);
+            const std::vector<ZonePass> passes =
+                zonesAhead(zones, routes, agent, stations, agent.along - kCarHalfSize.x);
+            REQUIRE(passes.size() >= 2);
+            CHECK(passes[0].zone == zones.bendsOf(edge)[0]);
+            CHECK(passes[1].zone == zones.bendsOf(edge)[1]);
+            CHECK(passes[0].crossing.in < passes[1].crossing.in);
+        }
+    }
+}
+
+TEST_CASE("two cars that meet at a sharp bend of a narrow street take turns, and never touch") {
+    const CityMap map = loopCity(kNarrowWidth, {kLoopCorner}, true);
+    const Routes routes = routesOf(map);
+
+    // Two cars drive at the same 90 degree bend from both sides. Each starts
+    // at rest, kStart meters before the bend along its lane, so they would
+    // get there at the same moment. The car on the inner lane scrapes the
+    // wall there. Without bend zones, the other car then comes round beside
+    // it, and they touch.
+    constexpr float kStart = 25.0F;
+    Vec2 bend;
+    std::size_t firstEdge = 0;
+    std::size_t secondEdge = 0;
+    float firstStation = 0.0F;
+    float secondStation = 0.0F;
+    // How far a lane runs to its point `k`.
+    const auto stationOf = [&routes](std::size_t edge, std::size_t k) {
+        const std::vector<Vec2>& points = routes.lanes()[edge].points;
+        float station = 0.0F;
+        for (std::size_t i = 0; i < k; ++i) {
+            station += lengthOf(sub(points[i + 1], points[i]));
+        }
+        return station;
+    };
+    SUBCASE("at a corner inside the street") {
+        bend = kLoopCorner;
+        firstEdge = edgeOf(map, kLoopC, kLoopA);
+        secondEdge = edgeOf(map, kLoopA, kLoopC);
+        firstStation = stationOf(firstEdge, 1) - kStart;
+        secondStation = stationOf(secondEdge, 1) - kStart;
+    }
+    SUBCASE("at a corner on a node") {
+        // One car comes north from B, the other east along the far side of
+        // the street from A. Both turn at C.
+        bend = map.graph.nodes[kLoopC];
+        firstEdge = edgeOf(map, kLoopB, kLoopC);
+        secondEdge = edgeOf(map, kLoopA, kLoopC);
+        firstStation = stationOf(firstEdge, routes.lanes()[firstEdge].points.size() - 1) - kStart;
+        secondStation =
+            stationOf(secondEdge, routes.lanes()[secondEdge].points.size() - 1) - kStart;
+    }
+
+    World world(map);
+    quiet(world);
+    const std::optional<std::size_t> first = world.startTrafficCar(firstEdge, firstStation, 1);
+    const std::optional<std::size_t> second = world.startTrafficCar(secondEdge, secondStation, 2);
+    REQUIRE(first);
+    REQUIRE(second);
+    const std::vector<std::size_t> cars{*first, *second};
+
+    // A car is through once it was near the bend and is then away from it.
+    // The two cars are never near the bend at the same time.
+    std::vector<bool> entered(cars.size(), false);
+    std::vector<bool> through(cars.size(), false);
+    for (int step = 0; step < 20 * kSimHz; ++step) {
+        stepChecked(world);
+        std::vector<bool> inside(cars.size(), false);
+        for (std::size_t a = 0; a < cars.size(); ++a) {
+            const float distance = lengthOf(sub(world.carPosition(cars[a]), bend));
+            inside[a] = distance < kBendZoneRadius;
+            entered[a] = entered[a] || inside[a];
+            through[a] = through[a] || (entered[a] && distance > kBendZoneRadius + kCarHalfSize.x);
+        }
+        CAPTURE(step);
+        CHECK_FALSE((inside[0] && inside[1]));
+        CHECK_FALSE(boxTouchesBox(carBox(world, cars[0]), carBox(world, cars[1])));
+    }
+    CHECK(through[0]);
+    CHECK(through[1]);
+    CHECK(world.trafficContactSteps() == 0);
 }
