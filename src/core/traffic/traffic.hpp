@@ -134,7 +134,26 @@ inline constexpr float kTrafficTouchMargin = 0.01F; // meters
 // A touch from any other person excuses nothing. That person cannot move
 // the car, so an excuse would only hide a real crash: a person brushes a
 // waiting car, and a moment later it drives into another one (#245).
+//
+// A car that nobody drives counts as the player's car here, for a short
+// while after the moving player's car touched it (kPlayerPushExcuseSteps).
+// That is a parked car, or a car the player left. The player's car can shove
+// it into an AI car, and push that AI car into the next one, and never touch
+// an AI car itself (#258). In a run, the player's car hit a parked car at
+// 7 m/s with the gas held down. The parked car hit the back of a waiting AI
+// car, and the player's car pushed both on for 1.3 s, into the car ahead.
+// An AI car never gets this mark, even when the player's car touched it.
+// That touch already excuses it, and it passes on only the steps it has
+// left (#253).
 inline constexpr int kCrashExcuseSteps = 3 * kSimHz;
+
+// How long a car that nobody drives counts as the player's car after the
+// moving player's car touched it (see kCrashExcuseSteps). It is the same
+// time as for a person the player's car hits (kPlayerHitExcuseSteps in
+// pedestrians.hpp). Once the player's car lets go, the car's parking brake
+// (kCarParkingBrake) takes 5 m/s off its speed in this time. A longer time
+// would hide real faults.
+inline constexpr int kPlayerPushExcuseSteps = kSimHz / 2;
 
 // --- Detours (detour.hpp) ---------------------------------------------------------
 
@@ -332,11 +351,12 @@ public:
 
     // Call it just after the physics step. It notes which AI cars touch
     // something (PhysicsWorld::touchesAnything()), and which ones that
-    // excuses for being off their lane (see kMaxLaneError). It also finds
-    // the AI cars that touch each other, and which of them crashed (see
-    // crashes()). `around` holds everyone as the step left them. While the
-    // player drives, `around.playerCar` is the car, and `around.player` is
-    // not used.
+    // excuses for being off their lane (see kMaxLaneError). It notes the
+    // cars that the player's car pushes (see kPlayerPushExcuseSteps). It
+    // also finds the AI cars that touch each other, and which of them
+    // crashed (see crashes()). `around` holds everyone as the step left
+    // them. While the player drives, `around.playerCar` is the car, and
+    // `around.player` is not used.
     void afterStep(const PhysicsWorld& physics, const Cars& cars,
                    const TrafficSurroundings& around);
 
@@ -506,6 +526,17 @@ private:
                                                  const Cars& cars,
                                                  const TrafficSurroundings& around,
                                                  const CarStep& car);
+    // A car that nobody drives, which the moving player's car touched in
+    // the last kPlayerPushExcuseSteps steps.
+    struct PushedCar {
+        std::size_t car = 0; // the index in Cars
+        int stepsLeft = 0;   // steps until the touch is too long ago
+    };
+    // Marks each car that nobody drives and that the moving player's car
+    // touches now, and lets the older marks run out (see
+    // kPlayerPushExcuseSteps). Call it before noteCrashes(), which reads
+    // the marks.
+    void notePushes(const Cars& cars, const TrafficSurroundings& around);
     // Finds the AI cars that touch, spreads the crash excuses, and lists
     // the crashes (see afterStep()).
     void noteCrashes(const Cars& cars, const TrafficSurroundings& around);
@@ -630,6 +661,9 @@ private:
     std::vector<CarStep> carSteps_;
     std::uint64_t step_ = 0; // how many times drive() ran: the clock of rule 4
     std::vector<std::pair<std::size_t, std::size_t>> crashes_;
+    // The cars with a push mark (see notePushes()). Few cars have one at a
+    // time, so a short list is enough.
+    std::vector<PushedCar> pushed_;
     std::uint64_t contactSteps_ = 0;
     std::uint64_t junctionTimeouts_ = 0;
     // Picks where cars appear, their colors and their agents' seeds.
