@@ -16,6 +16,8 @@
 // shapes are in their own collision category (kPropCategory), which a car's
 // shape does not hit.
 //
+// A gap too narrow for the player is filled in (see closeNarrowGaps()).
+//
 // This is pure logic with no raylib.
 
 #include "core/map/city_map.hpp"
@@ -23,6 +25,7 @@
 #include "core/map/prop_geometry.hpp"
 #include "core/math.hpp"
 #include "core/physics_world.hpp"
+#include "core/player.hpp"
 
 #include <array>
 #include <cstddef>
@@ -34,6 +37,30 @@ namespace haganav::core {
 
 // The city edge is a wall this thick, just outside the city bounds.
 inline constexpr float kCityEdgeThickness = 4.0F;
+
+// Gaps too narrow for the player (#266).
+//
+// The player cannot fit into a gap narrower than its body. If it runs into
+// one, it sinks a little into both sides, and Box2D pushes it out of both
+// at once. When the two sides are nearly parallel, the two pushes nearly
+// cancel. What is left points along the gap, and it can be large: in a gap
+// that narrowed by 2 degrees, it threw the player out at 15 m/s.
+// So closeNarrowGaps() fills such a gap with a solid that is not drawn.
+// The player cannot pass through such a gap anyway.
+//
+// Two faces leave such a gap when they face each other, nearly parallel,
+// closer than kNarrowGapWidth. That is the player's width, 0.9 m, and
+// 2 cm more. Box2D lets a body sink about 5 mm into a solid. So the player
+// pressed against the end of a fill sits a few millimeters deeper into the
+// gap, where it is a little narrower. The 2 cm keep both sides clear of it
+// there.
+inline constexpr float kNarrowGapWidth = (2.0F * kPlayerRadius) + 0.02F;
+// "Nearly parallel" means at most 30 degrees apart. This is the cosine of
+// 30 degrees. In a test of many angles, the push threw the player between
+// faces 1.5 to 3 degrees apart, and never at 4 degrees or more. So 30
+// leaves a wide margin. A wider corner, such as a wall that meets a house
+// at a right angle, stays open, so the player can still stand in it.
+inline constexpr float kNarrowGapCos = 0.866F;
 
 // Which solids a box test counts (see CollisionMap::overlapsBox()).
 enum class SolidFilter : std::uint8_t {
@@ -70,6 +97,24 @@ public:
     // car. A center that is not finite, or a radius that is not a finite
     // number above 0, is ignored.
     void addCircle(Vec2 center, float radius);
+
+    // Fills every gap between two solid faces that face each other, nearly
+    // parallel (kNarrowGapCos), closer than `width`. The faces are the
+    // edges of every polygon, and the city edge. The two faces may belong to
+    // the same polygon, such as the arms of a U.
+    //
+    // Each fill is a new polygon: the part of the gap that is narrower than
+    // `width`, measured straight out from one face. So it ends where the gap
+    // gets wide enough. Fills stop cars too, like the polygons around them.
+    // Circles (trunks and poles) get no fill. A round solid's push turns
+    // fast as the player moves past it, so it cannot throw the player along
+    // a gap. A test runs the player past a trunk 0.6 to 0.88 m from a wall,
+    // and it never goes faster than a run.
+    //
+    // Call it once, after every polygon is in. It returns how many fills it
+    // added. The fills always come in the same order, so every run builds
+    // the same world.
+    int closeNarrowGaps(float width = kNarrowGapWidth);
 
     // True if a circle touches a solid: it overlaps one, or just touches its
     // edge, or reaches the city edge. A center that is not finite also
@@ -148,7 +193,8 @@ private:
 // are left out.
 //
 // Everything goes in a fixed order: buildings, walls, trunks, then poles,
-// each in its list's order. So every run builds the same Box2D world.
+// each in its list's order. Then closeNarrowGaps() fills every gap that is
+// too narrow for the player. So every run builds the same Box2D world.
 // Leave `props` out for a city of buildings only.
 [[nodiscard]] CollisionMap makeCollisionMap(const CityMap& map, const CityProps& props = {});
 

@@ -1,5 +1,6 @@
 #include "core/collision_map.hpp"
 
+#include "core/map/mesh_helpers.hpp"
 #include "core/map/triangulate.hpp"
 
 #include <algorithm>
@@ -17,6 +18,92 @@ namespace {
 // The grid's cell size in meters. Most buildings span one to four cells,
 // and a small circle checks only the cell or two it is in.
 constexpr float kCellSize = 32.0F;
+
+// closeNarrowGaps() looks for faces near each other in a finer grid: most
+// faces are a few meters long, so each cell holds only a few of them.
+constexpr float kFaceCellSize = 8.0F;
+
+// A fill shorter or thinner than this is left out. It would close nothing:
+// Box2D lets a body sink about this far into a solid anyway.
+constexpr float kMinFill = 0.01F;
+
+// One straight piece of a solid's outline. Rings are counter-clockwise, so
+// the solid is on the left of a -> b, and the free side is on the right.
+struct Face {
+    Vec2 a;
+    Vec2 b;
+};
+
+// The fill between faces s and t, or an empty ring if they leave no gap
+// narrower than `width`. A fill is 3 or 4 points, counter-clockwise.
+//
+// The math works in s's own frame: x runs along s from s.a, and y runs out
+// from s into the free side. There s lies on y = 0, from x = 0 to its length.
+// t is a line with some slope over its stretch of x. The fill is the part
+// between them where t is in front of s (y >= 0) and closer than `width`.
+std::vector<Vec2> gapFill(const Face& s, const Face& t, float width) {
+    const float length = lengthOf(sub(s.b, s.a));
+    const float tLength = lengthOf(sub(t.b, t.a));
+    if (!(length > 0.0F) || !(tLength > 0.0F)) {
+        return {};
+    }
+    const Vec2 along = scaled(sub(s.b, s.a), 1.0F / length);
+    const Vec2 out{along.y, -along.x}; // to the right of s: its free side
+    const Vec2 tAlong = scaled(sub(t.b, t.a), 1.0F / tLength);
+    const Vec2 tOut{tAlong.y, -tAlong.x};
+    // The free sides must look at each other, nearly head-on. Then each
+    // outward direction points nearly opposite to the other.
+    if (dot(out, tOut) > -kNarrowGapCos) {
+        return {};
+    }
+
+    // t's ends in s's frame. The faces are nearly parallel, so the two x
+    // values are far apart (at least cos 30 degrees times t's length).
+    const Vec2 c{dot(sub(t.a, s.a), along), dot(sub(t.a, s.a), out)};
+    const Vec2 d{dot(sub(t.b, s.a), along), dot(sub(t.b, s.a), out)};
+    const float slope = (d.y - c.y) / (d.x - c.x);
+    const auto heightAt = [&](float x) { return c.y + ((x - c.x) * slope); };
+
+    // Where both faces are: the overlap of their x stretches.
+    float x0 = std::max(0.0F, std::min(c.x, d.x));
+    float x1 = std::min(length, std::max(c.x, d.x));
+    // Then only where 0 <= height <= width. The height changes along a
+    // straight line, so each limit cuts off one end of the stretch.
+    if (slope > 0.0F) {
+        x0 = std::max(x0, c.x - (c.y / slope));
+        x1 = std::min(x1, c.x + ((width - c.y) / slope));
+    } else if (slope < 0.0F) {
+        x0 = std::max(x0, c.x + ((width - c.y) / slope));
+        x1 = std::min(x1, c.x - (c.y / slope));
+    } else if (c.y < 0.0F || c.y > width) {
+        return {}; // parallel, and behind s or too far away
+    }
+    // Written as "not longer than" on purpose: NaN lands here too.
+    if (!(x1 - x0 > kMinFill)) {
+        return {};
+    }
+    const float y0 = std::clamp(heightAt(x0), 0.0F, width);
+    const float y1 = std::clamp(heightAt(x1), 0.0F, width);
+    if (std::max(y0, y1) <= kMinFill) {
+        return {}; // the faces lie on each other: there is no gap
+    }
+
+    // The corners in s's frame, turned back into map points. "out" is to
+    // the right of "along", so going up at x0, then across, then down at x1
+    // is counter-clockwise. A corner with no height is left out.
+    const auto point = [&](float x, float y) {
+        return add(add(s.a, scaled(along, x)), scaled(out, y));
+    };
+    std::vector<Vec2> ring{point(x0, 0.0F)};
+    if (y0 > kMinFill) {
+        ring.push_back(point(x0, y0));
+    }
+    if (y1 > kMinFill) {
+        ring.push_back(point(x1, y1));
+    }
+    ring.push_back(point(x1, 0.0F));
+    return ring;
+}
 
 // True if a circle touches the polygon: its center is inside, or its edge
 // reaches the outline.
@@ -265,6 +352,67 @@ void CollisionMap::addCircle(Vec2 center, float radius) {
     circles_.push_back(solid);
 }
 
+int CollisionMap::closeNarrowGaps(float width) {
+    if (!std::isfinite(width) || !(width > 0.0F)) {
+        return 0;
+    }
+    // Every face: the edges of each polygon, then the city edge. The city
+    // edge is solid outside the bounds, so its faces go clockwise around
+    // them. Then the free side, on the right of each face, is the city.
+    std::vector<Face> faces;
+    for (const SolidPolygon& solid : polygons_) {
+        const std::span<const Vec2> ring = solid.ring;
+        for (std::size_t i = 0; i < ring.size(); ++i) {
+            faces.push_back({ring[i], ring[(i + 1) % ring.size()]});
+        }
+    }
+    const Vec2 lo = boundsMin_;
+    const Vec2 hi = boundsMax_;
+    faces.push_back({lo, {lo.x, hi.y}});
+    faces.push_back({{lo.x, hi.y}, hi});
+    faces.push_back({hi, {hi.x, lo.y}});
+    faces.push_back({{hi.x, lo.y}, lo});
+
+    // List each face in every grid cell its box touches. Two faces closer
+    // than `width` then share a cell of one face's box grown by `width`.
+    const auto boxOfFace = [&faces](std::size_t i) {
+        GrowingBox box;
+        box.add(faces[i].a);
+        box.add(faces[i].b);
+        return box;
+    };
+    GridIndex<std::vector<std::size_t>> grid(GrowingBox{lo, hi}, kFaceCellSize);
+    for (std::size_t i = 0; i < faces.size(); ++i) {
+        grid.forCells(boxOfFace(i), [i](std::vector<std::size_t>& cell) { cell.push_back(i); });
+    }
+
+    // Check each pair of nearby faces once: face i checks only the faces
+    // after it. A face can sit in several of i's cells, so lastCheckedBy
+    // remembers which face checked it last, and skips a repeat.
+    std::vector<std::vector<Vec2>> fills;
+    std::vector<std::size_t> lastCheckedBy(faces.size(), faces.size());
+    for (std::size_t i = 0; i < faces.size(); ++i) {
+        grid.forCells(boxOfFace(i).grown(width), [&](const std::vector<std::size_t>& cell) {
+            for (const std::size_t j : cell) {
+                if (j <= i || lastCheckedBy[j] == i) {
+                    continue;
+                }
+                lastCheckedBy[j] = i;
+                std::vector<Vec2> fill = gapFill(faces[i], faces[j], width);
+                if (!fill.empty()) {
+                    fills.push_back(std::move(fill));
+                }
+            }
+        });
+    }
+    // Add the fills only now. Added during the search, their own faces
+    // would be checked against the faces they fill, which is no use.
+    for (const std::vector<Vec2>& fill : fills) {
+        addPolygon(fill);
+    }
+    return static_cast<int>(fills.size());
+}
+
 bool CollisionMap::overlaps(Vec2 center, float radius) const {
     if (!isFinite(center)) {
         return true;
@@ -359,6 +507,7 @@ CollisionMap makeCollisionMap(const CityMap& map, const CityProps& props) {
     for (const StreetLamp& lamp : props.lamps) {
         solids.addCircle(lamp.foot, kLampPoleWidth / 2.0F);
     }
+    solids.closeNarrowGaps();
     return solids;
 }
 
