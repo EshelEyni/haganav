@@ -73,7 +73,8 @@ inline constexpr float kThrottleGain = 0.5F; // pedal per (m/s)
 
 // The brake: brake = kBrakeGain * (speed - target - kBrakeSlack), kept in
 // 0..1. The slack lets a car that is only a little too fast coast down
-// instead of pressing the brake.
+// instead of pressing the brake. A car past its stop point brakes fully
+// instead (see drivePath()).
 inline constexpr float kBrakeGain = 0.4F;  // pedal per (m/s)
 inline constexpr float kBrakeSlack = 0.3F; // meters per second
 
@@ -101,7 +102,8 @@ struct DriverCommand {
 // its center, as the game reads them from the car's body.
 //
 // `stopDistance` is how far ahead, along the path, the front bumper must
-// stop. Infinity means "no stop".
+// stop. Infinity means "no stop". Below zero, the bumper is already past
+// the stop point.
 //
 // `search` is the stretch of the path where the driver looks for the car
 // (see closestOnPath()). The default is the whole path. A traffic agent
@@ -119,6 +121,10 @@ struct DriverCommand {
 //   driver presses both pedals. Then the brake wins and holds the car, and
 //   it never reverses (see stepCarMotion()). The driver never presses the
 //   brake alone at kCarStopSpeed or below, and it never pulls the handbrake.
+// - A car past its stop point (`stopDistance` below zero) stops as fast as
+//   it can. Above kCarStopSpeed the driver presses the brake fully, with
+//   no gas. At kCarStopSpeed or below it holds the car with both pedals,
+//   as above. The usual pedal would ease off as the car slows.
 // - An empty path, a path with no direction, a NaN anywhere in the input,
 //   a path point or speed cap that is not finite (see PathPoint), or an
 //   empty search gives a held stop: both pedals, a straight wheel, and
