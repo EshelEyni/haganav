@@ -504,6 +504,98 @@ TEST_CASE("a car drives through a lane too short for its own path, on one curve"
     CHECK(worstError < 0.8F);
 }
 
+// --- A sharp bend of a narrow street, next to a building (#260) -----------------
+
+namespace {
+
+// A 6.5 m street runs 60 m east to a corner at (0, 0), and then 60 m south.
+// A car parks on its left side, so its open part is 4.5 m wide. The lane
+// east and then south keeps to the right half of that, 1.125 m from the
+// right curb. A building fills the inside of the bend, right up to both
+// right curbs. So its corner stands at the inner corner of the road.
+struct NarrowBend {
+    CityMap map;
+    std::vector<ParkedCar> parked;
+    CollisionMap solids{{-200.0F, -200.0F}, {200.0F, 200.0F}};
+    std::size_t edge = 0; // east, then south
+};
+
+NarrowBend narrowBend() {
+    constexpr float kCurb = kStreetWidth / 2.0F;
+    NarrowBend bend;
+    Road road;
+    road.kind = "residential";
+    road.drivable = true;
+    road.width = kStreetWidth;
+    road.points = {{-60.0F, 0.0F}, {0.0F, 0.0F}, {0.0F, -60.0F}};
+    bend.map.graph.nodes = {road.points.front(), road.points.back()};
+    bend.map.graph.edges = {{0, 1, 120.0F, 0}, {1, 0, 120.0F, 0}};
+    bend.map.roads.push_back(std::move(road));
+    // Only the side counts for the lanes, so one car far from the bend does.
+    bend.parked.push_back(
+        {.center = {-50.0F, kCurb - 1.0F}, .heading = 0.0F, .look = 0, .road = 0, .side = 1.0F});
+    const std::array<Vec2, 4> building{
+        {{-40.0F, -40.0F}, {-kCurb, -40.0F}, {-kCurb, -kCurb}, {-40.0F, -kCurb}}};
+    bend.solids.addPolygon(building);
+    return bend;
+}
+
+// What one car saw on its way round the bend.
+struct BendDrive {
+    int touchSteps = 0; // steps that ended with the car's box touching the building
+    bool stranded = false;
+    bool rounded = false; // it got 30 m down the street south
+    float worstError = 0.0F;
+};
+
+// One AI car starts 10 m along the lane east and drives round the bend,
+// until it is 30 m down the street south.
+BendDrive driveNarrowBend(const NarrowBend& bend, const Routes& routes) {
+    TrafficAgent agent = startAgent(routes, bend.edge, 10.0F, 1);
+    TestCar car = carOnPath(agent);
+    BendDrive drive;
+    for (int i = 0; i < stepsFor(40.0F) && !drive.rounded; ++i) {
+        car.step(stepAgent(agent, routes, car.motion, car.position, kInf));
+        if (agent.stranded) {
+            drive.stranded = true;
+            break;
+        }
+        const TurnedBox box{car.position, kCarHalfSize, car.motion.heading};
+        drive.touchSteps += bend.solids.overlapsBox(box, SolidFilter::CarBlockers) ? 1 : 0;
+        drive.worstError = std::max(drive.worstError, std::abs(agent.lateralError));
+        drive.rounded = car.position.y < -30.0F;
+    }
+    return drive;
+}
+
+} // namespace
+
+TEST_CASE("an AI car rounds a sharp bend of a narrow street without touching the building inside "
+          "it") {
+    const NarrowBend bend = narrowBend();
+    const CollisionMap& solids = bend.solids;
+    const Routes routes(bend.map, buildLanes(bend.map, bend.parked, kCarHalfSize),
+                        [&solids](const TurnedBox& box) {
+                            return solids.overlapsBox(box, SolidFilter::CarBlockers);
+                        });
+    const BendDrive drive = driveNarrowBend(bend, routes);
+    MESSAGE("with the solid test: " << drive.touchSteps << " steps touch the building, worst error "
+                                    << drive.worstError << " m");
+    CHECK_FALSE(drive.stranded);
+    CHECK(drive.rounded);
+    CHECK(drive.touchSteps == 0);
+    CHECK(drive.worstError < kMaxLaneError);
+
+    // The same car on paths that do not know the building. The lane runs
+    // 1.125 m from the curb, and its rounded corner cuts in toward the
+    // building. So the car scrapes it.
+    const Routes blind(bend.map, buildLanes(bend.map, bend.parked, kCarHalfSize));
+    const BendDrive scrape = driveNarrowBend(bend, blind);
+    MESSAGE("without it: " << scrape.touchSteps << " steps touch the building, worst error "
+                           << scrape.worstError << " m");
+    CHECK(scrape.touchSteps > 0);
+}
+
 TEST_CASE("an edge with no lane, or a car that is not a number, gives a stranded agent") {
     const CityMap map = gridCity();
     const Routes routes = routesFor(map);

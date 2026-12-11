@@ -1,6 +1,7 @@
 #include "core/traffic/routes.hpp"
 
 #include "core/art/mulberry32.hpp"
+#include "core/car.hpp"
 #include "core/map/city_map.hpp"
 #include "core/map/mesh_helpers.hpp"
 #include "core/map/street_index.hpp"
@@ -12,6 +13,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <functional>
 #include <iterator>
 #include <limits>
 #include <numbers>
@@ -410,12 +412,153 @@ std::vector<Vec2> roundedCorners(std::span<const Vec2> line) {
     return rounded;
 }
 
+// The car's box, kSolidClearance bigger on every side, at `center` and
+// facing along `direction`.
+TurnedBox roomyBox(Vec2 center, Vec2 direction) {
+    return {.center = center,
+            .halfSize = {kCarHalfSize.x + kSolidClearance, kCarHalfSize.y + kSolidClearance},
+            .heading = std::atan2(direction.y, direction.x)};
+}
+
+// The two boxes that must stay clear at one point of a line (see "Keeping
+// clear of buildings" in the header), before the point moves.
+struct PointBoxes {
+    Vec2 onPath;     // the car's center on the path
+    Vec2 onChord;    // the car's center on the chord that cuts the bend
+    Vec2 along;      // the path's direction there
+    Vec2 chordAlong; // the chord's direction
+    Vec2 side;       // the way "left" points there: + moves the point left
+};
+
+// The boxes of point i. The chord runs between the points kSolidChordReach
+// before and after it, kept to the line's two ends.
+PointBoxes boxesAt(std::span<const Vec2> line, std::span<const float> stations, std::size_t i) {
+    const float length = stations.back();
+    const Vec2 before = pointAt(line, stations, std::max(stations[i] - kSolidChordReach, 0.0F));
+    const Vec2 after = pointAt(line, stations, std::min(stations[i] + kSolidChordReach, length));
+    // The direction at a point comes from its two neighbors, so a point at a
+    // corner faces between its two segments.
+    const Vec2 along = unit(sub(line[i + 1], line[i - 1]));
+    return {.onPath = line[i],
+            .onChord = scaled(add(before, after), 0.5F),
+            .along = along,
+            .chordAlong = unit(sub(after, before)),
+            .side = leftOf(along)};
+}
+
+// True if a box at either spot of `boxes`, moved `shift` meters to the
+// side, touches a solid.
+bool blockedAt(const PointBoxes& boxes, float shift, const CarSolidTest& touchesSolid) {
+    const Vec2 move = scaled(boxes.side, shift);
+    return touchesSolid(roomyBox(add(boxes.onPath, move), boxes.along)) ||
+           touchesSolid(roomyBox(add(boxes.onChord, move), boxes.chordAlong));
+}
+
+// The smallest shift to the side that clears both boxes of a point: + to
+// the left, - to the right. 0 when they are clear already, or when no shift
+// up to kMaxSolidPush clears them. At each size, the shift to the right is
+// tried first. Israel drives on the right, so that keeps a car on its own
+// side of the road when both work.
+float neededShift(const PointBoxes& boxes, const CarSolidTest& touchesSolid) {
+    if (!blockedAt(boxes, 0.0F, touchesSolid)) {
+        return 0.0F;
+    }
+    const int steps = static_cast<int>(std::lround(kMaxSolidPush / kSolidPushStep));
+    for (int k = 1; k <= steps; ++k) {
+        const float size = static_cast<float>(k) * kSolidPushStep;
+        if (!blockedAt(boxes, -size, touchesSolid)) {
+            return -size;
+        }
+        if (!blockedAt(boxes, size, touchesSolid)) {
+            return size;
+        }
+    }
+    return 0.0F;
+}
+
+// The smallest shifts, all of one sign, that hold each needed shift for
+// kSolidPushHold on both sides of its point, and change by no more than
+// kSolidPushSlope per meter. A needed shift of the other sign counts as 0.
+// It is 0 at both ends of the line.
+//
+// The hold keeps the shift even all the way round a bend. Round a bend, the
+// point at its apex often needs the most. If only that point moved that far,
+// the bend would get sharper, and the car would cut it more.
+//
+// Two sweeps do the slope, one forward and one back. Each carries the
+// biggest shift so far along, and lets it fall by the slope over each meter.
+std::vector<float> slopedShifts(std::span<const float> needed, std::span<const float> stations,
+                                float sign) {
+    const std::size_t count = needed.size();
+    std::vector<float> shifts(count, 0.0F);
+    for (std::size_t i = 0; i < count; ++i) {
+        const float own = std::max(needed[i] * sign, 0.0F);
+        if (!(own > 0.0F)) {
+            continue;
+        }
+        // Spread this point's shift to every point within the hold. The
+        // stations grow along the line, so each walk stops at the first
+        // point past the hold.
+        for (std::size_t j = i; j < count && stations[j] - stations[i] <= kSolidPushHold; ++j) {
+            shifts[j] = std::max(shifts[j], own);
+        }
+        for (std::size_t j = i; j-- > 0 && stations[i] - stations[j] <= kSolidPushHold;) {
+            shifts[j] = std::max(shifts[j], own);
+        }
+    }
+    for (std::size_t i = 1; i < count; ++i) {
+        const float fall = kSolidPushSlope * (stations[i] - stations[i - 1]);
+        shifts[i] = std::max(shifts[i], shifts[i - 1] - fall);
+    }
+    for (std::size_t i = count - 1; i-- > 0;) {
+        const float fall = kSolidPushSlope * (stations[i + 1] - stations[i]);
+        shifts[i] = std::max(shifts[i], shifts[i + 1] - fall);
+    }
+    // The two ends must not move. A shift too big to fall to 0 by an end is
+    // cut down to what the slope allows there.
+    for (std::size_t i = 0; i < count; ++i) {
+        const float toEnd = std::min(stations[i], stations.back() - stations[i]);
+        shifts[i] = std::min(shifts[i], kSolidPushSlope * toEnd);
+    }
+    return shifts;
+}
+
 // True when every point is a finite number.
 bool allFinite(std::span<const Vec2> points) {
     return std::ranges::all_of(points, [](Vec2 p) { return isFinite(p); });
 }
 
 } // namespace
+
+std::vector<Vec2> clearOfSolids(std::span<const Vec2> line, const CarSolidTest& touchesSolid) {
+    std::vector<Vec2> moved(line.begin(), line.end());
+    if (line.size() < 3 || !touchesSolid) {
+        return moved;
+    }
+    const std::vector<float> stations = stationsOf(line);
+    // 1. How far each inner point must move to clear its boxes.
+    std::vector<PointBoxes> boxes(line.size());
+    std::vector<float> needed(line.size(), 0.0F);
+    bool any = false;
+    for (std::size_t i = 1; i + 1 < line.size(); ++i) {
+        boxes[i] = boxesAt(line, stations, i);
+        needed[i] = neededShift(boxes[i], touchesSolid);
+        any = any || needed[i] != 0.0F;
+    }
+    if (!any) {
+        return moved; // the whole line is clear: the usual case
+    }
+    // 2. Smooth shifts that slide over and back. Where a shift to the left
+    // meets one to the right, as in a narrow gap between two buildings, the
+    // point moves by their difference.
+    const std::vector<float> left = slopedShifts(needed, stations, 1.0F);
+    const std::vector<float> right = slopedShifts(needed, stations, -1.0F);
+    // 3. Move each inner point to its side.
+    for (std::size_t i = 1; i + 1 < line.size(); ++i) {
+        moved[i] = add(line[i], scaled(boxes[i].side, left[i] - right[i]));
+    }
+    return moved;
+}
 
 float tightestRadius(const std::array<Vec2, 4>& controls) {
     // The curve's velocity and acceleration at t, from the Bezier formula's
@@ -452,10 +595,10 @@ float tightestRadius(const std::array<Vec2, 4>& controls) {
     return tightest;
 }
 
-Routes::Routes(const CityMap& map, std::vector<Lane> lanes)
+Routes::Routes(const CityMap& map, std::vector<Lane> lanes, CarSolidTest touchesSolid)
     : lanes_(std::move(lanes)), edges_(map.graph.edges), cover_(map, kCoverReach),
-      facts_(edges_.size()), outEdges_(map.graph.nodes.size()),
-      setbacks_(map.graph.nodes.size(), 0.0F) {
+      touchesSolid_(std::move(touchesSolid)), facts_(edges_.size()),
+      outEdges_(map.graph.nodes.size()), setbacks_(map.graph.nodes.size(), 0.0F) {
     const std::size_t nodeCount = map.graph.nodes.size();
     std::vector<std::vector<std::size_t>> inEdges(nodeCount);
     std::vector<float> laneLengths(edges_.size(), 0.0F);
@@ -706,8 +849,11 @@ std::vector<PathPoint> lanePath(const Routes& routes, std::size_t edge) {
     }
     const Lane& lane = routes.lanes()[edge];
     const std::vector<float> stations = stationsOf(lane.points);
-    return withCaps(densified(roundedCorners(trimmedLine(lane.points, stations, *trim))),
-                    lane.speedLimit);
+    const std::vector<Vec2> line =
+        densified(roundedCorners(trimmedLine(lane.points, stations, *trim)));
+    // A line moved out round a bend gets longer, so its points can drift
+    // more than kPathStep apart. densified() fills such gaps again.
+    return withCaps(densified(clearOfSolids(line, routes.solidTest())), lane.speedLimit);
 }
 
 std::vector<PathPoint> turnPath(const Routes& routes, std::size_t inEdge, std::size_t outEdge,
@@ -741,7 +887,9 @@ std::vector<PathPoint> turnPath(const Routes& routes, std::size_t inEdge, std::s
     if (turnAngle(in->end.direction, out->start.direction) > kSharpTurn) {
         limit = std::min(limit, kSharpTurnSpeed);
     }
-    return withCaps(chainLine(turnCurves(in->end, middles, out->start, routes.cover())), limit);
+    const std::vector<Vec2> line =
+        chainLine(turnCurves(in->end, middles, out->start, routes.cover()));
+    return withCaps(densified(clearOfSolids(line, routes.solidTest())), limit);
 }
 
 std::optional<WayOn> pickWayOn(const Routes& routes, std::size_t edge, Mulberry32& rng) {
