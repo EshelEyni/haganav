@@ -50,6 +50,11 @@ inline constexpr std::uint32_t kTrafficSeed = 2;
 
 // --- Where a new car may appear ---------------------------------------------------
 
+// The spawn ring picks a spot on a lane's line (Lane::points). The new car
+// then stands at the closest point of its lane path, facing along the path
+// (#251). Near a sharp corner of the line, the path cuts inside it. Every
+// rule below holds where the car stands.
+
 // A new car appears at least this far from every road graph node. A lane
 // path stops up to kMaxJunctionSetback (12 m) before a node. So the new car
 // always stands on its lane's path, and never in a junction.
