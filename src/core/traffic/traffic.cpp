@@ -50,6 +50,17 @@ TurnedBox touchBox(const Cars& cars, std::size_t car) {
             cars.heading(car)};
 }
 
+// True if car `car` moved faster than kCarStopSpeed in the last step. The
+// speed comes from the distance it moved, as in World::movingPlayerCarBox().
+// A car that hit something may have lost its velocity by the end of the
+// step, but it still moved, and pushed, during it. A place that is not a
+// finite number gives false, because NaN fails every comparison.
+bool movedInLastStep(const Cars& cars, std::size_t car) {
+    const auto stepSeconds = static_cast<float>(kSimStepSeconds);
+    return distanceBetween(cars.previousPosition(car), cars.position(car)) >
+           kCarStopSpeed * stepSeconds;
+}
+
 // kMaxRejoinDegrees in radians, the unit headingError() works in.
 constexpr float kMaxRejoinHeading = kMaxRejoinDegrees * std::numbers::pi_v<float> / 180.0F;
 
@@ -306,6 +317,7 @@ void Traffic::afterStep(const PhysicsWorld& physics, const Cars& cars,
             slot.offLaneExcused = true;
         }
     }
+    notePushes(cars, around);
     noteCrashes(cars, around);
 }
 
@@ -726,6 +738,47 @@ std::optional<Vec2> Traffic::wayBlocker(const Slot& slot, const PhysicsWorld& ph
     return std::nullopt;
 }
 
+void Traffic::notePushes(const Cars& cars, const TrafficSurroundings& around) {
+    const std::optional<std::size_t> playerCar = around.playerCar;
+    // A car that nobody drives: it is in the world, it is not the player's
+    // car, and no AI drives it. An AI car stays out on purpose (see
+    // kCrashExcuseSteps).
+    const auto nobodyDrives = [&](std::size_t car) {
+        const Slot* slot = slotOf(car);
+        const bool aiDrives = slot != nullptr && slot->agent.has_value();
+        const bool playerDrives = playerCar.has_value() && *playerCar == car;
+        return cars.active(car) && !aiDrives && !playerDrives;
+    };
+    // The older marks run down, as Pedestrians::notePlayerCar() does it for
+    // people. A car that someone drives now loses its mark at once.
+    for (PushedCar& pushed : pushed_) {
+        --pushed.stepsLeft;
+    }
+    std::erase_if(pushed_, [&](const PushedCar& pushed) {
+        return pushed.stepsLeft <= 0 || !nobodyDrives(pushed.car);
+    });
+    // A player's car that stood still pushed nobody. A car pressed against
+    // it was pushed by something else, so it gets no mark.
+    if (!playerCar || !cars.active(*playerCar) || !movedInLastStep(cars, *playerCar)) {
+        return;
+    }
+    const TurnedBox playerBox = touchBox(cars, *playerCar);
+    // A car that the player's car pushes moves, so Box2D keeps it awake.
+    // Only the few awake cars need a look, not the thousands of parked ones.
+    for (const std::size_t car : cars.awakeCars()) {
+        if (!nobodyDrives(car) || !boxTouchesBox(touchBox(cars, car), playerBox)) {
+            continue;
+        }
+        // A fresh touch starts the time again.
+        const auto known = std::ranges::find(pushed_, car, &PushedCar::car);
+        if (known != pushed_.end()) {
+            known->stepsLeft = kPlayerPushExcuseSteps;
+        } else {
+            pushed_.push_back({.car = car, .stepsLeft = kPlayerPushExcuseSteps});
+        }
+    }
+}
+
 void Traffic::noteCrashes(const Cars& cars, const TrafficSurroundings& around) {
     crashes_.clear();
     // The AI cars on the streets, by slot.
@@ -740,7 +793,8 @@ void Traffic::noteCrashes(const Cars& cars, const TrafficSurroundings& around) {
     }
     // 1. The excuses run down, and the player hands out new ones (see
     // kCrashExcuseSteps). So does a pedestrian whom the player's car just
-    // hit. Any other pedestrian's touch excuses nothing.
+    // hit, and a car with no driver that it just pushed (notePushes()). Any
+    // other pedestrian's touch excuses nothing.
     const std::optional<std::size_t> playerCar = around.playerCar;
     const std::optional<TurnedBox> playerBox =
         playerCar && cars.active(*playerCar) ? std::optional<TurnedBox>{touchBox(cars, *playerCar)}
@@ -759,7 +813,10 @@ void Traffic::noteCrashes(const Cars& cars, const TrafficSurroundings& around) {
             std::ranges::any_of(around.pedestrians, [&](const TrafficPerson& person) {
                 return person.hitByPlayer && touches(person, box);
             });
-        if (byPlayer || byThrownPedestrian) {
+        const bool byPushedCar = std::ranges::any_of(pushed_, [&](const PushedCar& pushed) {
+            return boxTouchesBox(box, touchBox(cars, pushed.car));
+        });
+        if (byPlayer || byThrownPedestrian || byPushedCar) {
             slot.crashExcuseSteps = kCrashExcuseSteps;
         }
     }
