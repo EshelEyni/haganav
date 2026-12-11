@@ -964,9 +964,9 @@ TEST_CASE("limitApproaches stops a circle at the back of one that leans on a car
     constexpr float kTouching = 2.0F * kRadius; // from center to center
     // A line of circles east of car 0, all heading west, into the car. The
     // gaps between them, from the car back: 0, 5 mm, 4 cm, 5 mm, 4 cm and
-    // 5 mm. Each moves 10 cm in one step at 6 m/s, but only 1.7 cm at 1 m/s.
+    // 8 cm. Each moves 10 cm in one step at 6 m/s, but only 1.7 cm at 1 m/s.
     std::vector<Vec2> centers{{kCarHalfSize.x + kRadius, 0.0F}};
-    for (const float gap : {0.005F, 0.04F, 0.005F, 0.04F, 0.005F}) {
+    for (const float gap : {0.005F, 0.04F, 0.005F, 0.04F, 0.08F}) {
         centers.push_back({centers.back().x + kTouching + gap, 0.0F});
     }
     // The first also heads north, along the car's end. The fifth is slow.
@@ -984,10 +984,21 @@ TEST_CASE("limitApproaches stops a circle at the back of one that leans on a car
     // The third can reach the second in this step, so it leans too. Then
     // the fourth may only close its 5 mm to the third.
     CHECK(velocities[3].x == doctest::Approx(-0.005F / kStep));
-    // The slow fifth cannot reach the fourth in this step. It needs no cut,
-    // and it does not lean. So nothing stops the sixth.
+    // The slow fifth cannot reach the fourth in this step. The sixth can
+    // push it on by 2 cm, and that is not enough either. So the fifth needs
+    // no cut, and it does not lean. Then nothing stops the sixth.
     CHECK(velocities[4].x == -1.0F);
     CHECK(velocities[5].x == -6.0F);
+
+    // With the sixth 5 mm behind the fifth, it can push the fifth on by
+    // 9.5 cm, into the fourth. So the fifth leans after all, and the sixth
+    // may only close its 5 mm. The fifth's own move is still allowed.
+    centers[5].x = centers[4].x + kTouching + 0.005F;
+    std::vector<Vec2> closer{{-6.0F, 3.0F}, {-6.0F, 0.0F}, {-6.0F, 0.0F},
+                             {-6.0F, 0.0F}, {-1.0F, 0.0F}, {-6.0F, 0.0F}};
+    limitAll(cars, centers, kRadius, closer);
+    CHECK(closer[4].x == -1.0F);
+    CHECK(closer[5].x == doctest::Approx(-0.005F / kStep));
 
     // With no car, nobody leans, and nobody is slowed.
     const Cars none;
@@ -1226,6 +1237,34 @@ TEST_CASE("the player cannot push a car through a person, nor a person through t
                     Pusher{.start = {playerAtNose + bothRadii + 0.3F, 0.0F}, .speed = speed}};
                 const CarPush push = pushCar(held, personBehind, 3.0F);
                 CHECK(push.closestPair < 0.01F); // the person reached the player
+                CHECK(push.carMoved < 0.01F);
+                CHECK(push.deepest < 0.005F);
+            }
+        }
+    }
+}
+
+TEST_CASE("the player cannot shove a person who stands near a car into it") {
+    // The person stands still a little way off the car's nose, so on their
+    // own they do not lean on it. The player walks or runs into their back
+    // from 1 m away. Before pushes passed on (see pushReach() in cars.cpp),
+    // a run into a person 2 cm off the nose pushed the car 9 m in 3 s. A run
+    // into a person 20 cm off it pressed them 15 cm into the car.
+    const float bothRadii = kPlayerRadius + kPedestrianRadius;
+    for (const bool held : {true, false}) {
+        for (const float gap : {0.02F, 0.1F, 0.4F}) {
+            for (const float speed : {kWalkSpeed, kRunSpeed}) {
+                CAPTURE(held);
+                CAPTURE(gap);
+                CAPTURE(speed);
+                const float personAt = kCarHalfSize.x + kPedestrianRadius + gap;
+                const std::array<Pusher, 2> shove{
+                    Pusher{.start = {personAt, 0.0F}},
+                    Pusher{.start = {personAt + bothRadii + 1.0F, 0.0F},
+                           .speed = speed,
+                           .player = true}};
+                const CarPush push = pushCar(held, shove, 3.0F);
+                CHECK(push.closestPair < 0.01F); // the player reached them
                 CHECK(push.carMoved < 0.01F);
                 CHECK(push.deepest < 0.005F);
             }
