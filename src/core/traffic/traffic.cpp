@@ -53,6 +53,45 @@ TurnedBox touchBox(const Cars& cars, std::size_t car) {
 // kMaxRejoinDegrees in radians, the unit headingError() works in.
 constexpr float kMaxRejoinHeading = kMaxRejoinDegrees * std::numbers::pi_v<float> / 180.0F;
 
+// The direction of a path at `along`, as a heading, measured over this far
+// on each side.
+constexpr float kPoseReach = 0.5F; // meters
+
+// The heading of the path at `along`: the way a car there faces.
+float headingAlong(std::span<const PathPoint> path, float along) {
+    const Vec2 way =
+        sub(pointAlongPath(path, along + kPoseReach), pointAlongPath(path, along - kPoseReach));
+    return std::atan2(way.y, way.x);
+}
+
+// Where a new car stands, and the way it faces.
+struct Pose {
+    Vec2 point;
+    float heading = 0.0F;
+};
+
+// Where a new AI car starts: the point on its agent's path closest to
+// `spot`, facing along the path. It looks near the agent's spot on the
+// path, where the agent's first step looks for the car. std::nullopt for a
+// path with no direction.
+//
+// A spawn spot comes from the lane's line (Lane::points). On a straight
+// part, the lane path lies right on that line. But the path rounds off each
+// sharp corner of the line (see kLaneCornerCut), so near such a corner the
+// two part. In #251 a car appeared on the line 1.4 m before a 68 degree
+// corner. It stood 0.25 m beside its path, with its nose 27 degrees off.
+// It started at rest in a curve tighter than it could turn from there. So
+// it swung out 1.5 m and left its lane. On its path, it would have been in
+// line with the curve.
+std::optional<Pose> startPose(const TrafficAgent& agent, Vec2 spot) {
+    const std::optional<PathProjection> here = closestOnPath(
+        agent.path, spot, {.from = agent.along - kSearchBehind, .to = agent.along + kSearchAhead});
+    if (!here) {
+        return std::nullopt;
+    }
+    return Pose{.point = here->point, .heading = headingAlong(agent.path, here->distance)};
+}
+
 // A stranded car tries to steer back onto its lane at once. When something
 // stands in the way, it tries to drive on beside its lane for these many
 // meters first.
@@ -320,22 +359,27 @@ void Traffic::spawn(PhysicsWorld& physics, Cars& cars, const TrafficSurroundings
         // not depend on any other car's.
         const std::uint32_t look = rng_.nextU32();
         const std::uint32_t seed = rng_.nextU32();
-        // The car faces along its lane. Its whole box must be clear of the
-        // solids and of every car, parked ones too.
-        const float heading = std::atan2(spot->direction.y, spot->direction.x);
-        const TurnedBox box{spot->point, kCarHalfSize, heading};
-        const TurnedBox roomy{
-            spot->point,
-            {kCarHalfSize.x + kTrafficSpawnBoxMargin.x, kCarHalfSize.y + kTrafficSpawnBoxMargin.y},
-            heading};
-        if (touchesSolid(box) || cars.touchesBox(roomy)) {
-            continue;
-        }
         const std::size_t edge = spawnLines_.edges[spot->line];
         TrafficAgent agent = startAgent(routes_, edge, spot->station, seed);
-        // A spawn edge is usable, so it always has a lane path. This is only
-        // a guard. activate() says no to a place that is not finite.
-        if (agent.stranded || !cars.activate(physics, free->car, spot->point, heading, look)) {
+        // The car stands on its path, facing along it (see startPose()). A
+        // spawn edge is usable, so it always has a lane path. The test for a
+        // stranded agent is only a guard. The spot's own tests ran before
+        // the car moved onto its path, so they run again where it stands.
+        const std::optional<Pose> pose =
+            agent.stranded ? std::nullopt : startPose(agent, spot->point);
+        if (!pose || isBlocked(pose->point)) {
+            continue;
+        }
+        // Its whole box must be clear of the solids and of every car, parked
+        // ones too.
+        const TurnedBox box{pose->point, kCarHalfSize, pose->heading};
+        const TurnedBox roomy{
+            pose->point,
+            {kCarHalfSize.x + kTrafficSpawnBoxMargin.x, kCarHalfSize.y + kTrafficSpawnBoxMargin.y},
+            pose->heading};
+        // activate() says no to a place that is not finite.
+        if (touchesSolid(box) || cars.touchesBox(roomy) ||
+            !cars.activate(physics, free->car, pose->point, pose->heading, look)) {
             continue;
         }
         // A fresh slot: everything else goes back to its start value.
@@ -779,9 +823,7 @@ std::optional<std::size_t> Traffic::startCar(PhysicsWorld& physics, Cars& cars, 
     }
     // The car stands on its path, facing along it.
     const Vec2 at = pointAlongPath(agent.path, agent.along);
-    const Vec2 along = sub(pointAlongPath(agent.path, agent.along + 0.5F),
-                           pointAlongPath(agent.path, agent.along - 0.5F));
-    if (!cars.activate(physics, free->car, at, std::atan2(along.y, along.x), seed)) {
+    if (!cars.activate(physics, free->car, at, headingAlong(agent.path, agent.along), seed)) {
         return std::nullopt;
     }
     *free = Slot{.car = free->car, .agent = std::move(agent)};

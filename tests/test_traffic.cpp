@@ -12,8 +12,10 @@
 #include "core/people/walker.hpp"
 #include "core/player.hpp"
 #include "core/spawn_ring.hpp"
+#include "core/traffic/agent.hpp"
 #include "core/traffic/gap.hpp"
 #include "core/traffic/lanes.hpp"
+#include "core/traffic/path.hpp"
 #include "core/traffic/routes.hpp"
 #include "core/traffic/traffic.hpp"
 #include "core/world.hpp"
@@ -132,6 +134,40 @@ Routes gridRoutes(const CityMap& map) {
     const std::vector<ParkedCar> parked =
         placeParkedCars(map, makeCollisionMap(map, {}), kCarHalfSize, kParkedCarSeed);
     return {map, buildLanes(map, parked, kCarHalfSize)};
+}
+
+// A ring road around (0, 0): a hexagon with corners kHexRadius from the
+// middle. Two 6 m streets make the ring. They meet at two graph nodes, in the
+// middle of the top side and of the bottom side. So each street bends at
+// three corners of the hexagon, and each of its lanes turns 60 degrees at
+// each one. A lane path rounds those corners off (see kLaneCornerCut). The
+// ring has no buildings, and no parked cars: its streets are too narrow.
+constexpr float kHexRadius = 40.0F;
+
+CityMap hexagonCity() {
+    CityMap map;
+    map.attribution = "Map data (c) OpenStreetMap contributors, ODbL";
+    map.city.boundsMin = {-kHexRadius - 50.0F, -kHexRadius - 50.0F};
+    map.city.boundsMax = {kHexRadius + 50.0F, kHexRadius + 50.0F};
+    // Corner k of the hexagon, k * 60 degrees around from the east.
+    const auto corner = [](int k) {
+        const float angle = static_cast<float>(k) * std::numbers::pi_v<float> / 3.0F;
+        return Vec2{kHexRadius * std::cos(angle), kHexRadius * std::sin(angle)};
+    };
+    const float side = kHexRadius * std::sqrt(3.0F) / 2.0F; // from the middle to a side
+    const Vec2 bottom{0.0F, -side};
+    const Vec2 top{0.0F, side};
+    map.graph.nodes = {bottom, top};
+    // Each street is half the ring: the side's half, two whole sides, and
+    // the next side's half.
+    const float length = (2.0F * kHexRadius) + kHexRadius;
+    map.roads.push_back(makeRoad({bottom, corner(5), corner(0), corner(1), top}, false));
+    map.roads.push_back(makeRoad({top, corner(2), corner(3), corner(4), bottom}, false));
+    map.graph.edges.push_back({0, 1, length, 0});
+    map.graph.edges.push_back({1, 0, length, 0});
+    map.graph.edges.push_back({1, 0, length, 1});
+    map.graph.edges.push_back({0, 1, length, 1});
+    return map;
 }
 
 float distanceBetween(Vec2 a, Vec2 b) {
@@ -286,6 +322,68 @@ TEST_CASE("after the first step the AI cars stand on right-hand lanes, clear of 
         }
     }
     CHECK(world.checkInvariants().empty());
+}
+
+TEST_CASE("a new AI car stands on its lane path, even at a rounded corner, and keeps to it") {
+    // #251: a car appeared on its lane's line, near a sharp corner. The
+    // lane path cuts inside that corner, so the car stood beside its path
+    // and faced off it. It started at rest in a tight curve, and swung out
+    // of its lane.
+    const CityMap map = hexagonCity();
+    const Routes routes = gridRoutes(map);
+    std::vector<std::vector<PathPoint>> paths;
+    for (std::size_t e = 0; e < routes.edges().size(); ++e) {
+        if (routes.usable(e)) {
+            paths.push_back(lanePath(routes, e));
+        }
+    }
+    REQUIRE_FALSE(paths.empty());
+    World world(map);
+    REQUIRE(world.hasTrafficLanes());
+    world.placePlayer({0.0F, 0.0F});
+    world.update(InputState{});
+    const std::vector<std::size_t> cars = activeTraffic(world);
+    MESSAGE(cars.size() << " AI cars on the ring");
+    REQUIRE(cars.size() >= 8);
+
+    // Each car stands on a lane path and faces along it. It started at
+    // rest, so one step moved it a few millimeters at most.
+    constexpr float kMaxTurn = 2.0F * std::numbers::pi_v<float> / 180.0F; // 2 degrees
+    int onCorners = 0; // the cars that stand where a path cuts a corner
+    for (const std::size_t i : cars) {
+        CAPTURE(i);
+        const Vec2 at = world.carPosition(i);
+        float best = std::numeric_limits<float>::max();
+        float turn = 0.0F;
+        for (const std::vector<PathPoint>& path : paths) {
+            // Only between the path's ends. Past an end, a path goes on
+            // straight, and that line runs on into the corner after it.
+            const std::optional<PathProjection> here =
+                closestOnPath(path, at, {.from = 0.0F, .to = pathLength(path)});
+            REQUIRE(here.has_value());
+            const float gap = distanceBetween(at, here->point);
+            if (gap < best) {
+                best = gap;
+                turn = headingError(path, here->distance, world.carHeading(i));
+            }
+        }
+        CHECK(best < 0.02F);
+        CHECK(turn < kMaxTurn);
+        // On a straight part, a lane path lies on its lane's line. A car on
+        // a path but off every line stands where the path cuts a corner.
+        if (nearestLane(routes, at).distance > 0.02F) {
+            ++onCorners;
+        }
+    }
+    // The ring tests the corners: some cars stand where a path cuts one.
+    MESSAGE(onCorners << " of them stand where a path cuts a corner");
+    CHECK(onCorners > 0);
+
+    // And they keep to their lanes as they drive off: for 10 s round the
+    // ring, past a corner or two each, with no broken rule.
+    const std::vector<std::string> broken = runChecked(world, InputState{}, 10 * kSimHz);
+    CAPTURE(broken);
+    CHECK(broken.empty());
 }
 
 TEST_CASE("for 60 s around a player who stands still, the AI cars drive through junctions") {
