@@ -161,6 +161,21 @@ inline constexpr float kStopLineGap = 4.0F; // meters
 // the bend the other way, as a driver does at a bend of a narrow street.
 // Cars on the same lane follow each other through, as at a junction.
 //
+// A bend zone sits in the same list as the junction zones. So everything
+// that keeps away from a junction zone keeps away from a bend zone too:
+// - No new AI car appears within kStopLineGap plus half a car of the zone,
+//   14.2 m from a bend's center (see Traffic::spawn()).
+// - No detour runs within half a car of the zone, 10.2 m from a bend's
+//   center. That holds for a detour round a still car, and for one that
+//   brings a stranded car back to its lane (see Traffic::clearDetour()).
+// - Rule 2 holds a car at its stop line while any car slower than
+//   kExitCrawlSpeed stands on its way through the bend, or up to kExitRoom
+//   past it. A parked car or a car the player left counts too. A held car
+//   does not plan a detour.
+// So a car that stands still for good near a narrow bend closes that lane.
+// The cars that come to it wait at the stop line until they are far enough
+// from the camera to despawn. #246 tracks this.
+//
 // A corner inside a junction zone, or inside the zone of a bend at a node,
 // gets no bend zone of its own: that zone already makes the cars take turns.
 //
