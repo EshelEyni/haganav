@@ -502,8 +502,10 @@ std::vector<float> slopedShifts(std::span<const float> needed, std::span<const f
         for (std::size_t j = i; j < count && stations[j] - stations[i] <= kSolidPushHold; ++j) {
             shifts[j] = std::max(shifts[j], own);
         }
-        for (std::size_t j = i; j-- > 0 && stations[i] - stations[j] <= kSolidPushHold;) {
-            shifts[j] = std::max(shifts[j], own);
+        // Back the other way, from point i down to point 0. The index counts
+        // down from j = i + 1, so it stops at 0 without wrapping around.
+        for (std::size_t j = i + 1; j > 0 && stations[i] - stations[j - 1] <= kSolidPushHold; --j) {
+            shifts[j - 1] = std::max(shifts[j - 1], own);
         }
     }
     for (std::size_t i = 1; i < count; ++i) {
