@@ -121,13 +121,24 @@ float targetSpeed(std::span<const PathPoint> path, const PathProjection& here, f
 }
 
 // The pedals that move the car from `speed` toward `target`, and the wheel.
-DriveInput driveInput(float speed, float target, float steer) {
+// `pastStop` is true when the front bumper is already past the stop point.
+DriveInput driveInput(float speed, float target, float steer, bool pastStop) {
     if (target < kHoldTargetSpeed && speed <= kCarStopSpeed) {
         // Stop and stay stopped. The brake pedal alone would drive a car
         // this slow backward, so press both: then the brake only brakes.
         // "<=" matches stepCarMotion(), which reverses at kCarStopSpeed and
         // below.
         return {.throttle = 1.0F, .brake = 1.0F, .steer = steer, .handbrake = 0.0F};
+    }
+    if (pastStop) {
+        // The car is already past the point where it must stop. It is too
+        // close to what is ahead, or over its stop line. The pedal below
+        // eases off as the car slows: with a target of zero, it is less
+        // than full under 2.8 m/s. Then the car would roll on for longer.
+        // Here every bit of room counts, so brake fully. Once the car is
+        // down to kCarStopSpeed, the held stop above takes over. That is a
+        // full brake too, and it never drives the car backward.
+        return {.throttle = 0.0F, .brake = 1.0F, .steer = steer, .handbrake = 0.0F};
     }
     // Only one of the two can be above zero: the gas needs the car to be
     // slower than the target, and the brake needs it to be faster.
@@ -164,7 +175,7 @@ DriverCommand drivePath(const CarMotion& now, Vec2 position, std::span<const Pat
     const float steer = steerFor(wheelAngle, speed);
     const float target = std::min({targetSpeed(path, *here, speed, stopDistance),
                                    steerReachSpeed(wheelAngle), offLineSpeed(here->lateralError)});
-    const DriverCommand command{.input = driveInput(speed, target, steer),
+    const DriverCommand command{.input = driveInput(speed, target, steer, stopDistance < 0.0F),
                                 .lateralError = here->lateralError,
                                 .targetSpeed = target};
     // A last safety net: a huge but finite input can still overflow a

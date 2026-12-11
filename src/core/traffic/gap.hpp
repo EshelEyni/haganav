@@ -18,7 +18,8 @@
 // The speed rule: the car must always be able to stop kStandstillGap short
 // of that part, where it is now. The traffic passes gap - kStandstillGap to
 // the agent as its stop distance, and the driver (driver.hpp) slows down
-// for it at kComfortBrake.
+// for it at kComfortBrake. A car that is already closer than
+// kStandstillGap brakes fully until it stops.
 //
 // This is pure logic with no raylib and no Box2D.
 
