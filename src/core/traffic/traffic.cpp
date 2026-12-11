@@ -1270,15 +1270,24 @@ void Traffic::untieKnots(const Cars& cars, const TrafficSurroundings& around,
         return slot != nullptr && slot->agent && !slot->agent->stranded && !slot->detour &&
                !slot->yield;
     };
+    // A stuck car gives way by backing up. That only helps a car in front
+    // of it. A car that waits behind it, say in a queue in its lane, needs
+    // a way around it instead (see stillCar()).
+    const auto inFront = [&cars](const Slot& waiting, const Slot& stuck) {
+        const float heading = cars.heading(stuck.car);
+        const Vec2 forward{std::cos(heading), std::sin(heading)};
+        return dot(sub(cars.position(waiting.car), cars.position(stuck.car)), forward) > 0.0F;
+    };
     // 1. Each car counts how long it has been in a knot with the car it
-    // waits for: that car waits for it too, or is stuck. Two cars that wait
-    // for each other count the same steps. The counts use the waits of the
-    // last step, so the order of the slots does not matter.
+    // waits for: that car waits for it too, or is stuck with this car in
+    // front of it. Two cars that wait for each other count the same steps.
+    // The counts use the waits of the last step, so the order of the slots
+    // does not matter.
     for (Slot& slot : slots_) {
         slot.knotRetry = std::max(slot.knotRetry - 1, 0);
         const Slot* other = slot.waitCar ? slotOf(*slot.waitCar) : nullptr;
-        const bool knot =
-            free(&slot) && free(other) && (other->waitCar == slot.car || other->stuck);
+        const bool knot = free(&slot) && free(other) &&
+                          (other->waitCar == slot.car || (other->stuck && inFront(slot, *other)));
         slot.knotSteps = knot ? std::min(slot.knotSteps + 1, kKnotWaitSteps) : 0;
     }
     // 2. Untie each knot once.
@@ -1316,11 +1325,10 @@ bool Traffic::startYield(Slot& slot, const Slot& other, const Cars& cars,
     const float otherHeading = cars.heading(other.car);
     const PathRange theirSearch{.from = theirs.along - kSearchBehind,
                                 .to = theirs.along + kSearchAhead};
-    // The other car's way until it has driven kYieldPassed: the corridor of
-    // its gap keeping, and, if it is off its line, its sweep. Both reach
-    // kYieldPassed farther than it looks from where it stands now.
-    const GapCorridor corridor(theirs.path, otherAt, theirSearch,
-                               gapLookAhead(0.0F) + kYieldPassed);
+    // The other car's way: the corridor of its gap keeping, and, if it is
+    // off its line, its sweep until it has driven kYieldPassed (see
+    // kYieldPassed).
+    const GapCorridor corridor(theirs.path, otherAt, theirSearch, gapLookAhead(0.0F));
     std::vector<TurnedBox> sweep;
     if (offLine(other, cars)) {
         sweep = sweptBoxes(theirs.path, otherAt, otherHeading, theirSearch,
@@ -1446,6 +1454,16 @@ bool Traffic::stranded(std::size_t car) const {
 bool Traffic::onDetour(std::size_t car) const {
     const Slot* slot = slotOf(car);
     return slot != nullptr && slot->agent && slot->detour;
+}
+
+bool Traffic::inKnot(std::size_t car) const {
+    const Slot* slot = slotOf(car);
+    return slot != nullptr && slot->agent && slot->knotSteps > 0;
+}
+
+bool Traffic::yielding(std::size_t car) const {
+    const Slot* slot = slotOf(car);
+    return slot != nullptr && slot->agent && slot->yield;
 }
 
 bool Traffic::leftLane(std::size_t car) const {

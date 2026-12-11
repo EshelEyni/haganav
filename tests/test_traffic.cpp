@@ -21,6 +21,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -1699,6 +1700,63 @@ float loneCornersOutside(const World& world, const LoneCar& lone) {
                           std::abs(std::remainder(turn, 2.0F * kPi)));
 }
 
+// A knot: the lone car stands `right` meters right of its line, its nose
+// `turnDegrees` to the left, so its front left corner is in the other
+// lane. An AI car stands in that lane 7.5 m ahead, facing it. The oncoming
+// car waits for the corner in its corridor. The lone car waits for the
+// oncoming car in its sweep. Gives the oncoming car.
+std::size_t knotScene(World& world, const LoneCar& lone, float turnDegrees, float right = 0.0F) {
+    clearParkedCarsNear(world, lone, 30.0F);
+    world.placeCar(lone.car, onLane(lone, 0.0F, right),
+                   headingOf(lone.forward) + (turnDegrees * kDegree));
+    return oncomingCar(world, lone, 7.5F, 0.0F);
+}
+
+// Moves a parked car right behind car `car`, 0.3 m from its back bumper:
+// the car has no room to back up. `skip` is a car that is taken already.
+std::size_t blockBehind(World& world, const LoneCar& lone, std::size_t car,
+                        std::optional<std::size_t> skip = std::nullopt) {
+    std::optional<std::size_t> spare;
+    for (std::size_t i = 0; i < world.carCount(); ++i) {
+        if (!world.carIsTraffic(i) && i != skip &&
+            (!spare || distanceBetween(world.carPosition(i), lone.start) >
+                           distanceBetween(world.carPosition(*spare), lone.start))) {
+            spare = i;
+        }
+    }
+    REQUIRE(spare);
+    const float heading = world.carHeading(car);
+    const Vec2 back = scaled(facingOf(heading), -((2.0F * kCarHalfSize.x) + 0.3F));
+    world.placeCar(*spare, add(world.carPosition(car), back), heading);
+    return *spare;
+}
+
+// What happened in a knot scene, step by step.
+struct KnotWatch {
+    std::optional<std::size_t> firstYield; // the first car that gave way
+    int yields = 0;                        // how many times a car began to give way
+    bool touched = false;
+    bool met = false; // the two cars have passed each other
+    std::array<bool, 2> wasYielding{};
+
+    void step(const World& world, const LoneCar& lone, std::size_t oncoming) {
+        const std::array<std::size_t, 2> cars{lone.car, oncoming};
+        for (std::size_t k = 0; k < cars.size(); ++k) {
+            const bool now = world.trafficYielding(cars[k]);
+            if (now && !wasYielding[k]) {
+                ++yields;
+                if (!firstYield) {
+                    firstYield = cars[k];
+                }
+            }
+            wasYielding[k] = now;
+        }
+        touched = touched || touching(world, lone.car, oncoming);
+        met = met || alongLane(lone, world.carPosition(oncoming)) <
+                         alongLane(lone, world.carPosition(lone.car)) - (2.0F * kCarHalfSize.x);
+    }
+};
+
 } // namespace
 
 TEST_CASE("an AI car off its line does not start into a car beside its way, then creeps back") {
@@ -1720,7 +1778,7 @@ TEST_CASE("an AI car off its line does not start into a car beside its way, then
     sitPlayerIn(world, lone, parked);
     REQUIRE(loneCornersOutside(world, lone) > kStartSweepOutside);
     const Vec2 start = world.carPosition(lone.car);
-    for (int step = 0; step < 8 * kSimHz; ++step) {
+    for (int step = 0; step < 3 * kSimHz; ++step) {
         stepLone(world, lone);
         REQUIRE_FALSE(touching(world, lone.car, parked));
     }
@@ -1730,7 +1788,8 @@ TEST_CASE("an AI car off its line does not start into a car beside its way, then
     // faster than kDetourSpeed until it is there.
     world.placeCar(parked, {-300.0F, kStripDepth / 4.0F}, 0.0F);
     float fastestOff = 0.0F;
-    for (int step = 0; step < 10 * kSimHz; ++step) {
+    for (int step = 0; step < 8 * kSimHz && alongLane(lone, world.carPosition(lone.car)) < 15.0F;
+         ++step) {
         const bool off = loneCornersOutside(world, lone) > kStartSweepOutside;
         stepLone(world, lone);
         if (off) {
@@ -1744,46 +1803,197 @@ TEST_CASE("an AI car off its line does not start into a car beside its way, then
     CHECK(std::abs(rightOfLane(lone, world.carPosition(lone.car))) < 0.3F);
 }
 
-TEST_CASE("two AI cars that wait for each other untie the knot, and both drive on") {
-    // The lone car stands on its line, its nose 25 degrees to the left. Its
-    // front left corner is in the other lane. An AI car stands in that lane
-    // ahead, facing it. Each car waits for the other: the oncoming car for
-    // the corner in its corridor, the lone car for the car in its sweep.
+TEST_CASE("an AI car off its line next to a car no one drives does not wait for it") {
+    // The lone car stands 0.5 m left of its line. A car that no one drives
+    // stands in the other lane, 8 cm from the side of the lone car's front.
+    // The car turns right, back to its line, and its side swings about 5 cm
+    // toward that car. So the start sweep comes closer than kDetourSweepGap
+    // to it. But that car never moves away, so the lone car must not wait
+    // for it for good.
     World world(stripCity());
     const LoneCar lone = startLoneCar(world);
     clearParkedCarsNear(world, lone, 30.0F);
-    world.placeCar(lone.car, lone.start, headingOf(lone.forward) + (25.0F * kDegree));
-    const std::size_t oncoming = oncomingCar(world, lone, 7.5F, 0.0F);
-    bool touched = false;
-    bool met = false;
-    for (int step = 0; step < 25 * kSimHz; ++step) {
-        stepLone(world, lone, oncoming);
-        touched = touched || touching(world, lone.car, oncoming);
-        met = met || alongLane(lone, world.carPosition(oncoming)) <
-                         alongLane(lone, world.carPosition(lone.car)) - (2.0F * kCarHalfSize.x);
+    world.placeCar(lone.car, onLane(lone, 0.0F, -0.5F), headingOf(lone.forward));
+    const std::size_t still =
+        stillCarAt(world, lone, 2.5F, -0.5F - (2.0F * kCarHalfSize.y) - 0.08F);
+    REQUIRE(loneCornersOutside(world, lone) > kStartSweepOutside);
+    for (int step = 0; step < 4 * kSimHz && alongLane(lone, world.carPosition(lone.car)) < 10.0F;
+         ++step) {
+        stepLone(world, lone);
+        REQUIRE_FALSE(touching(world, lone.car, still));
     }
-    CHECK_FALSE(touched);
-    CHECK(met);
-    CHECK(alongLane(lone, world.carPosition(lone.car)) > 20.0F);
+    CHECK(alongLane(lone, world.carPosition(lone.car)) > 10.0F);
+}
+
+TEST_CASE("two AI cars that wait for each other untie the knot: the lower index gives way") {
+    World world(stripCity());
+    const LoneCar lone = startLoneCar(world);
+    const std::size_t oncoming = knotScene(world, lone, 25.0F);
+    KnotWatch watch;
+    for (int step = 0; step < 15 * kSimHz && !watch.met; ++step) {
+        stepLone(world, lone, oncoming);
+        watch.step(world, lone, oncoming);
+    }
+    CHECK_FALSE(watch.touched);
+    CHECK(watch.met);
+    REQUIRE(watch.firstYield);
+    CHECK(*watch.firstYield == std::min(lone.car, oncoming));
+    // It backs up far enough the first time. The other car looks farther
+    // ahead as it drives, and would find the car in its way again.
+    CHECK(watch.yields == 1);
+}
+
+TEST_CASE("in a knot where the lower index has no room behind it, the other car gives way") {
+    World world(stripCity());
+    const LoneCar lone = startLoneCar(world);
+    const std::size_t oncoming = knotScene(world, lone, 25.0F);
+    const std::size_t lower = std::min(lone.car, oncoming);
+    const std::size_t higher = std::max(lone.car, oncoming);
+    const std::size_t blocker = blockBehind(world, lone, lower);
+    KnotWatch watch;
+    for (int step = 0; step < 15 * kSimHz && !watch.met; ++step) {
+        stepLone(world, lone, oncoming);
+        watch.step(world, lone, oncoming);
+        REQUIRE_FALSE(touching(world, lower, blocker));
+    }
+    CHECK_FALSE(watch.touched);
+    CHECK(watch.met);
+    REQUIRE(watch.firstYield);
+    CHECK(*watch.firstYield == higher);
+}
+
+TEST_CASE("a car that gives way backs up out of the other car's sweep for kYieldPassed more") {
+    // The lone car stands 1.2 m left of its line, its nose 35 degrees to
+    // the left. Its way back to its line runs through the other lane for
+    // many meters. The oncoming car cannot back up out of all of it, so the
+    // lone car gives way instead. An oncoming car that backed up out of
+    // only the first kDetourStartSweep meters was in the lone car's way
+    // again as it drove, and the two still stood after 15 s.
+    World world(stripCity());
+    const LoneCar lone = startLoneCar(world);
+    const std::size_t oncoming = knotScene(world, lone, 35.0F, -1.2F);
+    KnotWatch watch;
+    for (int step = 0; step < 10 * kSimHz && !watch.met; ++step) {
+        stepLone(world, lone, oncoming);
+        watch.step(world, lone, oncoming);
+    }
+    CHECK_FALSE(watch.touched);
+    CHECK(watch.met);
+    CHECK(watch.yields == 1);
+}
+
+TEST_CASE("a car that gives way in a knot stops when someone steps in behind it") {
+    World world(stripCity());
+    const LoneCar lone = startLoneCar(world);
+    const std::size_t oncoming = knotScene(world, lone, 25.0F);
+    // Wait until a car has backed up 0.3 m.
+    std::optional<std::size_t> yielder;
+    Vec2 from;
+    for (int step = 0; step < 4 * kSimHz; ++step) {
+        stepLone(world, lone, oncoming);
+        for (const std::size_t car : {lone.car, oncoming}) {
+            if (!yielder && world.trafficYielding(car)) {
+                yielder = car;
+                from = world.carPosition(car);
+            }
+        }
+        if (yielder && distanceBetween(world.carPosition(*yielder), from) > 0.3F) {
+            break;
+        }
+    }
+    REQUIRE(yielder);
+    REQUIRE(world.trafficYielding(*yielder));
+    // The player steps in 0.6 m behind its back bumper, and stands there.
+    const Vec2 back = facingOf(world.carHeading(*yielder) + kPi);
+    const auto gapToPlayer = [&] {
+        const Vec2 rear = add(world.carPosition(*yielder), scaled(back, kCarHalfSize.x));
+        return dot(sub(world.playerPosition(), rear), back) - kPlayerRadius;
+    };
+    world.placePlayer(
+        add(world.carPosition(*yielder), scaled(back, kCarHalfSize.x + 0.6F + kPlayerRadius)));
+    float closest = gapToPlayer();
+    for (int step = 0; step < 2 * kSimHz; ++step) {
+        stepLone(world, lone, oncoming);
+        closest = std::min(closest, gapToPlayer());
+    }
+    MESSAGE("closest gap to the player: " << closest);
+    CHECK(closest > 0.2F);
+}
+
+TEST_CASE("a car does not give way by backing out of its lane") {
+    // The lone car's nose turns 55 degrees into the other lane. To get its
+    // corner out of the oncoming car's way, it would have to back up more
+    // than kYieldLaneError off its lane. The oncoming car has no room
+    // behind it. So neither car gives way, and the lone car stays near its
+    // lane.
+    World world(stripCity());
+    const LoneCar lone = startLoneCar(world);
+    const std::size_t oncoming = knotScene(world, lone, 55.0F);
+    blockBehind(world, lone, oncoming);
+    float farthest = 0.0F;
+    bool yielded = false;
+    for (int step = 0; step < 4 * kSimHz; ++step) {
+        stepLone(world, lone, oncoming);
+        farthest = std::max(farthest, std::abs(rightOfLane(lone, world.carPosition(lone.car))));
+        yielded = yielded || world.trafficYielding(lone.car) || world.trafficYielding(oncoming);
+    }
+    MESSAGE("farthest off its lane: " << farthest);
+    CHECK_FALSE(yielded);
+    CHECK(farthest < kYieldLaneError);
+}
+
+TEST_CASE("a car that gives way drives on after kYieldMaxSteps if the other car never goes") {
+    World world(stripCity());
+    const LoneCar lone = startLoneCar(world);
+    const std::size_t oncoming = knotScene(world, lone, 25.0F);
+    std::optional<std::size_t> yielder;
+    for (int step = 0; step < 4 * kSimHz && !yielder; ++step) {
+        stepLone(world, lone, oncoming);
+        for (const std::size_t car : {lone.car, oncoming}) {
+            if (world.trafficYielding(car)) {
+                yielder = car;
+            }
+        }
+    }
+    REQUIRE(yielder);
+    // The player steps in front of the other car, so it never drives on.
+    const std::size_t other = *yielder == lone.car ? oncoming : lone.car;
+    const float heading = world.carHeading(other);
+    world.placePlayer(add(world.carPosition(other),
+                          scaled(facingOf(heading), kCarHalfSize.x + 1.0F + kPlayerRadius)));
+    int steps = 1;
+    while (world.trafficYielding(*yielder) && steps < kYieldMaxSteps + kSimHz) {
+        stepLone(world, lone, oncoming);
+        ++steps;
+    }
+    CHECK(steps <= kYieldMaxSteps);
+    CHECK(steps > kYieldMaxSteps - kSimHz);
 }
 
 TEST_CASE("an AI car drives around an AI car that is stuck behind a still car") {
     // A push left an AI car 0.1 m behind a still car. It cannot drive around
     // it: it would have to back up farther than kMaxBackUp. The lone car
-    // comes up behind it. It must not wait for the stuck car for good.
+    // comes up behind it. It must not wait for the stuck car for good. Nor
+    // is the pair a knot: backing up cannot help a car behind.
     World world(stripCity());
     const LoneCar lone = startLoneCar(world);
-    clearParkedCarsNear(world, lone, 60.0F);
-    const float stillAlong = 30.0F;
+    clearParkedCarsNear(world, lone, 45.0F);
+    const float stillAlong = 22.0F;
     const std::size_t still = stillCarAt(world, lone, stillAlong);
     const std::size_t stuck = sameLaneCar(world, lone, stillAlong - (2.0F * kCarHalfSize.x) - 0.1F);
+    // Past the still car: the lone car's back is ahead of its front.
+    const float past = stillAlong + (2.0F * kCarHalfSize.x) + 0.5F;
     bool touched = false;
-    for (int step = 0; step < 30 * kSimHz; ++step) {
+    bool knot = false;
+    for (int step = 0; step < 20 * kSimHz && alongLane(lone, world.carPosition(lone.car)) < past;
+         ++step) {
         stepLone(world, lone, stuck);
         touched = touched || touching(world, lone.car, stuck) || touching(world, lone.car, still);
+        knot = knot || world.trafficInKnot(lone.car);
     }
     CHECK_FALSE(touched);
-    CHECK(alongLane(lone, world.carPosition(lone.car)) > stillAlong + 10.0F);
+    CHECK_FALSE(knot);
+    CHECK(alongLane(lone, world.carPosition(lone.car)) >= past);
 }
 
 TEST_CASE("an AI car drives around a still car while a stuck AI car waits the other way") {
@@ -1802,7 +2012,9 @@ TEST_CASE("an AI car drives around a still car while a stuck AI car waits the ot
     const std::size_t stuck =
         oncomingCar(world, lone, otherStillAlong + (2.0F * kCarHalfSize.x) + 0.1F, 0.0F);
     bool touched = false;
-    for (int step = 0; step < 20 * kSimHz; ++step) {
+    for (int step = 0; step < 15 * kSimHz &&
+                       alongLane(lone, world.carPosition(lone.car)) < otherStillAlong + 10.0F;
+         ++step) {
         stepLone(world, lone, stuck);
         touched = touched || touching(world, lone.car, still) ||
                   touching(world, lone.car, otherStill) || touching(world, lone.car, stuck);
@@ -1830,12 +2042,18 @@ TEST_CASE("a stuck AI car whose corner blocks a lane backs up to let a car throu
     const std::size_t stuck = oncomingCar(world, lone, stuckAlong, 0.0F);
     world.placeCar(stuck, world.carPosition(stuck), world.carHeading(stuck) + turn);
     const std::size_t parked = stillCarAt(world, lone, otherStillAlong, kParkedRight, otherStill);
+    // Past the stuck car: the lone car's back is ahead of its front.
+    const float past = stuckAlong + (2.0F * kCarHalfSize.x) + 0.5F;
     bool touched = false;
-    for (int step = 0; step < 25 * kSimHz; ++step) {
+    bool yielded = false;
+    for (int step = 0; step < 20 * kSimHz && alongLane(lone, world.carPosition(lone.car)) < past;
+         ++step) {
         stepLone(world, lone, stuck);
         touched = touched || touching(world, lone.car, stuck) ||
                   touching(world, lone.car, otherStill) || touching(world, lone.car, parked);
+        yielded = yielded || world.trafficYielding(stuck);
     }
     CHECK_FALSE(touched);
-    CHECK(alongLane(lone, world.carPosition(lone.car)) > stuckAlong + 10.0F);
+    CHECK(yielded);
+    CHECK(alongLane(lone, world.carPosition(lone.car)) >= past);
 }

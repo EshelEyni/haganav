@@ -210,16 +210,21 @@ inline constexpr float kStartSweepOutside = 0.25F; // meters
 // can drive around the other. A knot is one of these:
 // - Each car waits for the other: the other one is ahead of it, or in its
 //   sweep.
-// - One car waits for a stuck car, and cannot drive around it. For example,
-//   the stuck car is in its sweep.
+// - One car waits in front of a stuck car. For example, the stuck car's
+//   corner is in its way. A car that waits behind a stuck car, say in a
+//   queue in its lane, is not in a knot. Backing up cannot help it, so it
+//   drives around the stuck car instead.
 // After a car has waited kKnotWaitSteps in a knot, one car gives way: it
 // backs up (as before a detour, see kBackUpGap) until it is out of the
-// other car's way. That is the way the other car takes until it has driven
-// kYieldPassed: its corridor, and its sweep if it is off its line. A way
-// from where it stands now is not enough. The other car looks ahead again
-// as it drives, and a car beside its path may then be in the way again. The
-// car keeps kYieldSweepGap from that sweep. The sweep turns the car back to
-// its line a little sooner than the car does, so a car that kept only
+// other car's way. That is the corridor of the other car's gap keeping,
+// and its sweep if it is off its line. The corridor at rest already looks
+// 20 m ahead (kMinGapLookAhead), far past any car in a knot. But the sweep
+// starts where the car stands. So the car that gives way checks the sweep
+// until the other car has driven kYieldPassed. A sweep from where it stands
+// now is not enough. The other car sweeps again as it drives, and a car
+// that backed up too little was in its way again. The car also keeps
+// kYieldSweepGap from that sweep. The sweep turns the car back to its line
+// a little sooner than the car does, so a car that kept only
 // kDetourSweepGap stood in the way again. The car backs up in steps of
 // kYieldStep, and no more than kMaxBackUp. Its center may end at most
 // kYieldLaneError off its own path, or no farther off than it is now. Then
@@ -358,6 +363,10 @@ public:
     [[nodiscard]] bool stranded(std::size_t car) const;
     // True if the car drives a detour now, or backs up to start one.
     [[nodiscard]] bool onDetour(std::size_t car) const;
+    // True if the car waited in a knot in the last step (see kKnotWaitSteps).
+    [[nodiscard]] bool inKnot(std::size_t car) const;
+    // True if the car gives way in a knot now: it backs up, or waits.
+    [[nodiscard]] bool yielding(std::size_t car) const;
     // True if the car is not stranded, is more than kMaxLaneError off its
     // lane, and no touch excuses it (see kMaxLaneError).
     [[nodiscard]] bool leftLane(std::size_t car) const;

@@ -214,6 +214,10 @@ A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` ru
     for good (a parked car, a car the player left, a stranded AI car, or a stuck AI car: one that stands behind a still car
     and finds no way around it), or brings a stranded car back onto its lane.
     Two AI cars that block each other for good (a knot, `kKnotWaitSteps`) untie it: one backs up out of the other's way.
+    A knot is two cars that wait for each other, or a car that waits in front of a stuck AI car.
+    In the first kind, the car with the lower index tries first, then the other. In the second, the stuck car backs up.
+    A car that waits behind a stuck car is not in a knot. It drives around the stuck car.
+    A car that backs up stops if someone comes up behind it.
     Its center ends within `kYieldLaneError` (1 m) of its lane, or no farther off than it was.
   - No two AI cars that are not stranded touch ("AI cars N and M crashed").
     A car is excused for 3 s (`kCrashExcuseSteps`) after the player, the player's car,
