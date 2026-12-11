@@ -115,12 +115,11 @@ inline constexpr float kTrafficTouchMargin = 0.01F; // meters
 inline constexpr int kCrashExcuseSteps = 3 * kSimHz;
 
 // People can push an AI car too, and that is not the AI's fault either.
-// The limit (Cars::limitApproaches()) only keeps each person from walking
-// deep into a car. Even so, one person who presses on a standing car nudges
-// it along at about 0.2 m/s (#237). And the limit cannot stop the people
-// behind from pushing the front ones on. A crowd of about 13 people once
-// pushed a standing AI car 1.6 m back into the car behind it (#227).
-// Neither AI car drove into anything there.
+// A crowd of about 13 people once pushed a standing AI car 1.6 m back into
+// the car behind it (#227). Neither AI car drove into anything there. The
+// limit (Cars::limitApproaches()) now stops a person, a line or a crowd
+// from pushing a car (#237). But the player on foot can still push a
+// person into a car (#239).
 // So a pedestrian who touches an AI car excuses it too, but only for this
 // long. The touch is short on purpose. A person's brain sets their
 // velocity again in every step, so a push stops as soon as the people do.

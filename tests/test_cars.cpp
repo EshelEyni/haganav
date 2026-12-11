@@ -5,8 +5,12 @@
 #include "core/input.hpp"
 #include "core/map/parked_cars.hpp"
 #include "core/math.hpp"
+#include "core/people/pedestrian_size.hpp"
+#include "core/people/pedestrians.hpp"
+#include "core/people/walker.hpp"
 #include "core/physics_world.hpp"
 #include "core/player.hpp"
+#include "core/traffic/driver.hpp"
 #include "core/world.hpp"
 
 #include <doctest/doctest.h>
@@ -135,7 +139,8 @@ TEST_CASE("the player walks into a parked car for 3 s and the car barely moves")
             }
         }
         CHECK(touched);
-        CHECK(distanceBetween(start, world.carPosition(kNearCar)) < 0.05F);
+        // A person cannot push a car (#237). It moves 0 mm today.
+        CHECK(distanceBetween(start, world.carPosition(kNearCar)) < 0.01F);
         // The player stands at the car's side, not in it.
         CHECK(world.playerPosition().x > start.x + kCarHalfSize.y);
     }
@@ -919,6 +924,182 @@ TEST_CASE("limitApproaches gives limitApproach for each circle, in one pass") {
     CHECK(velocities[1].y > wanted[1].y);
     CHECK(velocities[2].x == wanted[2].x);
     CHECK(velocities[3].x == wanted[3].x);
+}
+
+TEST_CASE("limitApproaches stops a circle at the back of one that leans on a car") {
+    PhysicsWorld physics;
+    Cars cars;
+    addTwoParkedAndPool(physics, cars, 1);
+    constexpr float kRadius = 0.3F;
+    constexpr float kTouching = 2.0F * kRadius; // from center to center
+    // A line of circles east of car 0, all heading west, into the car. The
+    // gaps between them, from the car back: 0, 5 mm, 4 cm, 5 mm, 4 cm and
+    // 5 mm. Each moves 10 cm in one step at 6 m/s, but only 1.7 cm at 1 m/s.
+    std::vector<Vec2> centers{{kCarHalfSize.x + kRadius, 0.0F}};
+    for (const float gap : {0.005F, 0.04F, 0.005F, 0.04F, 0.005F}) {
+        centers.push_back({centers.back().x + kTouching + gap, 0.0F});
+    }
+    // The first also heads north, along the car's end. The fifth is slow.
+    std::vector<Vec2> velocities{{-6.0F, 3.0F}, {-6.0F, 0.0F}, {-6.0F, 0.0F},
+                                 {-6.0F, 0.0F}, {-1.0F, 0.0F}, {-6.0F, 0.0F}};
+    cars.limitApproaches(centers, kRadius, velocities, kStep);
+
+    // The first may not go into the car, but it may slide along it.
+    CHECK(velocities[0].x == doctest::Approx(0.0F));
+    CHECK(velocities[0].y == doctest::Approx(3.0F));
+    // The first leans on the car, so the second may only close its 5 mm.
+    CHECK(velocities[1].x == doctest::Approx(-0.005F / kStep));
+    // The second leans on the first, so it stops the third the same way.
+    CHECK(velocities[2].x == doctest::Approx(-0.04F / kStep));
+    // The third can reach the second in this step, so it leans too. Then
+    // the fourth may only close its 5 mm to the third.
+    CHECK(velocities[3].x == doctest::Approx(-0.005F / kStep));
+    // The slow fifth cannot reach the fourth in this step. It needs no cut,
+    // and it does not lean. So nothing stops the sixth.
+    CHECK(velocities[4].x == -1.0F);
+    CHECK(velocities[5].x == -6.0F);
+
+    // With no car, nobody leans, and nobody is slowed.
+    const Cars none;
+    std::vector<Vec2> unlimited(centers.size(), Vec2{-6.0F, 0.0F});
+    none.limitApproaches(centers, kRadius, unlimited, kStep);
+    for (const Vec2 v : unlimited) {
+        CHECK(v.x == -6.0F);
+    }
+
+    // A circle that is not a number keeps its velocity, and it changes
+    // nothing for the others.
+    const std::vector<Vec2> withBroken{centers[0], {kNaN, kNaN}, centers[1]};
+    std::vector<Vec2> moves(withBroken.size(), Vec2{-6.0F, 0.0F});
+    cars.limitApproaches(withBroken, kRadius, moves, kStep);
+    CHECK(moves[0].x == doctest::Approx(0.0F));
+    CHECK(moves[1].x == -6.0F);
+    CHECK(moves[2].x == doctest::Approx(-0.005F / kStep));
+}
+
+namespace {
+
+// What happened while people walked into a standing car (see walkIntoCar()).
+struct CarPush {
+    float carMoved = 0.0F;   // how far the car's center moved, in meters
+    float closestGap = 0.0F; // the closest any person came to the car, in meters
+    float deepest = 0.0F;    // the deepest any person sank into the car, in meters
+};
+
+// People walk west into the nose of a standing car for `seconds` (#237).
+// The car stands at the origin, nose east. With `held`, it is an AI car
+// whose driver holds it still with both pedals (kHoldStop). Otherwise it
+// is a parked car with its parking brake on. Each person starts at a spot
+// in `starts` and walks west at `speed`. Each step goes as in World: the
+// car gets its pedals or its brake, the limit cuts the people's
+// velocities, and then Box2D moves everyone.
+CarPush walkIntoCar(bool held, std::span<const Vec2> starts, float speed, float seconds) {
+    PhysicsWorld physics;
+    Cars cars;
+    std::vector<Cars::Driver> drivers;
+    if (held) {
+        cars.addTrafficPool(physics, 1, kRestSpot);
+        REQUIRE(cars.activate(physics, 0, {0.0F, 0.0F}, 0.0F, 1));
+        drivers.push_back({.car = 0, .input = kHoldStop});
+    } else {
+        cars.add(physics,
+                 std::vector{ParkedCar{.center = {0.0F, 0.0F}, .heading = 0.0F, .look = 1}});
+    }
+    std::vector<b2BodyId> people;
+    for (const Vec2 start : starts) {
+        // The same body that Pedestrians gives each person.
+        const b2BodyId body = physics.addDynamicCircle(start, kPedestrianRadius, kPedestrianDensity,
+                                                       BodyStart::Awake);
+        physics.setSafetyFactor(body, kPlayerSafetyFactor);
+        people.push_back(body);
+    }
+    std::vector<Vec2> centers(people.size());
+    std::vector<Vec2> velocities(people.size());
+    CarPush push{.closestGap = std::numeric_limits<float>::infinity()};
+    const int steps = static_cast<int>(seconds * static_cast<float>(kSimHz));
+    for (int step = 0; step < steps; ++step) {
+        cars.beforeStep(physics, kStep, drivers);
+        for (std::size_t k = 0; k < people.size(); ++k) {
+            centers[k] = physics.position(people[k]);
+            velocities[k] = {-speed, 0.0F};
+        }
+        cars.limitApproaches(centers, kPedestrianRadius, velocities, kStep);
+        for (std::size_t k = 0; k < people.size(); ++k) {
+            physics.setVelocity(people[k], velocities[k]);
+        }
+        physics.step(kStep);
+        cars.afterStep(physics);
+        const TurnedBox box{cars.position(0), kCarHalfSize, cars.heading(0)};
+        for (const b2BodyId body : people) {
+            const Vec2 at = physics.position(body);
+            push.closestGap = std::min(push.closestGap, distanceToBox(at, box) - kPedestrianRadius);
+            push.deepest = std::max(push.deepest, cars.overlapDepth(at, kPedestrianRadius));
+        }
+    }
+    push.carMoved = std::hypot(cars.position(0).x, cars.position(0).y);
+    return push;
+}
+
+// A start `row` places east of the car's nose, `y` meters north of its
+// middle. The first row is 30 cm from the nose. The rows are 2 cm apart.
+Vec2 inFront(int row, float y) {
+    const float spacing = (2.0F * kPedestrianRadius) + 0.02F;
+    return {kCarHalfSize.x + kPedestrianRadius + 0.3F + (static_cast<float>(row) * spacing), y};
+}
+
+// The fastest walk a person may have, and the run of a person who flees.
+constexpr std::array<float, 2> kPushSpeeds{kPedestrianMinWalkSpeed + kPedestrianWalkSpeedRange,
+                                           kPedestrianRunSpeed};
+
+} // namespace
+
+TEST_CASE("one person who walks into a standing car for 5 s does not move it") {
+    for (const bool held : {true, false}) {
+        for (const float speed : kPushSpeeds) {
+            // Into the middle of the nose, near its corner, and onto the
+            // corner itself, where the person slides off along the side.
+            for (const float y : {0.0F, 0.7F, 1.1F}) {
+                CAPTURE(held);
+                CAPTURE(speed);
+                CAPTURE(y);
+                const std::array<Vec2, 1> one{inFront(0, y)};
+                const CarPush push = walkIntoCar(held, one, speed, 5.0F);
+                CHECK(push.closestGap < 0.01F); // they reached the car
+                CHECK(push.carMoved < 0.01F);
+                CHECK(push.deepest < 0.005F);
+            }
+        }
+    }
+}
+
+TEST_CASE("a line or a crowd of people who walk into a standing car do not move it") {
+    // Found in #237: a second person walked into the back of one who stood
+    // at an AI car's nose, and pushed them and the car along at 0.2 m/s.
+    // In #227 a crowd of about 13 people pushed an AI car 1.6 m.
+    std::vector<Vec2> line;
+    for (int row = 0; row < 3; ++row) {
+        line.push_back(inFront(row, 0.0F));
+    }
+    std::vector<Vec2> crowd;
+    for (int row = 0; row < 4; ++row) {
+        for (const float y : {-0.62F, 0.0F, 0.62F}) {
+            crowd.push_back(inFront(row, y));
+        }
+    }
+    const std::array<std::span<const Vec2>, 2> groups{line, crowd};
+    for (const bool held : {true, false}) {
+        for (const float speed : kPushSpeeds) {
+            for (const std::span<const Vec2> people : groups) {
+                CAPTURE(held);
+                CAPTURE(speed);
+                CAPTURE(people.size());
+                const CarPush push = walkIntoCar(held, people, speed, 3.0F);
+                CHECK(push.closestGap < 0.01F);
+                CHECK(push.carMoved < 0.01F);
+                CHECK(push.deepest < 0.005F);
+            }
+        }
+    }
 }
 
 namespace {

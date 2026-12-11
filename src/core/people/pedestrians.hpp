@@ -123,8 +123,9 @@ public:
     // or the player. A new person must keep clear of all of them.
     using Blocked = std::function<bool(Vec2 center, float radius)>;
     // Another test the world passes in. It slows the velocities that would
-    // take a person into a car: a person cannot push a car. velocities[k]
-    // belongs to the person at centers[k] (see Cars::limitApproaches()).
+    // take a person into a car, or into someone who leans on a car: people
+    // cannot push a car. velocities[k] belongs to the person at centers[k]
+    // (see Cars::limitApproaches()).
     using LimitMoves =
         std::function<void(std::span<const Vec2> centers, std::span<Vec2> velocities)>;
 
