@@ -343,12 +343,14 @@ public:
     using SolidTest = std::function<bool(const TurnedBox& box)>;
 
     // Builds the city's lanes (buildLanes()), which keep clear of `parked`,
-    // and the routes over them (Routes). AI cars appear on the lanes of
-    // spawnEdges(). `pool` lists the car index of every traffic slot
-    // (Cars::trafficCars()). The traffic copies what it needs, so the map
-    // and the lists may go away afterward.
+    // and the routes over them (Routes). The routes' paths keep clear of the
+    // solids that `touchesSolid` finds (clearOfSolids()). AI cars appear on
+    // the lanes of spawnEdges(). `pool` lists the car index of every traffic
+    // slot (Cars::trafficCars()). The traffic copies what it needs, so the
+    // map and the lists may go away afterward. The test is kept, so what it
+    // reads must outlive the traffic.
     Traffic(const CityMap& map, std::span<const ParkedCar> parked,
-            std::span<const std::size_t> pool);
+            std::span<const std::size_t> pool, SolidTest touchesSolid = {});
 
     // True if the city has a lane in spawnEdges(), so AI cars can appear
     // somewhere.

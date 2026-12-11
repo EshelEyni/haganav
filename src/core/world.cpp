@@ -170,9 +170,13 @@ World::World(const CityMap& map, const CityProps& props)
     cars_.add(physics_, parked);
     // The traffic pool comes after them. Its cars wait, turned off, at the
     // south-west corner. Nothing touches them there, and nothing draws them.
-    // The traffic's lanes keep clear of the parked cars. It adds no bodies.
+    // The traffic's lanes keep clear of the parked cars, and its paths keep
+    // clear of the buildings and walls. It adds no bodies. The traffic keeps
+    // the solid test. That is safe: a World can never move (its PhysicsWorld
+    // cannot), and traffic_ is destroyed before solids_.
     cars_.addTrafficPool(physics_, kMaxTrafficCars, areaMin_);
-    traffic_.emplace(map, parked, cars_.trafficCars());
+    traffic_.emplace(map, parked, cars_.trafficCars(),
+                     [this](const TurnedBox& box) { return carTouchesSolid(box); });
 
     // The player starts on the sidewalk closest to the city center (the map
     // origin, or as close as the bounds allow). Cars park in the road, not

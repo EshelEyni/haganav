@@ -219,6 +219,10 @@ A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` ru
     A car on a detour (`detour.hpp`) is measured from its detour. A detour takes a car around a car that stands still
     for good (a parked car, a car the player left, a stranded AI car, or a stuck AI car: one that stands behind a still car
     and finds no way around it), or brings a stranded car back onto its lane.
+    A car's lane is measured as its path. The path moves to the side where a building, a garden wall or the city edge
+    comes closer than half a car plus `kSolidClearance` (0.3 m), by up to `kMaxSolidPush` (2 m), so cars do not scrape it
+    (`clearOfSolids()` in `routes.hpp`, #260). The path's ends never move. To count the city's lane and turn paths that
+    still come that close, run `haganav_tests --no-skip --test-case="*close to a building*"`.
     Two AI cars that block each other for good (a knot, `kKnotWaitSteps`) untie it: one backs up out of the other's way.
     A knot is two cars that wait for each other, or a car that waits in front of a stuck AI car.
     In the first kind, the car with the lower index tries first, then the other. In the second, the stuck car backs up.

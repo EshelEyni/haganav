@@ -269,9 +269,9 @@ GridIndex<Traffic::NodeCell> Traffic::nodeGrid(std::span<const Vec2> nodes) {
 }
 
 Traffic::Traffic(const CityMap& map, std::span<const ParkedCar> parked,
-                 std::span<const std::size_t> pool)
-    : routes_(map, buildLanes(map, parked, kCarHalfSize)), zones_(map, routes_),
-      spawnLines_(findSpawnLines(routes_)), nodes_(nodeGrid(map.graph.nodes)),
+                 std::span<const std::size_t> pool, SolidTest touchesSolid)
+    : routes_(map, buildLanes(map, parked, kCarHalfSize), std::move(touchesSolid)),
+      zones_(map, routes_), spawnLines_(findSpawnLines(routes_)), nodes_(nodeGrid(map.graph.nodes)),
       carGrid_(GrowingBox{map.city.boundsMin, map.city.boundsMax}) {
     slots_.reserve(pool.size());
     for (const std::size_t car : pool) {
