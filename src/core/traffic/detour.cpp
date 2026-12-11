@@ -5,6 +5,7 @@
 #include "core/map/mesh_helpers.hpp"
 #include "core/map/prop_geometry.hpp"
 #include "core/math.hpp"
+#include "core/traffic/driver.hpp"
 #include "core/traffic/path.hpp"
 
 #include <algorithm>
@@ -174,6 +175,38 @@ OffsetShape rejoinShape(float along, float lateral, float hold) {
             .offset = lateral,
             .fallStart = fallStart,
             .end = fallStart + fallLength(lateral)};
+}
+
+std::vector<TurnedBox> sweptBoxes(std::span<const PathPoint> path, Vec2 position, float heading,
+                                  PathRange search, float distance) {
+    std::vector<TurnedBox> boxes{{position, kCarHalfSize, heading}};
+    // The wheel never turns farther than this, so the car turns no tighter.
+    const float maxCurvature = std::tan(kCarMaxSteerAngle) / kCarWheelbase;
+    const int steps = static_cast<int>(std::ceil(distance / kSweepStep));
+    for (int step = 0; step < steps; ++step) {
+        const std::optional<PathProjection> here = closestOnPath(path, position, search);
+        if (!here) {
+            break;
+        }
+        // Pure pursuit, as in pursuitWheelAngle() (driver.cpp): the arc that
+        // leaves along the nose and passes through the goal point.
+        const Vec2 goal = pointAlongPath(path, here->distance + kMinLookAhead);
+        const Vec2 toGoal = sub(goal, position);
+        const Vec2 nose{std::cos(heading), std::sin(heading)};
+        const float alpha =
+            std::atan2((nose.x * toGoal.y) - (nose.y * toGoal.x), dot(nose, toGoal));
+        const float curvature =
+            std::clamp(2.0F * std::sin(alpha) / kMinLookAhead, -maxCurvature, maxCurvature);
+        // Half the turn before the move and half after it: the move then
+        // follows the arc's chord, which is close to the arc itself.
+        heading += 0.5F * curvature * kSweepStep;
+        position = add(position, scaled(Vec2{std::cos(heading), std::sin(heading)}, kSweepStep));
+        heading += 0.5F * curvature * kSweepStep;
+        boxes.push_back({position, kCarHalfSize, heading});
+        // The next spot is near this one.
+        search = {.from = here->distance - kSweepStep, .to = here->distance + (2.0F * kSweepStep)};
+    }
+    return boxes;
 }
 
 } // namespace haganav::core

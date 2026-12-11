@@ -191,4 +191,27 @@ struct PathExtent {
 // offset for `hold` meters, and then steers back onto the path.
 [[nodiscard]] OffsetShape rejoinShape(float along, float lateral, float hold);
 
+// --- The car's own sweep ------------------------------------------------------------
+
+// A detour's checks look along the moved path, with boxes that face along
+// it. But a car may point away from the path when it starts: a stranded car
+// up to kMaxRejoinDegrees. It cannot turn on the spot. It drives on along
+// its nose while it turns, so its corners swing out of the path's corridor
+// first (#236 review). sweptBoxes() follows the car as the driver steers
+// it, so a check also sees that swing.
+
+// The model moves the car this far in each step.
+inline constexpr float kSweepStep = 0.25F; // meters
+
+// The boxes of a car that starts at `position`, facing `heading`, and drives
+// `distance` meters along `path`. It steers as the driver does at a crawl:
+// pure pursuit toward the point kMinLookAhead ahead on the path
+// (driver.hpp), with the wheel at most kCarMaxSteerAngle. The model is the
+// bicycle model of core/car.hpp, with no slip. There is a box every
+// kSweepStep meters. The first one is where the car stands now. `search` is
+// where the car's spot on the path may be at the start (see
+// closestOnPath()). If the model loses the path, the boxes stop there.
+[[nodiscard]] std::vector<TurnedBox> sweptBoxes(std::span<const PathPoint> path, Vec2 position,
+                                                float heading, PathRange search, float distance);
+
 } // namespace haganav::core

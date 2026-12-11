@@ -157,6 +157,22 @@ inline constexpr float kBackUpSpeed = 1.0F; // meters per second
 inline constexpr float kBackUpPedal = 0.3F;
 inline constexpr float kBackUpDone = 0.2F; // meters
 
+// The car's own sweep (sweptBoxes() in detour.hpp) guards every move of a
+// detour. A car starts a detour, a rejoin, or the drive off after it backs
+// up only when its sweep over the next kDetourStartSweep meters keeps
+// kDetourSweepGap to every other car and every person, and touches no
+// solid. The sweep covers the turn from the car's heading onto the moved
+// path. On the way, the car looks kDetourHoldSweep meters ahead along its
+// sweep in each step. If that would come within kDetourSweepGap of a car or
+// a person, it stops and waits. The gap is small on purpose: a car on its
+// lane keeps only about 0.25 m to the cars parked at the curb.
+inline constexpr float kDetourStartSweep = 8.0F; // meters
+inline constexpr float kDetourHoldSweep = 3.0F;  // meters
+inline constexpr float kDetourSweepGap = 0.05F;  // meters
+// A stranded car came to rest after a crash, often right next to another
+// car. It starts back only once it has kDetourStartGap all around it now.
+inline constexpr float kDetourStartGap = 0.2F; // meters
+
 // The edges where AI cars may appear: the usable edges (Routes::usable())
 // in the largest group of lanes where a car can drive from any lane to any
 // other. Graph books call such a group "strongly connected". A car that
@@ -417,10 +433,28 @@ private:
     [[nodiscard]] static bool roomBehind(const Slot& slot, const Cars& cars,
                                          const TrafficSurroundings& around,
                                          const SolidTest& touchesSolid, float distance);
-    // One step of a car that backs up to the start of its detour. Static,
-    // like roomBehind(): it only changes the slot it is given.
-    static DriveInput backUp(Slot& slot, const PhysicsWorld& physics, const Cars& cars,
-                             const TrafficSurroundings& around, const SolidTest& touchesSolid);
+    // One step of a car that backs up to the start of its detour.
+    DriveInput backUp(Slot& slot, const PhysicsWorld& physics, const Cars& cars,
+                      const TrafficSurroundings& around, const SolidTest& touchesSolid);
+    // A car's sweep (sweptBoxes()) to check: from `position` and `heading`,
+    // along `path` for `distance` meters. `along` is near the car's spot
+    // on the path. The boxes after the first must keep `gap`. The first box
+    // is where the car stands now. It must keep `nowGap`, if there is one.
+    struct Sweep {
+        std::span<const PathPoint> path;
+        Vec2 position;
+        float heading = 0.0F;
+        float along = 0.0F;
+        float distance = 0.0F;
+        float gap = 0.0F;
+        std::optional<float> nowGap;
+    };
+    // True if the sweep comes too close to another car, the player on foot
+    // or a pedestrian. With `touchesSolid`, a box that touches a solid
+    // counts as well.
+    [[nodiscard]] bool sweepTouches(const Slot& slot, const Cars& cars,
+                                    const TrafficSurroundings& around, const Sweep& sweep,
+                                    const SolidTest* touchesSolid);
 
     // True if `p` is closer than kTrafficNodeClearance to a graph node.
     [[nodiscard]] bool nearNode(Vec2 p) const;

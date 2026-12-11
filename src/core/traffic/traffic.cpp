@@ -412,6 +412,21 @@ void Traffic::drive(const PhysicsWorld& physics, const Cars& cars,
         if (car.held) {
             stopDistance = std::min(stopDistance, car.toLine); // stop at the stop line
         }
+        // On a detour, the car looks at where its body will be in the next
+        // few meters. Its corners may swing wide of its path. If they would
+        // touch someone, it waits.
+        if (slot.detour && slot.agent->detourEnd &&
+            sweepTouches(slot, cars, around,
+                         {.path = slot.agent->path,
+                          .position = position,
+                          .heading = now.heading,
+                          .along = slot.agent->along,
+                          .distance = kDetourHoldSweep,
+                          .gap = kDetourSweepGap},
+                         nullptr)) {
+            drivers.push_back({.car = slot.car, .input = kHoldStop});
+            continue;
+        }
         const DriveInput input = stepAgent(*slot.agent, routes_, now, position, stopDistance);
         if (slot.detour && slot.agent->detourEnd) {
             // Other cars may use the part of the way that the car is past.
@@ -844,6 +859,23 @@ bool Traffic::planPass(Slot& slot, const PhysicsWorld& physics, const Cars& cars
         if (!detour || (backs && !roomBehind(slot, cars, around, touchesSolid, backUp))) {
             continue;
         }
+        // The car's own sweep, from where it starts to drive forward: here,
+        // or where it is once it has backed up straight.
+        const Vec2 here = cars.position(slot.car);
+        const float heading = cars.heading(slot.car);
+        const Vec2 from =
+            backs ? sub(here, scaled(Vec2{std::cos(heading), std::sin(heading)}, backUp)) : here;
+        if (sweepTouches(slot, cars, around,
+                         {.path = moved,
+                          .position = from,
+                          .heading = heading,
+                          .along = backs ? shape.start : agent.along,
+                          .distance = kDetourStartSweep,
+                          .gap = kDetourSweepGap,
+                          .nowGap = kDetourSweepGap},
+                         &touchesSolid)) {
+            continue;
+        }
         if (backs) {
             // The agent gets the moved path once the car is back at its
             // start (see backUp()).
@@ -878,26 +910,26 @@ bool Traffic::planRejoin(Slot& slot, const PhysicsWorld& physics, const Cars& ca
         !(headingError(agent.path, here->distance, heading) <= kMaxRejoinHeading)) {
         return false;
     }
-    // A car that touches another car stays put. Once it is back on the
-    // road, a touch with an AI car would count as a crash.
-    const TurnedBox touch{
-        position,
-        {kCarHalfSize.x + kTrafficTouchMargin, kCarHalfSize.y + kTrafficTouchMargin},
-        heading};
-    nearbyCars_.clear();
-    carGrid_.carsNear(GrowingBox{position, position}.grown(2.0F * lengthOf(kCarHalfSize)),
-                      nearbyCars_);
-    for (const std::size_t i : nearbyCars_) {
-        if (i != slot.car && boxTouchesBox(touch, carBox(cars, i))) {
-            return false;
-        }
-    }
     for (const float hold : kRejoinHolds) {
         const OffsetShape shape = rejoinShape(here->distance, here->lateralError, hold);
         std::vector<PathPoint> moved = offsetPath(agent.path, shape);
         std::optional<Detour> detour =
             clearDetour(slot, physics, cars, around, touchesSolid, moved, shape.start, shape.end);
-        if (!detour) {
+        // The car points up to kMaxRejoinDegrees off its path. While it
+        // turns back, its corners swing out of the corridor that
+        // clearDetour() checks. Its own sweep covers that swing. The sweep's
+        // first box is the car itself: a car that stands next to another
+        // car waits until it has room. Once it is back on the road, a touch
+        // with an AI car would count as a crash.
+        if (!detour || sweepTouches(slot, cars, around,
+                                    {.path = moved,
+                                     .position = position,
+                                     .heading = heading,
+                                     .along = here->distance,
+                                     .distance = kDetourStartSweep,
+                                     .gap = kDetourSweepGap,
+                                     .nowGap = kDetourStartGap},
+                                    &touchesSolid)) {
             continue;
         }
         // Back on the road. The moved path runs right through the car, so
@@ -1048,8 +1080,22 @@ DriveInput Traffic::backUp(Slot& slot, const PhysicsWorld& physics, const Cars& 
     const Vec2 velocity = cars.velocity(physics, slot.car);
     if (agent.along <= detour.backTo + kBackUpDone) {
         // Far enough back. Once the car stands still, it drives the moved
-        // path from here.
+        // path from here, if its sweep is still clear. If not, it gives up
+        // on this detour. From here it may find another one later.
         if (lengthOf(velocity) <= kCarStopSpeed) {
+            if (sweepTouches(slot, cars, around,
+                             {.path = detour.path,
+                              .position = cars.position(slot.car),
+                              .heading = cars.heading(slot.car),
+                              .along = detour.backTo,
+                              .distance = kDetourStartSweep,
+                              .gap = kDetourSweepGap,
+                              .nowGap = kDetourSweepGap},
+                             &touchesSolid)) {
+                slot.detour.reset();
+                slot.detourRetry = kDetourRetrySteps;
+                return kHoldStop;
+            }
             agent.path = std::move(detour.path);
             detour.path.clear();
             agent.detourEnd = detour.end;
@@ -1067,6 +1113,53 @@ DriveInput Traffic::backUp(Slot& slot, const PhysicsWorld& physics, const Cars& 
     // backward. At kBackUpSpeed it lets go and rolls.
     const float backward = -forwardSpeed(velocity, cars.heading(slot.car));
     return backward < kBackUpSpeed ? DriveInput{.brake = kBackUpPedal} : DriveInput{};
+}
+
+bool Traffic::sweepTouches(const Slot& slot, const Cars& cars, const TrafficSurroundings& around,
+                           const Sweep& sweep, const SolidTest* touchesSolid) {
+    const std::vector<TurnedBox> boxes = sweptBoxes(
+        sweep.path, sweep.position, sweep.heading,
+        {.from = sweep.along - kSearchBehind, .to = sweep.along + kSearchAhead}, sweep.distance);
+    // Without a `nowGap`, the first box (the car as it stands) is left out.
+    const std::span<const TurnedBox> all{boxes};
+    const std::span<const TurnedBox> counted = sweep.nowGap || all.empty() ? all : all.subspan(1);
+    if (counted.empty()) {
+        return false;
+    }
+    if (touchesSolid != nullptr && std::ranges::any_of(counted, *touchesSolid)) {
+        return true;
+    }
+    // Each box, grown by its gap: the room the car needs.
+    std::vector<TurnedBox> roomy;
+    roomy.reserve(counted.size());
+    GrowingBox bounds;
+    for (std::size_t k = 0; k < counted.size(); ++k) {
+        const TurnedBox& box = counted[k];
+        const float gap = k == 0 && sweep.nowGap ? *sweep.nowGap : sweep.gap;
+        roomy.push_back({box.center, {box.halfSize.x + gap, box.halfSize.y + gap}, box.heading});
+        for (const Vec2 corner : boxCorners(roomy.back())) {
+            bounds.add(corner);
+        }
+    }
+    nearbyCars_.clear();
+    carGrid_.carsNear(bounds.grown(lengthOf(kCarHalfSize)), nearbyCars_);
+    for (const std::size_t i : nearbyCars_) {
+        if (i == slot.car) {
+            continue;
+        }
+        const TurnedBox other = carBox(cars, i);
+        if (std::ranges::any_of(
+                roomy, [&other](const TurnedBox& box) { return boxTouchesBox(box, other); })) {
+            return true;
+        }
+    }
+    const auto touches = [&roomy](const TrafficPerson& person) {
+        return std::ranges::any_of(roomy, [&person](const TurnedBox& box) {
+            return circleTouchesBox(person.position, person.radius, box);
+        });
+    };
+    return (!around.playerCar && touches(around.player)) ||
+           std::ranges::any_of(around.pedestrians, touches);
 }
 
 bool Traffic::nearNode(Vec2 p) const {

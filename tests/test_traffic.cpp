@@ -1253,10 +1253,13 @@ TEST_CASE("a stranded AI car in view drives back onto its lane") {
         stepLone(world, lone);
     }
     // A knock moves the car 2.5 m to the left, into the other lane, and
-    // turns it a little. Its driver gives up: it is stranded.
+    // turns its nose a little back toward its lane. Its driver gives up: it
+    // is stranded. (A nose turned the other way would point at a car parked
+    // at the far curb, about 5 cm from the car's side. Then the car must
+    // wait: see the swing test below.)
     const Vec2 at = world.carPosition(lone.car);
     const Vec2 knocked = onLane(lone, alongLane(lone, at), -2.5F);
-    world.placeCar(lone.car, knocked, headingOf(lone.forward) + 0.2F);
+    world.placeCar(lone.car, knocked, headingOf(lone.forward) - 0.2F);
     stepLone(world, lone);
     REQUIRE(world.trafficStranded(lone.car));
 
@@ -1275,4 +1278,248 @@ TEST_CASE("a stranded AI car in view drives back onto its lane") {
     CHECK_FALSE(world.trafficOnDetour(lone.car));
     CHECK(std::abs(rightOfLane(lone, world.carPosition(lone.car))) < 0.3F);
     CHECK(alongLane(lone, world.carPosition(lone.car)) > alongLane(lone, knocked) + 20.0F);
+}
+
+// --- Detour safety (#236 review) ---------------------------------------------------
+
+namespace {
+
+// A parked car moved into the lone car's lane, `along` meters ahead of its
+// start and `right` meters to the right. No one drives it, so it stands
+// still for good. `skip` is a car that is taken already.
+std::size_t stillCarAt(World& world, const LoneCar& lone, float along, float right = 0.0F,
+                       std::optional<std::size_t> skip = std::nullopt) {
+    std::optional<std::size_t> spare;
+    for (std::size_t i = 0; i < world.carCount(); ++i) {
+        if (!world.carIsTraffic(i) && i != skip &&
+            (!spare || distanceBetween(world.carPosition(i), lone.start) >
+                           distanceBetween(world.carPosition(*spare), lone.start))) {
+            spare = i;
+        }
+    }
+    REQUIRE(spare);
+    world.placeCar(*spare, onLane(lone, along, right), headingOf(lone.forward));
+    return *spare;
+}
+
+// An AI car on the south street's other lane, `ahead` meters ahead of the
+// lone car's start. It comes toward the lone car at `speed`. The south
+// street's lanes are edge 0 (east) and edge 1 (west). Each starts at the
+// street's far end, so a station is how far the car is from there.
+std::size_t oncomingCar(World& world, const LoneCar& lone, float ahead, float speed) {
+    const bool east = lone.forward.x > 0.0F;
+    const float station = kStripHalf - (east ? lone.start.x : -lone.start.x) - ahead;
+    const std::optional<std::size_t> car = world.startTrafficCar(east ? 1 : 0, station, 11U);
+    REQUIRE(car);
+    const Vec2 toward{-lone.forward.x * speed, -lone.forward.y * speed};
+    world.placeCar(*car, world.carPosition(*car), world.carHeading(*car), toward);
+    return *car;
+}
+
+// An AI car in the lone car's own lane, `ahead` meters ahead of its start,
+// at rest.
+std::size_t sameLaneCar(World& world, const LoneCar& lone, float ahead) {
+    const bool east = lone.forward.x > 0.0F;
+    const float station = (east ? lone.start.x : -lone.start.x) + kStripHalf + ahead;
+    const std::optional<std::size_t> car = world.startTrafficCar(east ? 0 : 1, station, 13U);
+    REQUIRE(car);
+    return *car;
+}
+
+// True if two cars' boxes touch, or come within kTrafficTouchMargin, as the
+// crash rule sees it. Two bodies in contact stay a few millimeters apart in
+// Box2D, so a plain overlap test would miss a push.
+bool touching(const World& world, std::size_t a, std::size_t b) {
+    TurnedBox grown = carBox(world, a);
+    grown.halfSize = {grown.halfSize.x + kTrafficTouchMargin,
+                      grown.halfSize.y + kTrafficTouchMargin};
+    return boxTouchesBox(grown, carBox(world, b));
+}
+
+// Moves the parked cars within `near` meters of the lone car's start onto
+// the open ground inside the loop, out of the test's way.
+void clearParkedCarsNear(World& world, const LoneCar& lone, float near) {
+    float x = -300.0F;
+    for (std::size_t i = 0; i < world.carCount(); ++i) {
+        if (!world.carIsTraffic(i) && distanceBetween(world.carPosition(i), lone.start) < near) {
+            world.placeCar(i, {x, kStripDepth / 4.0F}, 0.0F);
+            x += 3.0F * kCarHalfSize.x;
+        }
+    }
+}
+
+} // namespace
+
+TEST_CASE("a stranded AI car never swings its corner into a car next to it on its way back") {
+    // The #236 review found this in a city run (--player-at -400,300, frame
+    // 21885). Stranded AI car 3000 stood 2.34 m right of its lane, its nose
+    // 38 degrees toward the lane. AI car 3013 stood 0.32 m from its front
+    // left corner, outside the corridor of its way back. The car cannot
+    // turn on the spot. It drove on along its nose while it turned, so that
+    // corner swept into car 3013 and pushed it. Here is the same scene,
+    // seen in a mirror: the stranded car stands left of its lane, in the
+    // other lane.
+    World world(stripCity());
+    const LoneCar lone = startLoneCar(world);
+    clearParkedCarsNear(world, lone, 25.0F);
+    const float heading = headingOf(lone.forward) - (38.0F * kPi / 180.0F);
+    const Vec2 at = onLane(lone, 0.0F, -2.34F);
+    world.placeCar(lone.car, at, heading);
+    // Car 3013, where it stood seen from car 3000: 3.12 m ahead, 1.70 m to
+    // the side, turned 131 degrees from car 3000.
+    const Vec2 nose{std::cos(heading), std::sin(heading)};
+    const Vec2 right{nose.y, -nose.x};
+    const Vec2 otherAt = add(at, add(scaled(nose, 3.122F), scaled(right, 1.704F)));
+    const std::size_t other = sameLaneCar(world, lone, 30.0F);
+    world.placeCar(other, otherAt, heading - 2.285F);
+    stepLone(world, lone, other);
+    REQUIRE(world.trafficStranded(lone.car));
+    REQUIRE_FALSE(touching(world, lone.car, other));
+
+    // The lone car may wait. It must never touch the other car.
+    bool touched = false;
+    for (int step = 0; step < 10 * kSimHz; ++step) {
+        stepLone(world, lone, other);
+        touched = touched || touching(world, lone.car, other);
+    }
+    CHECK_FALSE(touched);
+    CHECK(distanceBetween(world.carPosition(other), otherAt) < 0.01F);
+}
+
+TEST_CASE("an AI car does not pull out to pass while an AI car comes the other way") {
+    World world(stripCity());
+    const LoneCar lone = startLoneCar(world);
+    // A still car 4.9 m ahead of the lone car's front bumper: the lone car
+    // stands, and looks for a way around after 2 s.
+    const std::size_t still = stillCarAt(world, lone, (2.0F * kCarHalfSize.x) + 4.9F);
+    // At that moment the oncoming car is about 50 m ahead. That is past the
+    // corridor of the pass, but it will be there soon.
+    const std::size_t oncoming = oncomingCar(world, lone, 70.0F, kStripLimit);
+    float slowest = kStripLimit;
+    bool touched = false;
+    bool detouredEarly = false;
+    bool met = false;
+    for (int step = 0; step < 20 * kSimHz; ++step) {
+        stepLone(world, lone, oncoming);
+        const float oncomingAlong = alongLane(lone, world.carPosition(oncoming));
+        const float loneAlong = alongLane(lone, world.carPosition(lone.car));
+        // Until the two cars meet. (Later the oncoming car drives out of the
+        // despawn ring, and comes back from rest far ahead.)
+        met = met || oncomingAlong <= loneAlong;
+        if (!met) {
+            detouredEarly = detouredEarly || world.trafficOnDetour(lone.car);
+            slowest = std::min(slowest, speedOf(world, oncoming));
+        }
+        touched =
+            touched || touching(world, lone.car, oncoming) || touching(world, lone.car, still);
+    }
+    MESSAGE("the oncoming car's lowest speed: " << slowest);
+    REQUIRE(met);
+    CHECK_FALSE(detouredEarly);
+    CHECK_FALSE(touched);
+    CHECK(slowest > 0.9F * kStripLimit);
+    // Once it is past, the lone car drives around the still car.
+    CHECK(alongLane(lone, world.carPosition(lone.car)) >
+          alongLane(lone, world.carPosition(still)) + (2.0F * kCarHalfSize.x));
+}
+
+TEST_CASE("an AI car that backs up to pass stops when someone steps in behind it") {
+    World world(stripCity());
+    const LoneCar lone = startLoneCar(world);
+    // A still car only 1.5 m ahead of the lone car's front bumper. The lone
+    // car must back up before it can steer out.
+    const std::size_t still = stillCarAt(world, lone, (2.0F * kCarHalfSize.x) + 1.5F);
+    const Vec2 start = world.carPosition(lone.car);
+    // It starts to back up after about 2 s.
+    bool backing = false;
+    for (int step = 0; step < 4 * kSimHz && !backing; ++step) {
+        stepLone(world, lone);
+        backing = alongLane(lone, world.carPosition(lone.car)) < alongLane(lone, start) - 0.3F;
+    }
+    REQUIRE(backing);
+    // The player steps in 0.6 m behind its rear bumper and stands there.
+    const float rear = alongLane(lone, world.carPosition(lone.car)) - kCarHalfSize.x;
+    world.placePlayer(onLane(lone, rear - 0.6F - kPlayerRadius));
+    float closest = std::numeric_limits<float>::max();
+    for (int step = 0; step < 6 * kSimHz; ++step) {
+        stepLone(world, lone);
+        closest = std::min(closest, alongLane(lone, world.carPosition(lone.car)) - kCarHalfSize.x -
+                                        alongLane(lone, world.playerPosition()) - kPlayerRadius);
+        CHECK_FALSE(touching(world, lone.car, still));
+    }
+    MESSAGE("closest gap to the player: " << closest);
+    CHECK(closest > 0.2F);
+}
+
+TEST_CASE("an AI car with a car close behind it does not back up into it") {
+    World world(stripCity());
+    const LoneCar lone = startLoneCar(world);
+    const std::size_t still = stillCarAt(world, lone, (2.0F * kCarHalfSize.x) + 1.5F);
+    // A car 0.3 m behind the lone car's rear bumper.
+    const std::size_t behind =
+        stillCarAt(world, lone, -(2.0F * kCarHalfSize.x) - 0.3F, 0.0F, still);
+    const float startAlong = alongLane(lone, world.carPosition(lone.car));
+    for (int step = 0; step < 10 * kSimHz; ++step) {
+        stepLone(world, lone);
+        CHECK_FALSE(touching(world, lone.car, behind));
+        CHECK_FALSE(touching(world, lone.car, still));
+    }
+    CHECK(alongLane(lone, world.carPosition(lone.car)) > startAlong - 0.2F);
+}
+
+TEST_CASE("an AI car never drives around an AI car that waits in front of it") {
+    // The AI car in front waits for the player, who stands in the lane. It
+    // will drive on once the player steps away, so it is not a still car.
+    // The car behind waits in the queue like any other car.
+    World world(stripCity());
+    const LoneCar lone = startLoneCar(world);
+    const std::size_t front = sameLaneCar(world, lone, 30.0F);
+    const float frontAlong = alongLane(lone, world.carPosition(front));
+    world.placePlayer(onLane(lone, frontAlong + kCarHalfSize.x + 4.0F));
+    bool detoured = false;
+    for (int step = 0; step < 20 * kSimHz; ++step) {
+        stepLone(world, lone, front);
+        detoured = detoured || world.trafficOnDetour(lone.car) || world.trafficOnDetour(front);
+    }
+    CHECK_FALSE(detoured);
+    // It waits a normal gap behind the car in front.
+    const float gap = alongLane(lone, world.carPosition(front)) -
+                      alongLane(lone, world.carPosition(lone.car)) - (2.0F * kCarHalfSize.x);
+    MESSAGE("gap to the car in front: " << gap);
+    CHECK(gap < kDetourStandoff);
+}
+
+TEST_CASE("an AI car that comes the other way stops short of a car's way around a still car") {
+    World world(stripCity());
+    const LoneCar lone = startLoneCar(world);
+    const std::size_t still = stillCarAt(world, lone, (2.0F * kCarHalfSize.x) + 4.9F);
+    // The lone car pulls out to pass the still car.
+    for (int step = 0; step < 6 * kSimHz && !world.trafficOnDetour(lone.car); ++step) {
+        stepLone(world, lone);
+    }
+    REQUIRE(world.trafficOnDetour(lone.car));
+    // Then an AI car comes the other way, in the lane the lone car drives
+    // in now. It must stop short of the lone car's whole way around the
+    // still car, not only of the lone car. Else the two cars meet nose to
+    // nose beside the still car, and neither can go on.
+    const std::size_t oncoming = oncomingCar(world, lone, 45.0F, kStripLimit);
+    const float stillAlong = alongLane(lone, world.carPosition(still));
+    float nearest = std::numeric_limits<float>::max();
+    bool touched = false;
+    int onDetourSteps = 0;
+    for (int step = 0; step < 15 * kSimHz; ++step) {
+        stepLone(world, lone, oncoming);
+        if (world.trafficOnDetour(lone.car)) {
+            ++onDetourSteps;
+            nearest = std::min(nearest, alongLane(lone, world.carPosition(oncoming)) - stillAlong);
+        }
+        touched =
+            touched || touching(world, lone.car, oncoming) || touching(world, lone.car, still);
+    }
+    MESSAGE("while the lone car was on its way around, the oncoming car came within "
+            << nearest << " m of the still car; the way took " << onDetourSteps << " steps");
+    CHECK_FALSE(touched);
+    CHECK_FALSE(world.trafficOnDetour(lone.car));
+    CHECK(alongLane(lone, world.carPosition(lone.car)) > stillAlong + 20.0F);
+    CHECK(nearest > 15.0F);
 }

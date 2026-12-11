@@ -248,3 +248,41 @@ TEST_CASE("passShape is out before the still car and back in after it") {
     CHECK(offsetAt(flat, flat.fallStart) == -2.0F);
     CHECK(offsetAt(flat, flat.end) == 0.0F);
 }
+
+TEST_CASE("sweptBoxes follows a car that drives along its path") {
+    const std::vector<PathPoint> path = straightPath();
+    const std::vector<TurnedBox> boxes =
+        sweptBoxes(path, {10.0F, 0.0F}, 0.0F, {.from = 5.0F, .to = 15.0F}, 4.0F);
+    // The first box is the car as it stands. Then there is one every
+    // kSweepStep.
+    REQUIRE(boxes.size() == 1 + static_cast<std::size_t>(4.0F / kSweepStep));
+    for (std::size_t k = 0; k < boxes.size(); ++k) {
+        CHECK(boxes[k].center.x == doctest::Approx(10.0F + (kSweepStep * static_cast<float>(k))));
+        CHECK(boxes[k].center.y == doctest::Approx(0.0F));
+        CHECK(boxes[k].heading == doctest::Approx(0.0F));
+        CHECK(boxes[k].halfSize.x == kCarHalfSize.x);
+        CHECK(boxes[k].halfSize.y == kCarHalfSize.y);
+    }
+    // With no path to follow, there is only the car itself.
+    CHECK(sweptBoxes({}, {10.0F, 0.0F}, 0.0F, {.from = 5.0F, .to = 15.0F}, 4.0F).size() == 1);
+}
+
+TEST_CASE("sweptBoxes shows a car that points away from its path swing out before it turns back") {
+    // A car 2 m left of the path, its nose 35 degrees farther left. It
+    // cannot turn on the spot, so it drives on out while it turns back.
+    const std::vector<PathPoint> path = straightPath();
+    const float away = 35.0F * kPi / 180.0F;
+    const std::vector<TurnedBox> boxes =
+        sweptBoxes(path, {10.0F, 2.0F}, away, {.from = 5.0F, .to = 15.0F}, 20.0F);
+    const float maxTurn = std::tan(kCarMaxSteerAngle) / kCarWheelbase * kSweepStep;
+    float farthest = 0.0F;
+    for (std::size_t k = 1; k < boxes.size(); ++k) {
+        farthest = std::max(farthest, boxes[k].center.y);
+        // The wheel turns no farther than kCarMaxSteerAngle.
+        CHECK(std::abs(boxes[k].heading - boxes[k - 1].heading) <= maxTurn + 1e-5F);
+    }
+    CHECK(farthest > 2.5F);
+    // By the end it is back near the path, and faces along it.
+    CHECK(std::abs(boxes.back().center.y) < 0.5F);
+    CHECK(std::abs(boxes.back().heading) < 0.2F);
+}
