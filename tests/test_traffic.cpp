@@ -1538,9 +1538,11 @@ TEST_CASE("the player's car squeezes a person into a waiting AI car, into the ne
     // The case behind the rule for people in kCrashExcuseSteps. The player's
     // car hits a person at a waiting AI car's rear bumper. It never touches
     // that car itself, but it shoves it into the car ahead. Only the
-    // person's touch shows that the player started it. The speeds are those
-    // of the test in #239.
-    for (const float hit : {5.0F, 11.0F, 20.0F}) {
+    // person's touch shows that the player started it. A shoved AI car keeps
+    // its brake fully down once it is closer than kStandstillGap to the car
+    // ahead (#261). So the player's car must hit at 11 m/s or more. At 8 m/s
+    // the back car moved only 1.8 m, and stopped short of the front one.
+    for (const float hit : {14.0F, 20.0F, 25.0F}) {
         CAPTURE(hit);
         World world(stripCity());
         world.placePlayer({0.0F, kStripDepth / 2.0F});
@@ -1794,10 +1796,12 @@ TEST_CASE("the player's car shoves a parked car into a waiting AI car, into the 
     // player's car, with the gas held down, pushes a parked car into a
     // waiting AI car. It never touches that AI car itself, but it shoves it
     // into the car ahead. Only the parked car's touch shows that the player
-    // started it. The parked car's brake takes some of the push, so the
-    // player's car must hit it at 9 m/s or more. At 7 m/s the back car moved
-    // only 2.2 m, and stopped short of the front one.
-    for (const float hit : {9.0F, 11.0F, 20.0F}) {
+    // started it. The parked car's brake takes some of the push. The shoved
+    // AI car keeps its brake fully down once it is closer than
+    // kStandstillGap to the car ahead (#261). So the player's car must hit
+    // at 13 m/s or more. At 11 m/s the back car moved only 1.9 m, and
+    // stopped short of the front one.
+    for (const float hit : {15.0F, 20.0F, 25.0F}) {
         CAPTURE(hit);
         World world(stripCity());
         world.placePlayer({0.0F, kStripDepth / 2.0F});
@@ -1887,6 +1891,10 @@ TEST_CASE("the player's car shoves a waiting queue of AI cars together and leave
     // no AI car drove into another. Their touches keep their excuse while
     // they stand (see kCrashExcuseSteps). Before #256 the excuse ran out
     // 3 s after the player's car let go, and the check reported a crash.
+    // Since #261 a shoved AI car keeps its brake fully down once it is
+    // closer than kStandstillGap to the car ahead. So the test hits harder
+    // than the run did. At 16 m/s the middle car stops short of the front
+    // one, and it takes 18 m/s to press all three together.
     World world(stripCity());
     world.placePlayer({0.0F, kStripDepth / 2.0F});
     world.update(InputState{});
@@ -1934,12 +1942,12 @@ TEST_CASE("the player's car shoves a waiting queue of AI cars together and leave
         REQUIRE(speedOf(world, car) < 0.1F);
     }
 
-    // The player's car comes from behind at 12 m/s, 0.3 m from the back
+    // The player's car comes from behind at 20 m/s, 0.3 m from the back
     // car, with the gas held down for 2 s. Then the brake pedal stops it,
     // and backs it away for 1 s.
     const Vec2 waitedAt = world.carPosition(queue[0]);
     world.placeCar(mine, sub(waitedAt, scaled(forward, carLength + 0.3F)), heading,
-                   scaled(forward, 12.0F));
+                   scaled(forward, 20.0F));
     // The steps since the player's car last touched the back car.
     int sinceTouch = 0;
     const auto shove = [&](const InputState& input) {
