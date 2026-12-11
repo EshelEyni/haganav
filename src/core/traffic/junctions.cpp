@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <numbers>
 #include <optional>
 #include <span>
 #include <tuple>
@@ -48,12 +49,45 @@ float crossingStation(float s0, float s1, float d0, float d1) {
     return s0 + ((s1 - s0) * d0 / (d0 - d1));
 }
 
-// The distance from `p` to the segment from `a` to `b`.
-float pointToSegment(Vec2 p, Vec2 a, Vec2 b) {
+// The point of the segment from `a` to `b` closest to `p`.
+Vec2 closestOnSegment(Vec2 p, Vec2 a, Vec2 b) {
     const Vec2 ab = sub(b, a);
     const float squared = dot(ab, ab);
     const float t = squared > 0.0F ? std::clamp(dot(sub(p, a), ab) / squared, 0.0F, 1.0F) : 0.0F;
-    return lengthOf(sub(p, add(a, scaled(ab, t))));
+    return add(a, scaled(ab, t));
+}
+
+// The distance from `p` to the segment from `a` to `b`.
+float pointToSegment(Vec2 p, Vec2 a, Vec2 b) {
+    return lengthOf(sub(p, closestOnSegment(p, a, b)));
+}
+
+// The point of a line (a polyline) closest to `p`. A line of one point is
+// that point. An empty line gives `p` itself.
+Vec2 closestOnLine(Vec2 p, std::span<const Vec2> line) {
+    if (line.size() < 2) {
+        return line.empty() ? p : line.front();
+    }
+    Vec2 best = line.front();
+    float bestGap = kInfinity;
+    for (std::size_t i = 0; i + 1 < line.size(); ++i) {
+        const Vec2 q = closestOnSegment(p, line[i], line[i + 1]);
+        const float gap = lengthOf(sub(p, q));
+        if (gap < bestGap) {
+            best = q;
+            bestGap = gap;
+        }
+    }
+    return best;
+}
+
+// How far the road turns at `b`, on the way from `a` to `c`, in radians: 0
+// on a straight, pi for a full U-turn. Either side counts the same.
+float turnAngle(Vec2 a, Vec2 b, Vec2 c) {
+    const Vec2 in = sub(b, a);
+    const Vec2 out = sub(c, b);
+    const float cross = (in.x * out.y) - (in.y * out.x);
+    return std::abs(std::atan2(cross, dot(in, out)));
 }
 
 // Which way the turn from a to b to c goes: above zero to the left, below
@@ -195,7 +229,51 @@ JunctionZones::JunctionZones(const CityMap& map, const Routes& routes)
         }
     }
 
-    // 5. File each zone in every grid cell its circle's box touches.
+    // 5. The bend zones (see kBendZoneDegrees). Each pair of lanes on one
+    // road is looked at once, from its edge with the lower index.
+    const std::size_t junctions = zones_.size();
+    const auto inJunction = [&](Vec2 p) {
+        return std::ranges::any_of(
+            std::span(zones_).first(junctions),
+            [p](const JunctionZone& zone) { return depthIn(zone, p) < 0.0F; });
+    };
+    constexpr float kBendTurn = kBendZoneDegrees * std::numbers::pi_v<float> / 180.0F;
+    bendsOfEdge_.resize(edges.size());
+    for (std::size_t e = 0; e < edges.size(); ++e) {
+        const std::optional<std::size_t> back = routes.reverseOf(e);
+        if (!back || *back < e || !aiLane(e) || !aiLane(*back)) {
+            continue; // a one-way road, or the pair was looked at already
+        }
+        const std::span<const Vec2> line = lanes[e].points;
+        const std::span<const Vec2> other = lanes[*back].points;
+        // How far apart the two lanes lie. Each lane keeps the same offset
+        // from the road's middle all along, so the closest point of any
+        // straight part gives it. A corner of the outer lane lies farther
+        // out, along its miter (see offsetLine() in lanes.cpp).
+        float apart = kInfinity;
+        for (const Vec2 p : line) {
+            apart = std::min(apart, lengthOf(sub(p, closestOnLine(p, other))));
+        }
+        if (!(apart < kConflictGap)) {
+            continue; // room for two cars, even at a bend
+        }
+        for (std::size_t i = 1; i + 1 < line.size(); ++i) {
+            if (!(turnAngle(line[i - 1], line[i], line[i + 1]) > kBendTurn)) {
+                continue;
+            }
+            const Vec2 middle = scaled(add(line[i], closestOnLine(line[i], other)), 0.5F);
+            if (!isFinite(middle) || inJunction(middle)) {
+                continue;
+            }
+            bendsOfEdge_[e].push_back(zones_.size());
+            zones_.push_back(
+                {.center = middle, .radius = kBendZoneRadius, .topRank = edgeRanks_[e]});
+        }
+        // The lane the other way meets the same bends in the other order.
+        bendsOfEdge_[*back].assign(bendsOfEdge_[e].rbegin(), bendsOfEdge_[e].rend());
+    }
+
+    // 6. File each zone in every grid cell its circle's box touches.
     for (std::size_t z = 0; z < zones_.size(); ++z) {
         const JunctionZone& zone = zones_[z];
         zoneGrid_.forCells(GrowingBox{zone.center, zone.center}.grown(zone.radius),
@@ -212,6 +290,13 @@ std::optional<std::size_t> JunctionZones::zoneOf(std::size_t node) const {
 
 int JunctionZones::rankOf(std::size_t edge) const {
     return edge < edgeRanks_.size() ? edgeRanks_[edge] : 0;
+}
+
+std::span<const std::size_t> JunctionZones::bendsOf(std::size_t edge) const {
+    if (edge >= bendsOfEdge_.size()) {
+        return {};
+    }
+    return bendsOfEdge_[edge];
 }
 
 bool JunctionZones::contains(Vec2 p, float margin) const {
@@ -267,35 +352,60 @@ std::vector<ZonePass> zonesAhead(const JunctionZones& zones, const Routes& route
     if (agent.edge >= edges.size() || stations.size() != agent.path.size()) {
         return passes;
     }
-    // The nodes of the route in the window, each with the edge that arrives
-    // there. The first one is where the car's lane starts: the car may still
-    // be in that junction. The edge that arrived there is out of the window.
-    struct RouteNode {
-        std::size_t node = 0;
+    // The zones of the route in the window, each with the edge that arrives
+    // there. The first junction is where the car's lane starts: the car may
+    // still be in it. The edge that arrived there is out of the window.
+    struct RouteZone {
+        std::size_t zone = 0;
         std::optional<std::size_t> arriving;
+        bool atStart = false; // the junction where the car's lane starts
+        // A bend lies on one lane. So it only counts where the window runs
+        // along that lane: from the lane's first point to the next lane's.
+        bool bend = false;
+        float laneFrom = -kInfinity;
+        float laneTo = kInfinity;
     };
-    std::vector<RouteNode> route{{.node = edges[agent.edge].from, .arriving = std::nullopt},
-                                 {.node = edges[agent.edge].to, .arriving = agent.edge}};
-    for (const WindowLane& lane : agent.lanesAhead) {
-        if (lane.edge < edges.size()) {
-            route.push_back({.node = edges[lane.edge].to, .arriving = lane.edge});
+    std::vector<RouteZone> route;
+    if (const std::optional<std::size_t> zone = zones.zoneOf(edges[agent.edge].from)) {
+        route.push_back({.zone = *zone, .atStart = true});
+    }
+    // Where the lane ahead number k starts in the window, or infinity.
+    const auto laneStart = [&](std::size_t k) {
+        const bool known =
+            k < agent.lanesAhead.size() && agent.lanesAhead[k].firstPoint < stations.size();
+        return known ? stations[agent.lanesAhead[k].firstPoint] : kInfinity;
+    };
+    const auto addLane = [&](std::size_t edge, float from, float to) {
+        for (const std::size_t bend : zones.bendsOf(edge)) {
+            route.push_back(
+                {.zone = bend, .arriving = edge, .bend = true, .laneFrom = from, .laneTo = to});
+        }
+        if (const std::optional<std::size_t> zone = zones.zoneOf(edges[edge].to)) {
+            route.push_back({.zone = *zone, .arriving = edge});
+        }
+    };
+    addLane(agent.edge, -kInfinity, laneStart(0));
+    for (std::size_t k = 0; k < agent.lanesAhead.size(); ++k) {
+        if (agent.lanesAhead[k].edge < edges.size()) {
+            addLane(agent.lanesAhead[k].edge, laneStart(k), laneStart(k + 1));
         }
     }
     // Each zone's stretch must end past this. It is the last zone's entry,
     // not its exit: two zones can overlap, and the next one may start inside
     // the last one.
     float cursor = 0.0F;
-    for (std::size_t k = 0; k < route.size(); ++k) {
-        const std::optional<std::size_t> zone = zones.zoneOf(route[k].node);
-        if (!zone) {
-            continue;
-        }
+    for (const RouteZone& at : route) {
         const std::optional<ZoneCrossing> crossing =
-            crossZone(zones.zones()[*zone], agent.path, stations, cursor);
-        if (k == 0 && (!crossing || crossing->in > rear)) {
+            crossZone(zones.zones()[at.zone], agent.path, stations, std::max(cursor, at.laneFrom));
+        if (at.atStart && (!crossing || crossing->in > rear)) {
             // The car is not in the junction where its lane starts. A
             // stretch farther on is a later visit, on a route that comes
             // back there. It comes up again when the route gets there.
+            continue;
+        }
+        if (at.bend && (!crossing || !(crossing->in < at.laneTo))) {
+            // A bend of the car's own lane that the window dropped behind
+            // it, or a later visit on a route that comes back.
             continue;
         }
         if (!crossing) {
@@ -305,7 +415,7 @@ std::vector<ZonePass> zonesAhead(const JunctionZones& zones, const Routes& route
             cursor = crossing->out; // the car has left this zone
             continue;
         }
-        passes.push_back({.zone = *zone, .crossing = *crossing, .fromEdge = route[k].arriving});
+        passes.push_back({.zone = at.zone, .crossing = *crossing, .fromEdge = at.arriving});
         cursor = crossing->in;
     }
     return passes;

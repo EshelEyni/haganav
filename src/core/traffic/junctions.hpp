@@ -14,6 +14,11 @@
 // front of it. The gap also keeps it clear of a car that comes out of a
 // turn beside it (see kStopLineGap).
 //
+// --- Narrow bends (#255) ---
+// A sharp bend of a narrow two-way street gets a zone too, a "bend zone"
+// (see kBendZoneDegrees). Two cars that meet there cannot pass each other.
+// The same rules make them take turns, as at a junction.
+//
 // --- Groups ---
 // Two junctions can lie so close that a car has no room to wait between
 // them, such as the two halves of a junction on a divided road, or two
@@ -137,29 +142,68 @@ inline constexpr float kZoneZebraGap = 1.0F; // meters
 // cars came closer than 8 cm in 3600-step runs from 22 starts.
 inline constexpr float kStopLineGap = 4.0F; // meters
 
-// The area around one junction node.
+// --- Narrow bends ---------------------------------------------------------------
+// On a narrow two-way street, parked cars take one side. The two lanes then
+// lie only 2.25 m apart, so two cars that pass each other have 0.45 m of
+// room. That is enough on a straight, but not at a sharp bend. There the car
+// on the inner lane swings its outer corners out into the other lane, and the
+// car on the outer lane cuts the corner toward the inner lane. On a winding
+// street in Rosh HaAyin, two cars that met at a bend touched (#255).
+//
+// So a corner of a lane's line (Lane::points) that turns more than
+// kBendZoneDegrees gets a bend zone, if its lane and the lane the other way
+// lie closer than kConflictGap. The zone is a circle of kBendZoneRadius
+// around the point halfway between the two lanes. A car's track there
+// conflicts with the track the other way, so the rules let only one way
+// through at a time. A car waits at its stop line while a car comes through
+// the bend the other way, as a driver does at a bend of a narrow street.
+// Cars on the same lane follow each other through, as at a junction.
+//
+// A corner inside a junction zone gets no bend zone: the junction's own zone
+// already makes the cars take turns there.
+//
+// Why 20 degrees: a car that steers round a bend is a few degrees off its
+// line for a moment. At 6 degrees, the front corner of a 4.4 m car sits
+// 2.2 m * sin(6 degrees), about 0.23 m, to the side. That is half the
+// 0.45 m of room, so two such cars touch. In headless runs of Rosh HaAyin,
+// a 30 degree limit still let cars touch at milder bends. 20 degrees did
+// not, and it adds about half as many zones as 15 degrees.
+inline constexpr float kBendZoneDegrees = 20.0F;
+// A car's corners swing out while any part of it rounds the bend. The lane
+// path rounds a sharp corner from kLaneCornerCut (3 m) before it to 3 m after
+// it. So the zone reaches half a car past that curve, and a little more.
+inline constexpr float kBendZoneRadius = 6.0F; // meters
+
+// The area around one junction node, or around a narrow bend.
 struct JunctionZone {
-    Vec2 center;         // the node
+    Vec2 center;         // the node, or the middle of the bend
     float radius = 0.0F; // meters
     // The rank (streetStyle()) of the biggest road whose lane leads into the
     // zone. A car that comes in on a lower rank is on a minor arm.
     int topRank = 0;
 };
 
-// The junction zones of a city.
+// The junction zones of a city, and its bend zones.
 class JunctionZones {
 public:
     // Finds the junction nodes from the lanes in `routes`: an arm counts if
     // its lane is fit to drive (Routes::trim()) and open to AI cars. The
     // zebra crossings come from layoutCrossings(), the same code that paints
-    // them. It copies what it needs, so the map may go away afterward.
+    // them. Then it finds the narrow bends of the lanes that AI cars drive
+    // both ways (see kBendZoneDegrees). It copies what it needs, so the map
+    // may go away afterward.
     JunctionZones(const CityMap& map, const Routes& routes);
 
+    // Every zone: first the junction zones, then the bend zones.
     [[nodiscard]] std::span<const JunctionZone> zones() const { return zones_; }
 
     // The zone of a junction node. std::nullopt for any other node, and for
     // a bad index.
     [[nodiscard]] std::optional<std::size_t> zoneOf(std::size_t node) const;
+
+    // The bend zones on an edge's lane, in driving order. The edge the other
+    // way has the same zones, in the other order. Empty for a bad index.
+    [[nodiscard]] std::span<const std::size_t> bendsOf(std::size_t edge) const;
 
     // The rank of the edge's road (streetStyle()), or 0 for a bad index.
     [[nodiscard]] int rankOf(std::size_t edge) const;
@@ -173,8 +217,9 @@ private:
     static constexpr std::size_t kNoZone = std::numeric_limits<std::size_t>::max();
 
     std::vector<JunctionZone> zones_;
-    std::vector<std::size_t> zoneOfNode_; // one per node, kNoZone if none
-    std::vector<int> edgeRanks_;          // one per edge
+    std::vector<std::size_t> zoneOfNode_;               // one per node, kNoZone if none
+    std::vector<int> edgeRanks_;                        // one per edge
+    std::vector<std::vector<std::size_t>> bendsOfEdge_; // one list per edge
     // Every zone, filed in grid cells for contains(). Each cell lists every
     // zone whose circle reaches into it.
     GridIndex<std::vector<std::size_t>> zoneGrid_;
@@ -197,22 +242,25 @@ struct ZoneCrossing {
                                                     std::span<const PathPoint> path,
                                                     std::span<const float> stations, float from);
 
-// One junction zone on a car's way.
+// One junction zone or bend zone on a car's way.
 struct ZonePass {
     std::size_t zone = 0;
     ZoneCrossing crossing;
     // The lane the car comes in on: the last edge before the zone's node on
-    // the car's route. std::nullopt when that edge is behind the car's
-    // window, as for a car that is already in the zone.
+    // the car's route, or the edge whose lane has the bend. std::nullopt
+    // when that edge is behind the car's window, as for a car that is
+    // already in a junction zone.
     std::optional<std::size_t> fromEdge;
 };
 
-// The junction zones on the agent's route, in driving order, from the first
-// one that the car has not left yet: its rear bumper, `rear` meters along
-// the agent's path, is not past that zone's far edge. It walks the nodes
-// of the route in the window (the nodes of agent.edge, then the end node of
-// each lane ahead), so a zone the path only passes near does not count. It
-// stops where the window ends. `stations` are the path's stations.
+// The zones on the agent's route, in driving order, from the first one that
+// the car has not left yet: its rear bumper, `rear` meters along the agent's
+// path, is not past that zone's far edge. It walks the route in the window:
+// the zone of agent.edge's first node, the bends of its lane
+// (JunctionZones::bendsOf()) and the zone of its end node, then the bends
+// and the end node's zone of each lane ahead. So a zone the path only passes
+// near does not count. A bend counts only where the window runs along its
+// lane. It stops where the window ends. `stations` are the path's stations.
 [[nodiscard]] std::vector<ZonePass> zonesAhead(const JunctionZones& zones, const Routes& routes,
                                                const TrafficAgent& agent,
                                                std::span<const float> stations, float rear);
