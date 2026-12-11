@@ -122,6 +122,25 @@ inline constexpr float kTrafficTouchMargin = 0.01F; // meters
 // after the player's last touch. Two excused cars that keep touching do
 // not renew each other (#253). If they still touch then, it is a crash.
 //
+// But a touch that an excuse covers keeps its excuse while both cars stand
+// still (#256). The touch counts down from the excuse the cars had, and only
+// in a step in which one of the two moved faster than kCarStopSpeed. The
+// player's car can shove a waiting queue together, or two cars head-on, and
+// drive away. In a run, two AI cars then stood pressed head-on, and no AI car
+// drove into anything. An AI car waits while the car it touches stands still,
+// so such cars can stay pressed for a long time. Once one of them moves, the
+// countdown goes on. So a car that drives on and keeps pressing into the
+// other one still crashes, once the touch's time runs out. This time belongs
+// to the touch, not to the cars, and no car passes it on. A third car that
+// later drives into one of them crashes as soon as their own excuses have
+// run out.
+// A car that first touches another one late, near the end of its excuse,
+// passes on only a few steps. Once both cars stand still, the touch keeps
+// those steps, however few. They run out only if the two cars still move
+// about 3 s after the player's touch. By then a pushed AI car has braked to a
+// stop (kCarBrakeDeceleration stops even a car at top speed in about 2 s),
+// or it drives by itself again. A crash it drives into then is its own.
+//
 // A pedestrian whom the player's car just hit counts as the player here
 // (TrafficPerson::hitByPlayer). People on foot cannot push a car: the limit
 // (Cars::limitApproaches()) stops a person, a line or a crowd (#237), and
@@ -375,8 +394,8 @@ public:
 
     // Each pair of AI cars that crashed in the last step: their boxes touch
     // (kTrafficTouchMargin), neither is stranded, and no crash excuse covers
-    // either of them (kCrashExcuseSteps). Each pair is (lower index, higher
-    // index), in order.
+    // either of them or their touch (kCrashExcuseSteps). Each pair is (lower
+    // index, higher index), in order.
     [[nodiscard]] std::span<const std::pair<std::size_t, std::size_t>> crashes() const {
         return crashes_;
     }
@@ -537,9 +556,19 @@ private:
     // kPlayerPushExcuseSteps). Call it before noteCrashes(), which reads
     // the marks.
     void notePushes(const Cars& cars, const TrafficSurroundings& around);
+    // A touch between two AI cars that a crash excuse covers (see
+    // kCrashExcuseSteps). The cars are indices in Cars, with first < second.
+    struct ExcusedTouch {
+        std::size_t first = 0;
+        std::size_t second = 0;
+        int stepsLeft = 0; // steps until the touch is a crash
+    };
     // Finds the AI cars that touch, spreads the crash excuses, and lists
     // the crashes (see afterStep()).
     void noteCrashes(const Cars& cars, const TrafficSurroundings& around);
+    // Drops the excused touches of car `car`. A car that starts anew on the
+    // streets brings none of its old touches along.
+    void forgetTouches(std::size_t car);
     // The nearest thing in the corridor ahead of the car in `slot`, which
     // has an agent. `position` and `now` are the car's.
     [[nodiscard]] std::optional<Obstacle> nearestAhead(const Slot& slot, const Cars& cars,
@@ -664,6 +693,9 @@ private:
     // The cars with a push mark (see notePushes()). Few cars have one at a
     // time, so a short list is enough.
     std::vector<PushedCar> pushed_;
+    // The touches of the last step that an excuse covers (noteCrashes()).
+    // Few cars touch at a time, so a short list is enough.
+    std::vector<ExcusedTouch> excusedTouches_;
     std::uint64_t contactSteps_ = 0;
     std::uint64_t junctionTimeouts_ = 0;
     // Picks where cars appear, their colors and their agents' seeds.

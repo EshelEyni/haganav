@@ -224,6 +224,10 @@ A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` ru
     An excused AI car passes its excuse to every AI car it touches, but only the time it has left.
     So every excuse in a pile-up ends at most 3 s after the player's last touch. Two excused cars that keep touching
     do not renew each other (#253). If they still touch then, it is a crash.
+    But a touch that an excuse covers keeps that excuse while both cars stand still (#256). The player's car can shove
+    a waiting queue together, or two cars head-on, and leave them pressed. The touch's time runs down only in a step
+    in which one of the two cars moves faster than `kCarStopSpeed`. So a car that drives on and keeps pressing still
+    crashes once that time runs out. The time belongs to the touch, and no car passes it on.
     People on foot cannot push a car: not alone, not in a line or crowd (#237),
     and not the player through a pedestrian, or a pedestrian through the player (#239).
     But the player's car can squeeze a pedestrian into an AI car and shove it into the next one.
