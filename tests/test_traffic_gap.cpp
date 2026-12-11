@@ -274,3 +274,21 @@ TEST_CASE("a car that stands behind an obstacle that does not move is blocked af
         CHECK(wait.steps == 0);
     }
 }
+
+TEST_CASE("cornersOutside measures how far a car's front corners reach past its corridor") {
+    // On its line, the sides are kGapSideMargin inside.
+    CHECK(cornersOutside(0.0F, 0.0F) == doctest::Approx(-kGapSideMargin));
+    // Off its line, either way.
+    CHECK(cornersOutside(1.0F, 0.0F) == doctest::Approx(1.0F - kGapSideMargin));
+    CHECK(cornersOutside(-1.0F, 0.0F) == doctest::Approx(1.0F - kGapSideMargin));
+    // Turned: half a car ahead swings out by sin, half a car aside by cos.
+    const float turn = 30.0F * kPi / 180.0F;
+    CHECK(cornersOutside(0.0F, turn) ==
+          doctest::Approx((kCarHalfSize.x * 0.5F) + (kCarHalfSize.y * std::cos(turn)) -
+                          kGapCorridorHalfWidth));
+    CHECK(cornersOutside(0.0F, kPi / 2.0F) ==
+          doctest::Approx(kCarHalfSize.x - kGapCorridorHalfWidth));
+    // Turned right around, it is as wide as on its line.
+    CHECK(cornersOutside(0.0F, kPi) == doctest::Approx(-kGapSideMargin).epsilon(1e-4));
+    CHECK(std::isnan(cornersOutside(kNaN, 0.0F)));
+}

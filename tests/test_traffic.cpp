@@ -1684,3 +1684,158 @@ TEST_CASE("an AI car that comes the other way stops short of a car's way around 
     CHECK(alongLane(lone, world.carPosition(lone.car)) > stillAlong + 20.0F);
     CHECK(nearest > 15.0F);
 }
+
+// --- A car off its line, stuck cars and knots (#238) ---
+
+namespace {
+
+constexpr float kDegree = kPi / 180.0F;
+
+// How far the lone car's front corners stick out of its corridor, as the
+// game's offLine() test sees it on the strip city's straight street.
+float loneCornersOutside(const World& world, const LoneCar& lone) {
+    const float turn = world.carHeading(lone.car) - headingOf(lone.forward);
+    return cornersOutside(rightOfLane(lone, world.carPosition(lone.car)),
+                          std::abs(std::remainder(turn, 2.0F * kPi)));
+}
+
+} // namespace
+
+TEST_CASE("an AI car off its line does not start into a car beside its way, then creeps back") {
+    // In a city run (#238), an AI car stood off its lane, its nose turned
+    // toward another car. That car was outside the corridor of its gap
+    // keeping, so the car drove off and swung its corner into it.
+    World world(stripCity());
+    const LoneCar lone = startLoneCar(world);
+    clearParkedCarsNear(world, lone, 30.0F);
+    // 0.9 m left of its lane, its nose 20 degrees to the left: its front
+    // left corner is in the other lane.
+    world.placeCar(lone.car, onLane(lone, 0.0F, -0.9F),
+                   headingOf(lone.forward) + (20.0F * kDegree));
+    // The player sits in a car in the other lane, 5.5 m ahead: outside the
+    // lone car's corridor, but where its corner swings as it drives off.
+    // The player may drive on at any moment, so the car waits for them.
+    const std::size_t parked = spareParkedCar(world, lone);
+    world.placeCar(parked, onLane(lone, 5.5F, -kOtherLaneLeft), headingOf(lone.forward) + kPi);
+    sitPlayerIn(world, lone, parked);
+    REQUIRE(loneCornersOutside(world, lone) > kStartSweepOutside);
+    const Vec2 start = world.carPosition(lone.car);
+    for (int step = 0; step < 8 * kSimHz; ++step) {
+        stepLone(world, lone);
+        REQUIRE_FALSE(touching(world, lone.car, parked));
+    }
+    CHECK(distanceBetween(world.carPosition(lone.car), start) < 0.3F);
+
+    // The player's car leaves. The lone car creeps back to its line: no
+    // faster than kDetourSpeed until it is there.
+    world.placeCar(parked, {-300.0F, kStripDepth / 4.0F}, 0.0F);
+    float fastestOff = 0.0F;
+    for (int step = 0; step < 10 * kSimHz; ++step) {
+        const bool off = loneCornersOutside(world, lone) > kStartSweepOutside;
+        stepLone(world, lone);
+        if (off) {
+            fastestOff = std::max(fastestOff, speedOf(world, lone.car));
+        }
+    }
+    MESSAGE("fastest speed off its line: " << fastestOff);
+    CHECK(fastestOff > 0.5F * kDetourSpeed);
+    CHECK(fastestOff < kDetourSpeed + 0.3F);
+    CHECK(alongLane(lone, world.carPosition(lone.car)) > 15.0F);
+    CHECK(std::abs(rightOfLane(lone, world.carPosition(lone.car))) < 0.3F);
+}
+
+TEST_CASE("two AI cars that wait for each other untie the knot, and both drive on") {
+    // The lone car stands on its line, its nose 25 degrees to the left. Its
+    // front left corner is in the other lane. An AI car stands in that lane
+    // ahead, facing it. Each car waits for the other: the oncoming car for
+    // the corner in its corridor, the lone car for the car in its sweep.
+    World world(stripCity());
+    const LoneCar lone = startLoneCar(world);
+    clearParkedCarsNear(world, lone, 30.0F);
+    world.placeCar(lone.car, lone.start, headingOf(lone.forward) + (25.0F * kDegree));
+    const std::size_t oncoming = oncomingCar(world, lone, 7.5F, 0.0F);
+    bool touched = false;
+    bool met = false;
+    for (int step = 0; step < 25 * kSimHz; ++step) {
+        stepLone(world, lone, oncoming);
+        touched = touched || touching(world, lone.car, oncoming);
+        met = met || alongLane(lone, world.carPosition(oncoming)) <
+                         alongLane(lone, world.carPosition(lone.car)) - (2.0F * kCarHalfSize.x);
+    }
+    CHECK_FALSE(touched);
+    CHECK(met);
+    CHECK(alongLane(lone, world.carPosition(lone.car)) > 20.0F);
+}
+
+TEST_CASE("an AI car drives around an AI car that is stuck behind a still car") {
+    // A push left an AI car 0.1 m behind a still car. It cannot drive around
+    // it: it would have to back up farther than kMaxBackUp. The lone car
+    // comes up behind it. It must not wait for the stuck car for good.
+    World world(stripCity());
+    const LoneCar lone = startLoneCar(world);
+    clearParkedCarsNear(world, lone, 60.0F);
+    const float stillAlong = 30.0F;
+    const std::size_t still = stillCarAt(world, lone, stillAlong);
+    const std::size_t stuck = sameLaneCar(world, lone, stillAlong - (2.0F * kCarHalfSize.x) - 0.1F);
+    bool touched = false;
+    for (int step = 0; step < 30 * kSimHz; ++step) {
+        stepLone(world, lone, stuck);
+        touched = touched || touching(world, lone.car, stuck) || touching(world, lone.car, still);
+    }
+    CHECK_FALSE(touched);
+    CHECK(alongLane(lone, world.carPosition(lone.car)) > stillAlong + 10.0F);
+}
+
+TEST_CASE("an AI car drives around a still car while a stuck AI car waits the other way") {
+    // In a city run (#238), a car the player left stood across both lanes.
+    // An AI car waited behind it on each side, and each waited for the
+    // other to come through first, for minutes. Here the stuck AI car waits
+    // in the other lane, 0.1 m behind a still car of its own. Its way ahead
+    // runs along the lone car's way around its still car.
+    World world(stripCity());
+    const LoneCar lone = startLoneCar(world);
+    clearParkedCarsNear(world, lone, 45.0F);
+    const float stillAlong = (2.0F * kCarHalfSize.x) + 4.9F;
+    const std::size_t still = stillCarAt(world, lone, stillAlong);
+    const float otherStillAlong = 26.0F;
+    const std::size_t otherStill = stillCarAt(world, lone, otherStillAlong, -kOtherLaneLeft, still);
+    const std::size_t stuck =
+        oncomingCar(world, lone, otherStillAlong + (2.0F * kCarHalfSize.x) + 0.1F, 0.0F);
+    bool touched = false;
+    for (int step = 0; step < 20 * kSimHz; ++step) {
+        stepLone(world, lone, stuck);
+        touched = touched || touching(world, lone.car, still) ||
+                  touching(world, lone.car, otherStill) || touching(world, lone.car, stuck);
+    }
+    CHECK_FALSE(touched);
+    CHECK(alongLane(lone, world.carPosition(lone.car)) > otherStillAlong + 10.0F);
+}
+
+TEST_CASE("a stuck AI car whose corner blocks a lane backs up to let a car through") {
+    // The stuck AI car stands in the other lane, 0.1 m behind a still car,
+    // its nose turned 15 degrees toward the lone car's lane. Its front
+    // corner sticks into that lane. The lone car cannot drive around it:
+    // the still car is in the way on the left, and a car parked at the curb
+    // on the right. So the stuck car gives way.
+    World world(stripCity());
+    const LoneCar lone = startLoneCar(world);
+    clearParkedCarsNear(world, lone, 45.0F);
+    const float otherStillAlong = 20.0F;
+    const std::size_t otherStill = stillCarAt(world, lone, otherStillAlong, -kOtherLaneLeft);
+    const float turn = 15.0F * kDegree;
+    // The stuck car's front right corner then stands 0.1 m from the still
+    // car's back.
+    const float stuckAlong = otherStillAlong + kCarHalfSize.x + 0.1F +
+                             (kCarHalfSize.x * std::cos(turn)) + (kCarHalfSize.y * std::sin(turn));
+    const std::size_t stuck = oncomingCar(world, lone, stuckAlong, 0.0F);
+    world.placeCar(stuck, world.carPosition(stuck), world.carHeading(stuck) + turn);
+    const std::size_t parked = stillCarAt(world, lone, otherStillAlong, kParkedRight, otherStill);
+    bool touched = false;
+    for (int step = 0; step < 25 * kSimHz; ++step) {
+        stepLone(world, lone, stuck);
+        touched = touched || touching(world, lone.car, stuck) ||
+                  touching(world, lone.car, otherStill) || touching(world, lone.car, parked);
+    }
+    CHECK_FALSE(touched);
+    CHECK(alongLane(lone, world.carPosition(lone.car)) > stuckAlong + 10.0F);
+}

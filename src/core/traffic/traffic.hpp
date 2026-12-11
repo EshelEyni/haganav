@@ -172,6 +172,75 @@ inline constexpr float kDetourSweepGap = 0.05F;  // meters
 // car. It starts back only once it has kDetourStartGap all around it now.
 inline constexpr float kDetourStartGap = 0.2F; // meters
 
+// --- A car off its line, and knots (#238) -----------------------------------------
+
+// The gap keeping watches a corridor along the car's path (gap.hpp). A car
+// that a push left off its path does not drive where that corridor is. It
+// drives along its nose while it steers back, so its corners may swing into
+// a car beside the corridor. In a jam, an AI car stood 1.46 m off its lane,
+// turned toward another AI car. That car drove off across its front and out
+// of its corridor. The first car then drove off too, and ran into the other
+// car's back corner.
+// So a car whose front corners stick out of its corridor by more than
+// kStartSweepOutside (see cornersOutside() in gap.hpp) also checks its own
+// sweep (sweptBoxes() in detour.hpp) while it is no faster than
+// kDetourSpeed. The sweep runs for as far as the car may drive now (its stop
+// distance), and at most kDetourStartSweep. If it would come within
+// kDetourSweepGap of a car or a person, the car waits. A car that nobody
+// drives does not count (see abandoned()): it would never move out of the
+// way. The gap keeping and the detours deal with it.
+// A car that stood still off its line "creeps" back to it: it drives no
+// faster than kDetourSpeed, and it checks its sweep at every step, until it
+// is back on its line. The sweep steers as a car does at a crawl. A faster
+// car swings wider than that. In a jam, a car that another car had made
+// room for sped up and ran into that car this way.
+inline constexpr float kStartSweepOutside = 0.25F; // meters
+
+// An AI car that stands behind a still car, and finds no way around it, is
+// "stuck". In a jam, the player's car pushed an AI car up to a car the
+// player then left in the road. Its corner stuck out into the other lane.
+// A car that came the other way waited for it, and stood in the way of its
+// detour. So a stuck car counts as a still car (see stillCar()). The cars
+// that wait for it then drive around it, as around any still car. And a
+// detour may start in front of a stuck car (see clearDetour()). Two cars
+// that stood behind the same still car, one on each side, each waited for
+// the other to come through first.
+//
+// Two AI cars can still block each other for good (a "knot"). Neither one
+// can drive around the other. A knot is one of these:
+// - Each car waits for the other: the other one is ahead of it, or in its
+//   sweep.
+// - One car waits for a stuck car, and cannot drive around it. For example,
+//   the stuck car is in its sweep.
+// After a car has waited kKnotWaitSteps in a knot, one car gives way: it
+// backs up (as before a detour, see kBackUpGap) until it is out of the
+// other car's way. That is the way the other car takes until it has driven
+// kYieldPassed: its corridor, and its sweep if it is off its line. A way
+// from where it stands now is not enough. The other car looks ahead again
+// as it drives, and a car beside its path may then be in the way again. The
+// car keeps kYieldSweepGap from that sweep. The sweep turns the car back to
+// its line a little sooner than the car does, so a car that kept only
+// kDetourSweepGap stood in the way again. The car backs up in steps of
+// kYieldStep, and no more than kMaxBackUp. Its center may end at most
+// kYieldLaneError off its own path, or no farther off than it is now. Then
+// it stands still while the other car drives on.
+//
+// Who gives way is a fixed rule, so a run always does the same thing. A
+// stuck car gives way to the car that waits for it. Of two cars that wait
+// for each other, the one with the lower index tries first. If backing up
+// does not free the other car's way, the other one tries. If no car can,
+// they try again after kKnotRetrySteps.
+//
+// The car that gives way drives on once the other car has moved
+// kYieldPassed from where it stood, or has left, or after kYieldMaxSteps.
+inline constexpr int kKnotWaitSteps = 2 * kSimHz;
+inline constexpr int kKnotRetrySteps = kSimHz;
+inline constexpr float kYieldSweepGap = 0.3F;                // meters
+inline constexpr float kYieldStep = 0.5F;                    // meters
+inline constexpr float kYieldLaneError = 1.0F;               // meters
+inline constexpr float kYieldPassed = 2.0F * kCarHalfSize.x; // meters
+inline constexpr int kYieldMaxSteps = 10 * kSimHz;
+
 // The edges where AI cars may appear: the usable edges (Routes::usable())
 // in the largest group of lanes where a car can drive from any lane to any
 // other. Graph books call such a group "strongly connected". A car that
@@ -316,6 +385,14 @@ private:
         [[nodiscard]] bool backingUp() const { return !path.empty(); }
     };
 
+    // A car that gives way in a knot (see kKnotWaitSteps).
+    struct Yield {
+        std::size_t to = 0;  // the car it lets through, an index in Cars
+        float backTo = 0.0F; // the station on its path where its center stops
+        Vec2 toAt;           // where that car stood when the yield began
+        int steps = 0;       // how long the yield has lasted
+    };
+
     // One slot of the pool.
     struct Slot {
         std::size_t car = 0; // the index in Cars
@@ -338,6 +415,19 @@ private:
         // Steps left until the car may look for a detour again.
         int detourRetry = 0;
         std::optional<Detour> detour;
+        // The car it stood and waited for in the last step, if any: what its
+        // gap keeping or its sweep stops it for. An index in Cars.
+        std::optional<std::size_t> waitCar;
+        // True if, in the last step, it stood behind a still car and found
+        // no way around it: it is stuck (see kKnotWaitSteps).
+        bool stuck = false;
+        // True while it creeps back to its line (see kStartSweepOutside).
+        bool creep = false;
+        // How many steps in a row it has been in a knot with its waitCar, up
+        // to kKnotWaitSteps. Steps left until its knot may be untied again.
+        int knotSteps = 0;
+        int knotRetry = 0;
+        std::optional<Yield> yield;
     };
 
     // What drive() works out for one car before the junction rules judge it.
@@ -409,11 +499,15 @@ private:
 
     // --- Detours (detour.hpp) ---
 
-    // True if car `car` stands still for good: it is not the player's car,
-    // no AI driver drives it (a parked car, a car the player left, or a
-    // stranded AI car), and it stands still.
+    // True if car `car` stands still for good. It is not the player's car,
+    // and either nobody drives it and it stands still (abandoned()), or it
+    // is a stuck AI car (see kKnotWaitSteps).
     [[nodiscard]] bool stillCar(const PhysicsWorld& physics, const Cars& cars,
                                 const TrafficSurroundings& around, std::size_t car) const;
+    // True if car `car` stands still, and nobody drives it: a parked car, a
+    // car the player left, or a stranded AI car.
+    [[nodiscard]] bool abandoned(const PhysicsWorld& physics, const Cars& cars,
+                                 const TrafficSurroundings& around, std::size_t car) const;
     // Looks for a way around the still car `still` for the car in `slot`.
     // If it finds a clear one, the car starts on it, and it gives true.
     bool planPass(Slot& slot, const PhysicsWorld& physics, const Cars& cars,
@@ -451,13 +545,47 @@ private:
         float distance = 0.0F;
         float gap = 0.0F;
         std::optional<float> nowGap;
+        // True if a car that nobody drives and that stands still
+        // (abandoned()) does not count. A stuck AI car still counts: it may
+        // find a way on later.
+        bool skipStill = false;
     };
-    // True if the sweep comes too close to another car, the player on foot
-    // or a pedestrian. With `touchesSolid`, a box that touches a solid
-    // counts as well.
-    [[nodiscard]] bool sweepTouches(const Slot& slot, const Cars& cars,
+    // What the sweep comes too close to: another car, the player on foot or
+    // a pedestrian. With `touchesSolid`, a box that touches a solid counts
+    // as well. std::nullopt if the sweep keeps clear of all of them.
+    [[nodiscard]] std::optional<Obstacle>
+    sweepBlocker(const Slot& slot, const PhysicsWorld& physics, const Cars& cars,
+                 const TrafficSurroundings& around, const Sweep& sweep,
+                 const SolidTest* touchesSolid);
+    // True if sweepBlocker() finds something.
+    [[nodiscard]] bool sweepTouches(const Slot& slot, const PhysicsWorld& physics, const Cars& cars,
                                     const TrafficSurroundings& around, const Sweep& sweep,
-                                    const SolidTest* touchesSolid);
+                                    const SolidTest* touchesSolid) {
+        return sweepBlocker(slot, physics, cars, around, sweep, touchesSolid).has_value();
+    }
+
+    // --- A car off its line, and knots (see kStartSweepOutside) ---
+
+    // True if the front corners of the car in `slot`, which has an agent,
+    // stick out of its corridor by more than kStartSweepOutside.
+    [[nodiscard]] static bool offLine(const Slot& slot, const Cars& cars);
+    // The start check of a car off its line: what its sweep over the next
+    // `distance` meters comes too close to, if anything. A car that nobody
+    // drives does not count (see abandoned()).
+    [[nodiscard]] std::optional<Obstacle>
+    startBlocker(const Slot& slot, const PhysicsWorld& physics, const Cars& cars,
+                 const TrafficSurroundings& around, float distance);
+    // Counts how long each car has been in a knot, and makes one car of each
+    // knot give way (see kKnotWaitSteps).
+    void untieKnots(const Cars& cars, const TrafficSurroundings& around,
+                    const SolidTest& touchesSolid);
+    // Starts a yield for the car in `slot`, which lets the car in `other`
+    // through, if backing up frees that car's way. Gives true if it did.
+    static bool startYield(Slot& slot, const Slot& other, const Cars& cars,
+                           const TrafficSurroundings& around, const SolidTest& touchesSolid);
+    // One step of a car that gives way.
+    static DriveInput yieldStep(Slot& slot, const PhysicsWorld& physics, const Cars& cars,
+                                const TrafficSurroundings& around, const SolidTest& touchesSolid);
 
     // True if `p` is closer than kTrafficNodeClearance to a graph node.
     [[nodiscard]] bool nearNode(Vec2 p) const;
@@ -467,6 +595,7 @@ private:
 
     // The slot of car `car`, or nullptr for a car that is not in the pool.
     [[nodiscard]] const Slot* slotOf(std::size_t car) const;
+    [[nodiscard]] Slot* slotOf(std::size_t car);
 
     Routes routes_;
     JunctionZones zones_;
