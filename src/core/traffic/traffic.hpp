@@ -549,7 +549,8 @@ private:
                         const TrafficSurroundings& around);
     // The first car or person that leaves no room on the car's way through
     // its group of zones (rule 2 in junctions.hpp): its center, or
-    // std::nullopt if the way is clear.
+    // std::nullopt if the way is clear. The way starts at the first zone's
+    // edge, or at the car's front bumper once that is past the edge.
     [[nodiscard]] std::optional<Vec2> wayBlocker(const Slot& slot, const PhysicsWorld& physics,
                                                  const Cars& cars,
                                                  const TrafficSurroundings& around,

@@ -622,10 +622,16 @@ std::vector<ZoneVerdict> judgeZone(std::span<const ZoneCar> cars) {
         const ZoneCar& car = cars[k];
         // Rule 1. A committed car that is already ahead on this car's way,
         // on the same lane, does not count: this car only follows it.
+        // The same holds the other way round (#265). A push can leave this
+        // car in the zone, ahead of another car on that car's way. That car
+        // only follows this one, and the gap rule keeps it behind. So it
+        // does not count either. If this car waited for it, each car would
+        // wait for the other one, for good.
         const auto blocksK = [&](std::size_t other) {
             const ZoneCar& o = cars[other];
             const bool followed = o.committed && o.inside && aheadOnTrack(car.track, o.track);
-            return !followed && conflict(k, other);
+            const bool leads = car.inside && aheadOnTrack(o.track, car.track);
+            return !followed && !leads && conflict(k, other);
         };
         const bool rule1 = std::ranges::none_of(inZone, blocksK);
         const bool rule2 = car.wayClear;
