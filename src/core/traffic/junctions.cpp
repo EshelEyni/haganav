@@ -350,6 +350,25 @@ bool JunctionZones::contains(Vec2 p, float margin) const {
     return inside;
 }
 
+std::vector<std::size_t> JunctionZones::zonesAt(Vec2 p, float margin) const {
+    // As in contains(). A big circle is filed in several cells, so the
+    // same zone can turn up more than once. The sort and unique below keep
+    // one of each.
+    std::vector<std::size_t> found;
+    zoneGrid_.forCells(GrowingBox{p, p}.grown(std::max(margin, 0.0F)),
+                       [this, &found, p, margin](const std::vector<std::size_t>& cell) {
+                           for (const std::size_t z : cell) {
+                               if (depthIn(zones_[z], p) < margin) {
+                                   found.push_back(z);
+                               }
+                           }
+                       });
+    std::ranges::sort(found);
+    const auto repeats = std::ranges::unique(found);
+    found.erase(repeats.begin(), repeats.end());
+    return found;
+}
+
 // --- Where a path meets a zone ------------------------------------------------------
 
 std::optional<ZoneCrossing> crossZone(const JunctionZone& zone, std::span<const PathPoint> path,

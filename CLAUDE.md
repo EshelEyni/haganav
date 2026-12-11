@@ -249,11 +249,14 @@ A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` ru
     inside a lane or at a node with two arms. The junction rules make the cars take turns there.
     A car waits at its stop line, 12 m from the bend, while a car comes round the bend the other way.
     A bend zone acts like a junction zone in every other way too. No new AI car appears within 14.2 m of a bend's center.
-    No detour runs within 10.2 m of it, to pass a still car or to bring a stranded car back.
     Rule 2 of `junctions.hpp` (the way out must be clear) holds a car at its stop line while any car slower than 2 m/s
-    stands on its way through the bend, or up to 8 m past it.
-    A parked car or a car the player left counts too, and a held car does not plan a detour.
-    So a car that stands still for good near a narrow bend closes that lane until the waiting cars despawn (#246).
+    stands on its way through the bend, or up to 8 m past it. A parked car or a car the player left counts too.
+  - A car that stands still for good near a junction or bend zone does not close its lane (#246).
+    A detour (to pass a still car, or to bring a stranded car back) may run into the zones the car is about to cross.
+    The car then waits where it stands and asks the junction rules with its detour's track.
+    It drives only once the rules let it in, so no other car is in the zone with it.
+    A held car may plan a detour too. A car that rule 2 holds because a still car stands on its way out drives around that car.
+    A detour into a zone needs room on its way out (rule 2). If its way out fills while it waits, the car gives the detour up.
   From the default start, a run of a full cycle must touch a wall on foot and drive a car.
   Otherwise it fails with "the player never touched a solid in a full script cycle"
   or "the player never drove in a full script cycle". In a city with AI lanes, it must also see an AI car,

@@ -190,6 +190,54 @@ inline constexpr int kPlayerPushExcuseSteps = kSimHz / 2;
 // side: kStandstillGap plus a car.
 inline constexpr float kDetourClearAhead = kStandstillGap + (2.0F * kCarHalfSize.x); // meters
 
+// --- Detours near a junction or a narrow bend (#246) ----------------------------------
+//
+// A car can stand still for good just before a junction zone or a bend zone
+// (junctions.hpp), or just past one. A pass around it then runs into the
+// zone. The junction rules know nothing of the detour's region, so a detour
+// used to keep half a car away from every zone. Then no car could get past
+// such a car, and its lane stayed closed until the cars that waited behind
+// it despawned. A triage of long stands found this behind 18% of the time
+// that AI cars stood still for over a minute.
+//
+// Now a detour may run into the zones of the car's group: the next junction
+// or bend, and the zones that follow it closely. It may not run into any
+// other zone. The car then takes its turn there for the whole detour, as a
+// driver who pulls out to pass a parked car at a corner waits until the
+// junction is clear:
+// - The junction rules see the car on its moved path: its track through the
+//   zones is the detour's track. So a car whose track the detour crosses
+//   waits for it, and the other way round.
+// - Until the rules let it in, the car does not start. It stands where it
+//   is, and the rules see its stop line there: kDetourTurnLine ahead of
+//   its front bumper. So it asks at once, and it commits as soon as the
+//   rules let it in. A committed car never stops for the rules again until
+//   it has left its group (junctions.hpp). So it holds its turn for the
+//   whole way through the zones.
+// - The region (Traffic::Detour) leaves out the boxes in those zones. The
+//   junction rules keep the other cars out there instead. Otherwise a car
+//   that the rules let in first could stop short of a box that the waiting
+//   car has not reached yet, inside the junction, and each would wait for
+//   the other.
+// - The detour also needs room on its way through the group (rule 2),
+//   along the moved path. A car whose way fills up while it waits gives up
+//   the detour. Its agent goes back to how it was, and it tries again later.
+//   So it never holds its region while it cannot go.
+// - A car that has committed to its group already gives that up when it
+//   plans such a detour: the rules must judge its new track first.
+//
+// Two more rules let the cars that wait at a zone get past a still car:
+// - A car that the junction rules hold may plan a detour too. Its detour
+//   runs into the zone, so it waits for its turn anyway.
+// - Rule 2 holds a car at its stop line while a car stands on its way out
+//   of the junction. If that is a car that stands still for good, it never
+//   clears. So the held car plans a pass around it, from its stop line,
+//   through the zone. Along the moved path, the still car is no longer on
+//   its way.
+// The detour's own checks (detour.hpp, and kDetourWatchExtra below) still
+// keep it clear of every car that comes the other way.
+inline constexpr float kDetourTurnLine = kCommitMargin; // meters
+
 // A person in a detour's way keeps the car from starting on it only when
 // they are within kDetourClearAhead of the car's front, or stand still:
 // slower than kDetourStillPerson. A person farther along who walks moves on
@@ -437,7 +485,7 @@ private:
         // Car-sized boxes along the moved path, a meter apart, from where
         // the car starts to where it is back on its lane. Other AI cars stop
         // short of them (see nearestAhead()). A box drops out once the car
-        // is past it.
+        // is past it. A box that reaches into one of `zones` is not here.
         std::vector<TurnedBox> region;
         GrowingBox bounds; // around the region, for a quick first test
         // While the car first backs up: the moved path it drives after
@@ -447,6 +495,14 @@ private:
         std::vector<PathPoint> path;
         float end = 0.0F;
         float backTo = 0.0F;
+        // The zones of the car's group that its way runs into (#246). The
+        // car takes its turn there for the whole detour: it starts only
+        // once the junction rules let it in (see kDetourTurnLine).
+        std::vector<std::size_t> zones;
+        // While the car waits for that turn: its agent as it was before it
+        // took the detour's path. A car that gives up the wait goes back to
+        // it (see dropWait()).
+        std::optional<TrafficAgent> before;
 
         [[nodiscard]] bool backingUp() const { return !path.empty(); }
     };
@@ -507,7 +563,7 @@ private:
         float rear = 0.0F;   // the rear bumper, meters along the path
         float speed = 0.0F;  // forward, never below zero
         // What leaves no room on its way through the group (rule 2).
-        std::optional<Vec2> wayBlocker;
+        std::optional<Obstacle> wayBlocker;
         bool held = false;       // the junction rules stop it at its stop line
         bool byWatchdog = false; // a zone let it in only by the watchdog
 
@@ -547,14 +603,34 @@ private:
     // lets it in.
     void judgeJunctions(const PhysicsWorld& physics, const Cars& cars,
                         const TrafficSurroundings& around);
-    // The first car or person that leaves no room on the car's way through
-    // its group of zones (rule 2 in junctions.hpp): its center, or
-    // std::nullopt if the way is clear. The way starts at the first zone's
-    // edge, or at the car's front bumper once that is past the edge.
-    [[nodiscard]] std::optional<Vec2> wayBlocker(const Slot& slot, const PhysicsWorld& physics,
-                                                 const Cars& cars,
-                                                 const TrafficSurroundings& around,
-                                                 const CarStep& car);
+    // Where a car's way runs through its group of zones, in meters along
+    // its path: where it enters the first zone and leaves the last one.
+    // `rear` is the car's rear bumper.
+    struct WayThrough {
+        float in = 0.0F;
+        float out = 0.0F;
+        float rear = 0.0F;
+    };
+    // The first car or person that leaves no room on the way through the
+    // group of zones of the car in `slot`, along `path` (rule 2 in
+    // junctions.hpp): its center, and its index for a car. std::nullopt if
+    // the way is clear. The way starts at the first zone's edge, or at the
+    // car's front bumper once that is past the edge.
+    [[nodiscard]] std::optional<Obstacle> wayBlocker(const Slot& slot, const PhysicsWorld& physics,
+                                                     const Cars& cars,
+                                                     const TrafficSurroundings& around,
+                                                     std::span<const PathPoint> path,
+                                                     const WayThrough& way);
+    // The first group of zones (groupSize()) of a car on `agent`'s route
+    // that drives `path`, with its center `along` meters along it. A detour
+    // looks at the group along its moved path. The zones are empty if there
+    // is no zone ahead.
+    struct GroupAhead {
+        std::vector<std::size_t> zones;
+        WayThrough way;
+    };
+    [[nodiscard]] GroupAhead groupAhead(const TrafficAgent& agent, std::span<const PathPoint> path,
+                                        float along) const;
     // A car that nobody drives, which the moving player's car touched in
     // the last kPlayerPushExcuseSteps steps.
     struct PushedCar {
@@ -609,13 +685,23 @@ private:
     bool planRejoin(Slot& slot, const PhysicsWorld& physics, const Cars& cars,
                     const TrafficSurroundings& around, const SolidTest& touchesSolid);
     // The detour along `moved` for the car in `slot`, for its center from
-    // station `from` to `to`, if its way is clear: no solid, no junction
-    // zone, no car or person, no other detour, and no AI car on its way
-    // into it. Otherwise std::nullopt.
+    // station `from` to `to`, if its way is clear: no solid, no car or
+    // person, no other detour, and no AI car on its way into it. `group` is
+    // the car's group along `moved`, for a car at `from`. The way may run
+    // into its zones (#246), but into no other zone. Then the car's way
+    // through them must have room too (rule 2), and the detour lists them
+    // (Detour::zones). Otherwise std::nullopt.
     [[nodiscard]] std::optional<Detour>
     clearDetour(const Slot& slot, const PhysicsWorld& physics, const Cars& cars,
                 const TrafficSurroundings& around, const SolidTest& touchesSolid,
-                std::span<const PathPoint> moved, float from, float to);
+                std::span<const PathPoint> moved, float from, float to, const GroupAhead& group);
+    // True if the car in `slot` waits for its turn at the zones of its
+    // detour: it has not committed to its group (`car`), and its detour
+    // runs into it (see kDetourTurnLine).
+    [[nodiscard]] static bool waitsForTurn(const Slot& slot, const CarStep& car);
+    // The car in `slot` gives up its wait for a turn: its agent goes back
+    // to how it was before the detour, and it drops the detour and its pass.
+    static void dropWait(Slot& slot);
     // True if the car in `slot` can back up `distance` meters and still
     // keep kBackUpGap to any car, person or solid behind it. It is static:
     // it needs nothing of the Traffic itself, only what it is given.

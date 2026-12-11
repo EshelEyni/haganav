@@ -21,10 +21,12 @@
 // and the car's lane error is measured from it.
 //
 // This file holds the geometry. The traffic (traffic.cpp) decides when a car
-// may take a detour. The moved way must be clear of cars, solids and
-// junction zones, and of people who stand still or are near the car (see
-// kDetourStillPerson). No other AI car may be on its way into it. While the
-// car drives it, the other AI cars stop short of it.
+// may take a detour. The moved way must be clear of cars and solids, and of
+// people who stand still or are near the car (see kDetourStillPerson). No
+// other AI car may be on its way into it. While the car drives it, the other
+// AI cars stop short of it. A way that runs into a junction or bend zone
+// must take its turn there, like any car (#246, see kDetourTurnLine in
+// traffic.hpp).
 //
 // This is pure logic with no raylib and no Box2D.
 
