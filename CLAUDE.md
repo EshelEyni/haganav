@@ -220,6 +220,9 @@ A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` ru
     A car that backs up stops if someone comes up behind it.
     Its center ends within `kYieldLaneError` (1 m) of its lane, or no farther off than it was.
   - No two AI cars that are not stranded touch ("AI cars N and M crashed").
+    On a narrow two-way street, the lanes lie closer than `kConflictGap` (2.4 m). Two cars have no room to pass at a sharp bend there.
+    So a bend that turns more than `kBendZoneDegrees` (20°) gets a bend zone (`junctions.hpp`), inside a lane or at a node with two arms.
+    The junction rules make the cars take turns there. A car waits at its stop line while a car comes round the bend the other way (#255).
     A car is excused for 3 s (`kCrashExcuseSteps`) after the player or the player's car touches it.
     An excused AI car passes its excuse to every AI car it touches, but only the time it has left.
     So every excuse in a pile-up ends at most 3 s after the player's last touch. Two excused cars that keep touching

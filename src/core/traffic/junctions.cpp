@@ -81,11 +81,10 @@ Vec2 closestOnLine(Vec2 p, std::span<const Vec2> line) {
     return best;
 }
 
-// How far the road turns at `b`, on the way from `a` to `c`, in radians: 0
-// on a straight, pi for a full U-turn. Either side counts the same.
-float turnAngle(Vec2 a, Vec2 b, Vec2 c) {
-    const Vec2 in = sub(b, a);
-    const Vec2 out = sub(c, b);
+// How far a road turns from the way `in` to the way `out`, in radians: 0
+// on a straight, pi for a full U-turn. Either side counts the same. A way
+// of length 0 gives 0, so it never counts as a bend.
+float turnAngle(Vec2 in, Vec2 out) {
     const float cross = (in.x * out.y) - (in.y * out.x);
     return std::abs(std::atan2(cross, dot(in, out)));
 }
@@ -229,40 +228,78 @@ JunctionZones::JunctionZones(const CityMap& map, const Routes& routes)
         }
     }
 
-    // 5. The bend zones (see kBendZoneDegrees). Each pair of lanes on one
-    // road is looked at once, from its edge with the lower index.
-    const std::size_t junctions = zones_.size();
-    const auto inJunction = [&](Vec2 p) {
-        return std::ranges::any_of(
-            std::span(zones_).first(junctions),
-            [p](const JunctionZone& zone) { return depthIn(zone, p) < 0.0F; });
+    // 5. The bend zones (see kBendZoneDegrees). First the narrow test: does
+    // the lane of edge `e` run on a two-way road whose two lanes lie closer
+    // than kConflictGap? Each lane keeps the same offset from the road's
+    // middle all along, so the closest point of any straight part gives the
+    // gap. A corner of the outer lane lies farther out, along its miter (see
+    // offsetLine() in lanes.cpp).
+    const auto narrow = [&](std::size_t e) {
+        const std::optional<std::size_t> back = routes.reverseOf(e);
+        if (!aiLane(e) || !back || !aiLane(*back)) {
+            return false; // a one-way road
+        }
+        float apart = kInfinity;
+        for (const Vec2 p : lanes[e].points) {
+            apart = std::min(apart, lengthOf(sub(p, closestOnLine(p, lanes[*back].points))));
+        }
+        return apart < kConflictGap;
     };
     constexpr float kBendTurn = kBendZoneDegrees * std::numbers::pi_v<float> / 180.0F;
+
+    // 5a. A bend at a node with only two arms, where one edge ends and the
+    // next one begins. An OSM way often ends at a bend like that. The zone
+    // sits on the node, like a junction's, so zonesAhead() finds it the same
+    // way. No arm is minor there: the top rank is the smaller road's.
+    for (std::size_t e = 0; e < edges.size(); ++e) {
+        const std::size_t n = edges[e].to;
+        if (!aiLane(e) || neighbors[n].size() != 2 || zoneOfNode_[n] != kNoZone || !narrow(e) ||
+            !isFinite(nodes[n])) {
+            continue;
+        }
+        const std::span<const Vec2> in = lanes[e].points;
+        for (const std::size_t next : routes.outEdges(n)) {
+            if (!aiLane(next) || routes.reverseOf(e) == next) {
+                continue; // closed to AI cars, or a U-turn
+            }
+            const std::span<const Vec2> out = lanes[next].points;
+            if (in.size() < 2 || out.size() < 2) {
+                continue; // no line to measure
+            }
+            const float turn = turnAngle(sub(in.back(), in[in.size() - 2]), sub(out[1], out[0]));
+            if (turn > kBendTurn) {
+                zoneOfNode_[n] = zones_.size();
+                zones_.push_back({.center = nodes[n],
+                                  .radius = kBendZoneRadius,
+                                  .topRank = std::min(edgeRanks_[e], edgeRanks_[next])});
+                break;
+            }
+        }
+    }
+
+    // 5b. A bend inside an edge's lane, at a corner of its line. Each pair
+    // of lanes on one road is looked at once, from its edge with the lower
+    // index. A corner inside a zone from above gets no zone of its own.
+    const std::size_t nodeZones = zones_.size();
+    const auto inZone = [&](Vec2 p) {
+        return std::ranges::any_of(
+            std::span(zones_).first(nodeZones),
+            [p](const JunctionZone& zone) { return depthIn(zone, p) < 0.0F; });
+    };
     bendsOfEdge_.resize(edges.size());
     for (std::size_t e = 0; e < edges.size(); ++e) {
         const std::optional<std::size_t> back = routes.reverseOf(e);
-        if (!back || *back < e || !aiLane(e) || !aiLane(*back)) {
-            continue; // a one-way road, or the pair was looked at already
+        if (!back || *back < e || !narrow(e)) {
+            continue; // the pair was looked at already, or it has room for two cars
         }
         const std::span<const Vec2> line = lanes[e].points;
         const std::span<const Vec2> other = lanes[*back].points;
-        // How far apart the two lanes lie. Each lane keeps the same offset
-        // from the road's middle all along, so the closest point of any
-        // straight part gives it. A corner of the outer lane lies farther
-        // out, along its miter (see offsetLine() in lanes.cpp).
-        float apart = kInfinity;
-        for (const Vec2 p : line) {
-            apart = std::min(apart, lengthOf(sub(p, closestOnLine(p, other))));
-        }
-        if (!(apart < kConflictGap)) {
-            continue; // room for two cars, even at a bend
-        }
         for (std::size_t i = 1; i + 1 < line.size(); ++i) {
-            if (!(turnAngle(line[i - 1], line[i], line[i + 1]) > kBendTurn)) {
+            if (!(turnAngle(sub(line[i], line[i - 1]), sub(line[i + 1], line[i])) > kBendTurn)) {
                 continue;
             }
             const Vec2 middle = scaled(add(line[i], closestOnLine(line[i], other)), 0.5F);
-            if (!isFinite(middle) || inJunction(middle)) {
+            if (!isFinite(middle) || inZone(middle)) {
                 continue;
             }
             bendsOfEdge_[e].push_back(zones_.size());

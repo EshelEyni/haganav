@@ -150,17 +150,19 @@ inline constexpr float kStopLineGap = 4.0F; // meters
 // car on the outer lane cuts the corner toward the inner lane. On a winding
 // street in Rosh HaAyin, two cars that met at a bend touched (#255).
 //
-// So a corner of a lane's line (Lane::points) that turns more than
-// kBendZoneDegrees gets a bend zone, if its lane and the lane the other way
-// lie closer than kConflictGap. The zone is a circle of kBendZoneRadius
-// around the point halfway between the two lanes. A car's track there
+// So a bend that turns more than kBendZoneDegrees gets a bend zone, if its
+// lane and the lane the other way lie closer than kConflictGap. A bend can
+// be a corner of a lane's line (Lane::points). Its zone is a circle of
+// kBendZoneRadius around the point halfway between the two lanes. A bend
+// can also be a node with only two arms, where one edge ends and the next
+// one begins. Its zone is the same circle around the node. A car's track there
 // conflicts with the track the other way, so the rules let only one way
 // through at a time. A car waits at its stop line while a car comes through
 // the bend the other way, as a driver does at a bend of a narrow street.
 // Cars on the same lane follow each other through, as at a junction.
 //
-// A corner inside a junction zone gets no bend zone: the junction's own zone
-// already makes the cars take turns there.
+// A corner inside a junction zone, or inside the zone of a bend at a node,
+// gets no bend zone of its own: that zone already makes the cars take turns.
 //
 // Why 20 degrees: a car that steers round a bend is a few degrees off its
 // line for a moment. At 6 degrees, the front corner of a 4.4 m car sits
@@ -169,10 +171,13 @@ inline constexpr float kStopLineGap = 4.0F; // meters
 // a 30 degree limit still let cars touch at milder bends. 20 degrees did
 // not, and it adds about half as many zones as 15 degrees.
 inline constexpr float kBendZoneDegrees = 20.0F;
-// A car's corners swing out while any part of it rounds the bend. The lane
-// path rounds a sharp corner from kLaneCornerCut (3 m) before it to 3 m after
-// it. So the zone reaches half a car past that curve, and a little more.
-inline constexpr float kBendZoneRadius = 6.0F; // meters
+// A car that leaves a sharp bend is still off its line for a while. It
+// cannot turn as tightly as a 90 degree corner of its path asks, so it runs
+// wide and then swings back. In a test, a car that turned right at such a
+// corner was still 0.4 m off its line 8 m past it. A car that waits stands
+// kStopLineGap before the zone. So with 8 m, its front bumper is 12 m from
+// the bend, where the car that comes out is back on its line.
+inline constexpr float kBendZoneRadius = 8.0F; // meters
 
 // The area around one junction node, or around a narrow bend.
 struct JunctionZone {
@@ -197,12 +202,14 @@ public:
     // Every zone: first the junction zones, then the bend zones.
     [[nodiscard]] std::span<const JunctionZone> zones() const { return zones_; }
 
-    // The zone of a junction node. std::nullopt for any other node, and for
-    // a bad index.
+    // The zone of a junction node, or of a node where a narrow street bends
+    // (see kBendZoneDegrees). std::nullopt for any other node, and for a bad
+    // index.
     [[nodiscard]] std::optional<std::size_t> zoneOf(std::size_t node) const;
 
-    // The bend zones on an edge's lane, in driving order. The edge the other
-    // way has the same zones, in the other order. Empty for a bad index.
+    // The bend zones inside an edge's lane, in driving order. The edge the
+    // other way has the same zones, in the other order. A bend at the lane's
+    // end node is not here: zoneOf() gives it. Empty for a bad index.
     [[nodiscard]] std::span<const std::size_t> bendsOf(std::size_t edge) const;
 
     // The rank of the edge's road (streetStyle()), or 0 for a bad index.
