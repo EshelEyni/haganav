@@ -222,7 +222,7 @@ A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` ru
   - No two AI cars that are not stranded touch ("AI cars N and M crashed").
     A car is excused for 3 s (`kCrashExcuseSteps`) after the player or the player's car touches it.
     An excused AI car passes its excuse to every AI car it touches, but only the time it has left.
-    So a whole pile-up runs out 3 s after the player's last touch. Two excused cars that keep touching
+    So every excuse in a pile-up ends at most 3 s after the player's last touch. Two excused cars that keep touching
     do not renew each other (#253). If they still touch then, it is a crash.
     People on foot cannot push a car: not alone, not in a line or crowd (#237),
     and not the player through a pedestrian, or a pedestrian through the player (#239).

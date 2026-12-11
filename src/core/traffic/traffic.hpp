@@ -113,7 +113,7 @@ inline constexpr float kTrafficTouchMargin = 0.01F; // meters
 // excused for this long after the player on foot or the player's car
 // touches it. An excused AI car passes its excuse on to every AI car it
 // touches, so the excuse spreads down a pile-up. But it passes on only the
-// steps it has left. So the whole pile-up runs out together, this long
+// steps it has left. So every excuse in a pile-up ends at most this long
 // after the player's last touch. Two excused cars that keep touching do
 // not renew each other (#253). If they still touch then, it is a crash.
 //
