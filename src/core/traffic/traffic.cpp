@@ -658,6 +658,18 @@ void Traffic::seeJunctions(const PhysicsWorld& physics, const Cars& cars) {
             growWindow(agent, routes_, ahead + kChainRoom);
             seeGroup(slot, agent, car, front);
         }
+        // Then it looks for the next zone, as far as the cars ahead of it
+        // could fill the road (see queueBlocker()).
+        while (noPassingIn(car) && car.group == car.zones.size() && asksAt(car.toLine, car.speed)) {
+            const float end = pathLength(agent.path);
+            const float ahead = end - agent.along;
+            if (end - car.groupOut() >= roomToWait(aheadOnWay(slot, cars, car, end).size()) ||
+                agent.pathEnds || ahead >= kMaxGroupAhead) {
+                break;
+            }
+            growWindow(agent, routes_, ahead + kQueueSpace);
+            seeGroup(slot, agent, car, front);
+        }
         notePass(slot.pass,
                  PassView{.group = car.groupZones(),
                           .toLine = car.toLine,
@@ -699,10 +711,12 @@ void Traffic::judgeJunctions(const PhysicsWorld& physics, const Cars& cars,
         }
         const JunctionPass& pass = slots_[s].pass;
         if (pass.asking && !isCommitted(pass)) {
-            car.wayBlocker = wayBlocker(slots_[s], physics, cars, around, slots_[s].agent->path,
-                                        {.in = car.zones.front().crossing.in,
-                                         .out = car.zones[car.group - 1].crossing.out,
-                                         .rear = car.rear});
+            car.wayBlocker = wayBlocker(
+                slots_[s], physics, cars, around, slots_[s].agent->path,
+                {.in = car.zones.front().crossing.in, .out = car.groupOut(), .rear = car.rear});
+            if (!car.wayBlocker) {
+                car.wayBlocker = queueBlocker(slots_[s], cars, car);
+            }
         }
         for (std::size_t g = 0; g < car.group; ++g) {
             atZones.push_back({.zone = car.zones[g].zone, .slot = s, .place = g});
@@ -742,8 +756,8 @@ void Traffic::judgeJunctions(const PhysicsWorld& physics, const Cars& cars,
              .minor = zonePass.fromEdge && zones_.rankOf(*zonePass.fromEdge) < topRank,
              .asking = pass.asking,
              .committed = isCommitted(pass),
-             .near =
-                 at.place == 0 || zones_.zones()[at.zone].tight || nearZone(toZoneLine, car.speed),
+             .near = at.place == 0 || zones_.zones()[at.zone].noPassing() ||
+                     nearZone(toZoneLine, car.speed),
              .inside = car.rear >= trackFrom,
              .askedAt = pass.askedAt,
              .stoodAtLine = pass.stoodAtLine,
@@ -849,6 +863,72 @@ std::optional<Obstacle> Traffic::wayBlocker(const Slot& slot, const PhysicsWorld
         }
     }
     return std::nullopt;
+}
+
+bool Traffic::noPassingIn(const CarStep& car) const {
+    return std::ranges::any_of(car.groupZones(), [this](const ZonePass& pass) {
+        return zones_.zones()[pass.zone].noPassing();
+    });
+}
+
+std::vector<std::size_t> Traffic::aheadOnWay(const Slot& slot, const Cars& cars, const CarStep& car,
+                                             float limit) const {
+    if (!slot.agent) {
+        return {}; // no path, so nothing is ahead on it
+    }
+    // A car may drive a detour or creep back to its line. So it counts from
+    // farther to the side than a car on its line needs, but only if it goes
+    // the same way: the oncoming lane can lie closer than that.
+    constexpr float kSideReach = 3.0F;     // meters
+    constexpr float kSameWayCosine = 0.5F; // less than 60 degrees apart
+    const std::span<const PathPoint> path = slot.agent->path;
+    const PathRange range{.from = car.rear + (2.0F * kCarHalfSize.x), .to = limit};
+    std::vector<std::pair<float, std::size_t>> found; // meters along the path, slot
+    for (std::size_t s = 0; s < slots_.size(); ++s) {
+        const Slot& other = slots_[s];
+        if (&other == &slot || !other.agent) {
+            continue;
+        }
+        const std::optional<PathProjection> spot =
+            closestOnPath(path, cars.position(other.car), range);
+        if (!spot || spot->distance <= range.from || spot->distance >= range.to ||
+            std::abs(spot->lateralError) > kSideReach) {
+            continue;
+        }
+        const Vec2 way = sub(pointAlongPath(path, spot->distance + 0.5F),
+                             pointAlongPath(path, spot->distance - 0.5F));
+        const float heading = cars.heading(other.car);
+        if (dot(way, {std::cos(heading), std::sin(heading)}) >= kSameWayCosine * lengthOf(way)) {
+            found.emplace_back(spot->distance, s);
+        }
+    }
+    std::ranges::sort(found);
+    std::vector<std::size_t> slots;
+    slots.reserve(found.size());
+    for (const auto& [along, s] : found) {
+        slots.push_back(s);
+    }
+    return slots;
+}
+
+std::optional<Obstacle> Traffic::queueBlocker(const Slot& slot, const Cars& cars,
+                                              const CarStep& car) const {
+    if (!noPassingIn(car) || car.zones.size() == car.group) {
+        return std::nullopt; // no zone ahead where the cars could have to wait
+    }
+    const ZonePass& next = car.zones[car.group];
+    std::vector<std::size_t> waiting = aheadOnWay(slot, cars, car, next.crossing.in);
+    // A car that has committed to the next zone drives on, so it needs no
+    // room before it.
+    std::erase_if(waiting, [&](std::size_t s) {
+        const std::vector<std::size_t>& committed = slots_[s].pass.committedTo;
+        return std::ranges::find(committed, next.zone) != committed.end();
+    });
+    if (waiting.empty() || next.crossing.in - car.groupOut() >= roomToWait(waiting.size())) {
+        return std::nullopt;
+    }
+    const std::size_t blocker = slots_[waiting.front()].car;
+    return Obstacle{.center = cars.position(blocker), .car = blocker};
 }
 
 Traffic::GroupAhead Traffic::groupAhead(const TrafficAgent& agent, std::span<const PathPoint> path,
