@@ -864,6 +864,9 @@ bool Traffic::noPassingIn(const CarStep& car) const {
 
 std::vector<std::size_t> Traffic::aheadOnWay(const Slot& slot, const Cars& cars, const CarStep& car,
                                              float limit) const {
+    if (!slot.agent) {
+        return {}; // no path, so nothing is ahead on it
+    }
     // A car may drive a detour or creep back to its line. So it counts from
     // farther to the side than a car on its line needs, but only if it goes
     // the same way: the oncoming lane can lie closer than that.
