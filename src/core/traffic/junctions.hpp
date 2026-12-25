@@ -24,6 +24,11 @@
 // lane that two cars cannot pass. That stretch gets a zone too, a "tight
 // zone" (see kTightLaneGap).
 //
+// --- Streets that cross on a bridge (#318) ---
+// The city is flat, so a bridge is only a place where two streets cross with
+// no junction. The cars take turns there too. The spot gets a tight zone
+// (see "Streets that cross on a bridge" below).
+//
 // --- Groups ---
 // Two junctions can lie so close that a car has no room to wait between
 // them, such as the two halves of a junction on a divided road, or two
@@ -319,6 +324,31 @@ inline constexpr float kTightLaneGap = 2.2F; // meters
 // one car is in the zone, every car that comes the other way waits.
 inline constexpr float kTightZoneRadius = 5.0F; // meters
 
+// --- Streets that cross on a bridge (#318) ----------------------------------------
+// In OpenStreetMap, a bridge and the street under it share no node. The game
+// has no heights, so the two streets lie on one flat plane, and their lanes
+// cross right in the middle of the street. The gap rule cannot help there.
+// It looks along a car's own path, and the other car comes from the side.
+// In a run, two cars saw each other 0.1 m before they hit, at 13 m/s.
+//
+// So wherever the paths of two lanes cross, and their edges share no node,
+// the stretch where they lie closer than kTightLaneGap gets a tight zone.
+// - It is a tight zone and not one of a new kind, because it needs the same
+//   strict rule: a committed car counts from the moment it commits. Cars
+//   cross here at full speed. A car that goes in "well before" a committed
+//   car could still be in its way when that car comes.
+// - No arm is minor. Nobody stops at a bridge in real life, so a car stops
+//   only if another one comes. First come, first served (rule 4).
+// - Each pair of lanes gets its own zone. A street of two lanes over another
+//   one makes four zones, a few meters apart. They make one group.
+// - The zone also belongs to the lane the other way, if that lane runs
+//   through it. A car on a detour swings out toward that lane. It may only
+//   do that near a zone that it asks for (see Traffic::clearDetour()).
+// - Two lanes that share a node meet there, and that is the business of the
+//   node's own zone.
+// Only lanes count, not turns: a bridge that ends right above another street
+// can be missed.
+
 // The area around one junction node, a narrow bend or a tight stretch.
 struct JunctionZone {
     Vec2 center;         // the node, or the middle of the bend or the stretch
@@ -360,6 +390,7 @@ public:
 
     // The bend zones and tight zones inside an edge's lane, in driving
     // order. The edge the other way has the same zones, in the other order.
+    // Only a zone where two streets cross on a bridge can be missing there.
     // A zone at the lane's end node is not here: zoneOf() gives it. Empty
     // for a bad index.
     [[nodiscard]] std::span<const std::size_t> bendsOf(std::size_t edge) const;
@@ -388,6 +419,12 @@ private:
     // at its corners.
     void addLaneZones(const Routes& routes, std::size_t e,
                       std::span<const std::vector<Vec2>> bends);
+    // Gives a tight zone to each spot where two lanes cross and share no
+    // node (see "Streets that cross on a bridge").
+    void addBridgeZones(const CityMap& map, const Routes& routes);
+    // Adds a zone to the ones inside the edge's lane (bendsOf()), in driving
+    // order, if the lane's path runs through it.
+    void fileOnLane(const Routes& routes, std::size_t edge, std::size_t zone);
 
     std::vector<JunctionZone> zones_;
     std::vector<std::size_t> zoneOfNode_;               // one per node, kNoZone if none
