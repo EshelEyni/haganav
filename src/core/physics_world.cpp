@@ -72,6 +72,53 @@ b2ShapeDef staticShapeDef() {
     return def;
 }
 
+// How deep a body reaches into the solid it is deepest in.
+struct Sink {
+    float depth = 0.0F;               // meters, 0 if it is in no solid
+    b2Vec2 out{.x = 0.0F, .y = 0.0F}; // a unit vector: the shortest way out
+};
+
+// Finds the static polygon that `polygon`, placed at `at`, is deepest in.
+// `bounds` is the box around it, and `filter` says what it collides with.
+Sink deepestSink(b2WorldId world, const b2Polygon& polygon, const b2WorldTransform& at,
+                 const b2Filter& filter, const b2AABB& bounds) {
+    // As in PhysicsWorld::solidsNear(), Box2D hands this back to the
+    // callback as a void* pointer.
+    struct Search {
+        const b2Polygon* polygon = nullptr; // not owned
+        b2WorldTransform at{};
+        Sink deepest;
+    };
+    Search search{.polygon = &polygon, .at = at, .deepest = {}};
+    const auto visit = [](b2ShapeId shape, void* context) {
+        Search& s = *static_cast<Search*>(context);
+        const b2BodyId solid = b2Shape_GetBody(shape);
+        if (b2Body_GetType(solid) != b2_staticBody || b2Shape_GetType(shape) != b2_polygonShape) {
+            return true; // it moves, or it is round
+        }
+        // A "manifold" is Box2D's word for the contact points of two shapes
+        // and the direction to push them apart. This one is fresh: it is for
+        // where the body is now. Box2D measures it in the solid's own frame.
+        const b2WorldTransform solidAt = b2Body_GetTransform(solid);
+        const b2Polygon solidPolygon = b2Shape_GetPolygon(shape);
+        const b2LocalManifold manifold =
+            b2CollidePolygons(&solidPolygon, s.polygon, b2InvMulWorldTransforms(solidAt, s.at));
+        const std::span points(manifold.points);
+        for (const b2LocalManifoldPoint& point :
+             points.first(static_cast<std::size_t>(manifold.pointCount))) {
+            // The separation is below 0 where the two shapes overlap.
+            if (-point.separation > s.deepest.depth) {
+                s.deepest = {.depth = -point.separation,
+                             .out = b2RotateVector(solidAt.q, manifold.normal)};
+            }
+        }
+        return true;
+    };
+    const b2QueryFilter wanted{.categoryBits = filter.categoryBits, .maskBits = filter.maskBits};
+    b2World_OverlapAABB(world, b2Pos_zero, bounds, wanted, visit, &search);
+    return search.deepest;
+}
+
 } // namespace
 
 PhysicsWorld::PhysicsWorld() {
@@ -325,6 +372,42 @@ void PhysicsWorld::teleport(b2BodyId body, Vec2 position, float heading) {
     if (owns(body) && isFinite(position) && std::isfinite(heading)) {
         moveAndStop(body, position, rotationFrom(heading));
     }
+}
+
+// Not const, for the same reason as setVelocity() above.
+// NOLINTNEXTLINE(readability-make-member-function-const)
+float PhysicsWorld::pushOutOfSolids(b2BodyId body, float allowedSink, float maxMove) {
+    // Most cars drive freely and touch nothing, so they stop here. A body
+    // that sank into a wall touched it: Box2D's contacts look 2 cm ahead,
+    // and the sweep stops a faster body before the wall.
+    if (!std::isfinite(allowedSink) || !std::isfinite(maxMove) || !touchesAnything(body)) {
+        return 0.0F;
+    }
+    b2ShapeId shape{};
+    if (b2Body_GetShapes(body, &shape, 1) != 1 || b2Shape_GetType(shape) != b2_polygonShape) {
+        return 0.0F;
+    }
+    const b2Polygon polygon = b2Shape_GetPolygon(shape);
+    const b2Filter filter = b2Shape_GetFilter(shape);
+
+    // One round moves the body out of the solid it is deepest in. That may
+    // push it into another one, where two walls meet. So look again, a few
+    // times. In a gap that is too narrow it would never end, so there is a
+    // last round.
+    constexpr int kRounds = 4;
+    float moved = 0.0F;
+    for (int round = 0; round < kRounds && moved < maxMove; ++round) {
+        const b2WorldTransform at = b2Body_GetTransform(body);
+        const Sink sink = deepestSink(id_, polygon, at, filter, b2Body_ComputeBounds(body));
+        // The last round may only use up what is left of maxMove.
+        const float move = std::min(sink.depth - allowedSink, maxMove - moved);
+        if (!(move > 0.0F)) {
+            break;
+        }
+        b2Body_SetTransform(body, b2OffsetPos(at.p, b2MulSV(move, sink.out)), at.q);
+        moved += move;
+    }
+    return moved;
 }
 
 bool PhysicsWorld::owns(b2BodyId body) const {

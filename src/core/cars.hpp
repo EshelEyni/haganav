@@ -54,6 +54,19 @@ inline constexpr float kCarSafetyFactor = 0.02F;
 // The rest is room for rounding.
 inline constexpr float kCarSpeedTolerance = 3.5F;
 
+// How far a car may be inside a wall at the end of a step, in meters. After
+// each step, Cars::afterStep() moves a car that is deeper back out to this
+// (see PhysicsWorld::pushOutOfSolids()). A car that scrapes along a flat wall
+// rests about 5 mm in, so it is never moved. The help is only for a car that
+// turns against the corner of a building.
+inline constexpr float kCarMaxSink = 0.01F;
+
+// The most that this help moves a car in one step, in meters. In about
+// 120,000 throws at walls, at up to top speed, it needed less than 7 cm. A
+// car that somehow got deep into a building comes out in small moves, not in
+// one jump, and World::checkInvariants() still reports it.
+inline constexpr float kCarMaxPushOut = 0.1F;
+
 // How far a car may sink into a person before World::checkInvariants()
 // complains, in meters. Every car is a Box2D bullet (see Cars::add()), so a
 // fast car stops at a person's side. In tests/test_cars.cpp a car at top
@@ -187,7 +200,9 @@ public:
     // Box2D lists the bodies it moved (PhysicsWorld::movedBodies()), so
     // this only looks at the few awake cars, not at all of them. An
     // inactive car's body is off, so Box2D never moves it.
-    void afterStep(const PhysicsWorld& physics);
+    // First it moves a car that sank into a wall's corner back out (see
+    // kCarMaxSink).
+    void afterStep(PhysicsWorld& physics);
 
     // Moves car `i` at once to `at`, turned to `heading`, with `velocity`.
     // The previous state is set too, so the renderer does not glide from the

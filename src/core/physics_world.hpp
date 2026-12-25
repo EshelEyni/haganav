@@ -189,6 +189,28 @@ public:
     void teleport(b2BodyId body, Vec2 position);
     void teleport(b2BodyId body, Vec2 position, float heading);
 
+    // Moves a body out of the static shapes it sank into, and returns how
+    // far it moved, in meters. Call it after step(). It leaves a sink of up
+    // to `allowedSink` alone, and it moves the body by at most `maxMove`.
+    // The body keeps its velocity, its turn rate and its heading.
+    //
+    // Box2D needs this help at a wall's corner. It finds the contact points
+    // once, at the start of a step. Say a car's side slides past the corner
+    // of a building while the car turns. At the end of the step, the corner
+    // meets another spot on the car's side, and that side points another
+    // way. Box2D still used the old contact point, so the corner ends up
+    // inside the car: by up to 14 cm in a few steps (#287). The sweep (see
+    // setSafetyFactor()) does not catch it. Box2D gives up on the full sweep
+    // for two shapes that already touch.
+    //
+    // It only looks at what the body's first shape collides with, so a car
+    // stays over a trunk. It handles polygons and no circles: every solid
+    // that stops a car is a polygon. Returns 0, and does nothing, for a body
+    // that is not in this world, that touched nothing in the last step, or
+    // whose first shape is no polygon, and for a number that is not finite.
+    // Not const, for the same reason as setVelocity().
+    float pushOutOfSolids(b2BodyId body, float allowedSink, float maxMove);
+
     // Position and velocity of a body. A body that is not in this world
     // gives NaN values, which the world invariants report.
     [[nodiscard]] Vec2 position(b2BodyId body) const;

@@ -9,6 +9,7 @@ add_executable(haganav_tests
     test_car_awareness.cpp
     test_car_figures.cpp
     test_car_mesh.cpp
+    test_car_wall_hits.cpp
     test_cars.cpp
     test_city_map.cpp
     test_city_mesh.cpp
