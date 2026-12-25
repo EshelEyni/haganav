@@ -287,7 +287,7 @@ std::optional<TurnedBox> World::playerCarBox() const {
     return TurnedBox{cars_.position(*playerCar_), kCarHalfSize, cars_.heading(*playerCar_)};
 }
 
-std::optional<TurnedBox> World::movingPlayerCarBox() const {
+std::optional<Pedestrians::PlayerCar> World::movingPlayerCar() const {
     if (!playerCar_) {
         return std::nullopt;
     }
@@ -300,7 +300,8 @@ std::optional<TurnedBox> World::movingPlayerCarBox() const {
     if (!(speedOf(velocity) > kCarStopSpeed)) {
         return std::nullopt; // it stood still, so it pushed nobody
     }
-    return playerCarBox();
+    return Pedestrians::PlayerCar{.box = {to, kCarHalfSize, cars_.heading(*playerCar_)},
+                                  .body = cars_.body(*playerCar_)};
 }
 
 bool World::insideArea(Vec2 p) const {
@@ -431,7 +432,7 @@ void World::stepMovers(Vec2 walk, bool run, DriveInput drive) {
         pedestrians_->afterStep(physics_, carViews, kStep);
         // Who the moving player's car touches now. Other cars may sink into
         // them for a short while (see kPlayerHitExcuseSteps).
-        pedestrians_->notePlayerCar(movingPlayerCarBox());
+        pedestrians_->notePlayerCar(physics_, movingPlayerCar());
     }
     if (traffic_) {
         // Everyone as the step left them. The pedestrians just read their

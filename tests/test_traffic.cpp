@@ -1882,6 +1882,228 @@ TEST_CASE("the player's car shoves a parked car into a waiting AI car, into the 
     }
 }
 
+// --- A fast hit that is over before the step ends (#283) --------------------------
+
+namespace {
+
+// How a car stands just before such a hit: this far behind the other car, and
+// this far to its left. At kFastHit, Box2D parts the two again in the same
+// step, and it ends with about 21 mm between them. A straight hit parts them
+// less: by about 10 mm at 23 m/s.
+constexpr float kFastHit = 29.0F; // meters per second
+constexpr float kFastHitGap = 0.011F;
+constexpr float kFastHitLeft = 1.5F;
+
+// Puts `car` just behind car `target`, facing the same way, at kFastHit. The
+// next step is the hit.
+void startFastHit(World& world, std::size_t car, std::size_t target) {
+    const float heading = world.carHeading(target);
+    const Vec2 forward = facingOf(heading);
+    const Vec2 left{-forward.y, forward.x};
+    const Vec2 behind =
+        sub(world.carPosition(target), scaled(forward, (2.0F * kCarHalfSize.x) + kFastHitGap));
+    world.placeCar(car, add(behind, scaled(left, kFastHitLeft)), heading,
+                   scaled(forward, kFastHit));
+}
+
+// True if the step that just ran was such a hit: `target` got a hard push,
+// but the two cars do not touch now.
+bool wasFastHit(const World& world, std::size_t car, std::size_t target) {
+    return speedOf(world, target) > 3.0F && !carsTouch(world, car, target);
+}
+
+} // namespace
+
+TEST_CASE("a fast hit by the player's car excuses the AI car it shoves into the next one") {
+    // The case of #283. In a run, the player's car hit a waiting AI car at
+    // 23 m/s. The gap was 11 mm before that step and 17 mm after it, so the
+    // boxes never touched at the end of a step. The AI car got no excuse, and
+    // it was reported when it hit the car ahead.
+    World world(stripCity());
+    world.placePlayer({0.0F, kStripDepth / 2.0F});
+    world.update(InputState{});
+    const std::size_t mine = getInCarOffStreet(world);
+    for (const std::size_t i : activeTraffic(world)) {
+        world.deactivateCar(i);
+    }
+    // Two AI cars stand on the south street, going east, kStandstillGap
+    // apart. A parked car stands as far ahead of the front one, so both wait.
+    const float carLength = 2.0F * kCarHalfSize.x;
+    const std::optional<std::size_t> back = world.startTrafficCar(0, kStripHalf, 1);
+    const std::optional<std::size_t> front =
+        world.startTrafficCar(0, kStripHalf + carLength + kStandstillGap, 2);
+    REQUIRE(back);
+    REQUIRE(front);
+    const std::array<std::size_t, 2> ours{*back, *front};
+    const float heading = world.carHeading(*front);
+    world.placeCar(
+        parkedCarBut(world, {mine}),
+        add(world.carPosition(*front), scaled(facingOf(heading), carLength + kStandstillGap)),
+        heading);
+    for (int i = 0; i < kSimHz; ++i) {
+        REQUIRE(stepOnly(world, ours).empty());
+    }
+
+    // The hit comes from the player's car, or from a parked car that nobody
+    // pushed. That one excuses nothing.
+    std::size_t hitter = mine;
+    SUBCASE("the player's car hits it") {
+    }
+    SUBCASE("a car that the player never touched hits it") {
+        hitter = parkedCarBut(world, {mine, parkedCarBut(world, {mine})});
+    }
+    const Vec2 home = world.carPosition(hitter);
+    startFastHit(world, hitter, *back);
+    REQUIRE(stepOnly(world, ours).empty());
+    REQUIRE(wasFastHit(world, hitter, *back));
+    // The car goes away at once. So it cannot touch the back car again.
+    world.placeCar(hitter, home, 0.0F);
+
+    const std::uint64_t contactsBefore = world.trafficContactSteps();
+    bool reported = false;
+    for (int i = 0; i < 2 * kSimHz; ++i) {
+        reported = reported || reports(stepOnly(world, ours), crashOf(*back, *front));
+    }
+    REQUIRE(world.trafficContactSteps() > contactsBefore); // they did meet
+    CHECK(reported == (hitter != mine));
+}
+
+TEST_CASE("AI cars that touch crash, unless a fast hit that the player started reaches them") {
+    // Each hit here is over before its step ends (see startFastHit()). The
+    // crash check must see it on every way that an excuse takes.
+    World world(stripCity());
+    world.placePlayer({0.0F, kStripDepth / 2.0F});
+    world.update(InputState{});
+    const std::size_t mine = getInCarOffStreet(world);
+    const std::size_t parked = parkedCarBut(world, {mine});
+    for (const std::size_t i : activeTraffic(world)) {
+        world.deactivateCar(i);
+    }
+    // Off the street, 100 m from it: the player's car stands at `spot`, and
+    // the parked car 20 m from it. An AI car stands on the street.
+    const Vec2 spot = world.carPosition(mine);
+    world.placeCar(parked, {spot.x, spot.y + 20.0F}, 0.0F);
+    const std::optional<std::size_t> ai = world.startTrafficCar(0, kStripHalf - 20.0F, 1);
+    REQUIRE(ai);
+    // One step in which the player's car rolls into the back of `other` at
+    // 1 m/s. Both boxes touch at its end.
+    const auto rollInto = [&](std::size_t other) {
+        const float heading = world.carHeading(other);
+        const Vec2 ahead = facingOf(heading);
+        world.placeCar(
+            mine, sub(world.carPosition(other), scaled(ahead, (2.0F * kCarHalfSize.x) + 0.004F)),
+            heading, ahead);
+        stepOnly(world, std::array{*ai});
+        REQUIRE(carsTouch(world, mine, other));
+        world.placeCar(mine, spot, 0.0F);
+    };
+    std::size_t hitter = mine;
+    bool excused = true;
+
+    SUBCASE("the player's car hits the back one") {
+    }
+    SUBCASE("a parked car hits it, on its own") {
+        hitter = parked;
+        excused = false;
+    }
+    SUBCASE("a parked car that the player's car pushed hits it") {
+        rollInto(parked);
+        hitter = parked;
+    }
+    SUBCASE("a third AI car hits it, on its own") {
+        hitter = *ai;
+        excused = false;
+    }
+    SUBCASE("a third AI car that the player's car touched hits it, and passes its excuse on") {
+        rollInto(*ai);
+        hitter = *ai;
+    }
+
+    // Two AI cars stand nose to tail, 4 mm apart. The hit reaches them.
+    const std::optional<std::size_t> back = world.startTrafficCar(0, kStripHalf, 2);
+    const std::optional<std::size_t> front =
+        world.startTrafficCar(0, kStripHalf + (2.0F * kCarHalfSize.x) + 0.004F, 3);
+    REQUIRE(back);
+    REQUIRE(front);
+    startFastHit(world, hitter, *back);
+    world.update(InputState{});
+    REQUIRE(wasFastHit(world, hitter, *back));
+    REQUIRE(carsTouch(world, *back, *front));
+    const std::vector<std::string> broken = world.checkInvariants();
+    CAPTURE(broken);
+    CHECK(reports(broken, crashOf(*back, *front)) == !excused);
+}
+
+TEST_CASE("a fast hit marks the parked car that the player's car pushed") {
+    // As in the #258 test above, but the player's car hits the parked car
+    // fast, and the two part inside the step.
+    World world(stripCity());
+    world.placePlayer({0.0F, kStripDepth / 2.0F});
+    world.update(InputState{});
+    const std::size_t mine = getInCarOffStreet(world);
+    const std::size_t parked = parkedCarBut(world, {mine});
+    const Vec2 spot = world.carPosition(mine);
+    const Vec2 middle{spot.x + 20.0F, spot.y};
+    const Vec2 aside{spot.x, spot.y + 20.0F};
+    world.placeCar(parked, middle, 0.0F);
+    bool excused = false;
+    SUBCASE("the player's car hits it") {
+        startFastHit(world, mine, parked);
+        world.update(InputState{});
+        REQUIRE(wasFastHit(world, mine, parked));
+        excused = true;
+    }
+    SUBCASE("the player's car passes 12 mm from its side") {
+        // Box2D has a contact for two cars this close, but no push.
+        world.placeCar(mine, {middle.x - 1.0F, middle.y + (2.0F * kCarHalfSize.y) + 0.012F}, 0.0F,
+                       {kFastHit, 0.0F});
+        world.update(InputState{});
+        REQUIRE_FALSE(carsTouch(world, mine, parked));
+    }
+    world.placeCar(mine, spot, 0.0F);
+    world.placeCar(parked, aside, 0.0F);
+
+    // The parked car stands 2 mm behind two AI cars that touch.
+    const std::vector<std::size_t> queue = touchingQueue(world, 2);
+    const float heading = world.carHeading(queue[0]);
+    world.placeCar(parked,
+                   sub(world.carPosition(queue[0]),
+                       scaled(facingOf(heading), (2.0F * kCarHalfSize.x) + 0.002F)),
+                   heading);
+    world.update(InputState{});
+    REQUIRE(carsTouch(world, parked, queue[0]));
+    const std::vector<std::string> broken = world.checkInvariants();
+    CAPTURE(broken);
+    CHECK(reports(broken, crashOf(queue[0], queue[1])) == !excused);
+}
+
+TEST_CASE("the player's car that passes close by an AI car excuses nothing") {
+    // The boxes come 12 mm close, and Box2D has a contact for them, but
+    // nothing pushed. A near miss moves no car, so the crash is the AI's own.
+    World world(stripCity());
+    world.placePlayer({0.0F, kStripDepth / 2.0F});
+    world.update(InputState{});
+    const std::size_t mine = getInCarOffStreet(world);
+    const std::vector<std::size_t> queue = touchingQueue(world, 2);
+    const float heading = world.carHeading(queue[0]);
+    const Vec2 forward = facingOf(heading);
+    const Vec2 left{-forward.y, forward.x};
+    float speed = 5.0F;
+    SUBCASE("slow") {
+    }
+    SUBCASE("fast") {
+        speed = kFastHit;
+    }
+    world.placeCar(mine,
+                   add(world.carPosition(queue[0]),
+                       add(scaled(left, (2.0F * kCarHalfSize.y) + 0.012F), scaled(forward, -1.0F))),
+                   heading, scaled(forward, speed));
+    const std::vector<std::string> broken = stepOnly(world, queue);
+    CAPTURE(broken);
+    REQUIRE_FALSE(carsTouch(world, mine, queue[0]));
+    CHECK(reports(broken, crashOf(queue[0], queue[1])));
+}
+
 // --- AI cars that the player's car leaves pressed together (#256) ------------------
 
 TEST_CASE("the player's car shoves a waiting queue of AI cars together and leaves: no crash") {

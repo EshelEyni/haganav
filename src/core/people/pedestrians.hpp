@@ -209,12 +209,19 @@ public:
     // in the step before.
     void afterStep(const PhysicsWorld& physics, std::span<const CarView> cars, float dt);
 
-    // Call it just after afterStep(). `playerCar` is the box of the car the
-    // player drives, if it moved in this step. Pass std::nullopt on foot or
-    // for a car that stood still. Each active person that the box touches,
-    // within kKnockTouchMargin, gets kPlayerHitExcuseSteps. For everyone
-    // else, the count runs down by one step.
-    void notePlayerCar(const std::optional<TurnedBox>& playerCar);
+    // The car the player drives: where it is now, and its body.
+    struct PlayerCar {
+        TurnedBox box;
+        b2BodyId body{};
+    };
+    // Call it just after afterStep(). `playerCar` is the car the player
+    // drives, if it moved in this step. Pass std::nullopt on foot or for a
+    // car that stood still. Each active person that the box touches, within
+    // kKnockTouchMargin, gets kPlayerHitExcuseSteps. So does a person whom
+    // the car pushed in the step, wherever they are now: a fast car can throw
+    // them farther than that inside one step (#283). For everyone else, the
+    // count runs down by one step.
+    void notePlayerCar(const PhysicsWorld& physics, const std::optional<PlayerCar>& playerCar);
 
     // How many knockdowns there have been since the pool was made.
     [[nodiscard]] std::uint64_t knockdowns() const { return knockdowns_; }

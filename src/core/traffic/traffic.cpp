@@ -50,11 +50,26 @@ TurnedBox touchBox(const Cars& cars, std::size_t car) {
             cars.heading(car)};
 }
 
+// True if two cars touched in the last step. Two tests, because each one
+// misses a touch that the other one sees (#283):
+// - The boxes, where the cars are now. Box2D can solve a fast hit inside one
+//   step, and the cars have already parted at its end. In a run, the player's
+//   car hit an AI car at 23 m/s, and the step ended with 17 mm between them.
+//   The boxes miss that.
+// - The push that Box2D gave the two in the step. It has none for a car that
+//   was moved into another one after the step (Cars::afterStep()), or for two
+//   cars that rest side by side.
+bool touchedInLastStep(const PhysicsWorld& physics, const Cars& cars, std::size_t a,
+                       std::size_t b) {
+    return boxTouchesBox(touchBox(cars, a), touchBox(cars, b)) ||
+           physics.pushedInLastStep(cars.body(a), cars.body(b));
+}
+
 // How far a car moves in one step at kCarStopSpeed: about 8.3 mm.
 constexpr float kStopStepDistance = kCarStopSpeed * static_cast<float>(kSimStepSeconds);
 
 // True if car `car` moved faster than kCarStopSpeed in the last step. The
-// speed comes from the distance it moved, as in World::movingPlayerCarBox().
+// speed comes from the distance it moved, as in World::movingPlayerCar().
 // A car that hit something may have lost its velocity by the end of the
 // step, but it still moved, and pushed, during it. A place that is not a
 // finite number gives false, because NaN fails every comparison.
@@ -331,8 +346,8 @@ void Traffic::afterStep(const PhysicsWorld& physics, const Cars& cars,
             slot.offLaneExcused = true;
         }
     }
-    notePushes(cars, around);
-    noteCrashes(cars, around);
+    notePushes(physics, cars, around);
+    noteCrashes(physics, cars, around);
 }
 
 void Traffic::despawn(PhysicsWorld& physics, Cars& cars, float viewRadius) {
@@ -992,7 +1007,8 @@ void Traffic::dropWait(Slot& slot) {
     slot.detourRetry = kDetourRetrySteps;
 }
 
-void Traffic::notePushes(const Cars& cars, const TrafficSurroundings& around) {
+void Traffic::notePushes(const PhysicsWorld& physics, const Cars& cars,
+                         const TrafficSurroundings& around) {
     const std::optional<std::size_t> playerCar = around.playerCar;
     // A car that nobody drives: it is in the world, it is not the player's
     // car, and no AI drives it. An AI car stays out on purpose (see
@@ -1016,11 +1032,10 @@ void Traffic::notePushes(const Cars& cars, const TrafficSurroundings& around) {
     if (!playerCar || !cars.active(*playerCar) || !movedInLastStep(cars, *playerCar)) {
         return;
     }
-    const TurnedBox playerBox = touchBox(cars, *playerCar);
     // A car that the player's car pushes moves, so Box2D keeps it awake.
     // Only the few awake cars need a look, not the thousands of parked ones.
     for (const std::size_t car : cars.awakeCars()) {
-        if (!nobodyDrives(car) || !boxTouchesBox(touchBox(cars, car), playerBox)) {
+        if (!nobodyDrives(car) || !touchedInLastStep(physics, cars, car, *playerCar)) {
             continue;
         }
         // A fresh touch starts the time again.
@@ -1033,7 +1048,8 @@ void Traffic::notePushes(const Cars& cars, const TrafficSurroundings& around) {
     }
 }
 
-void Traffic::noteCrashes(const Cars& cars, const TrafficSurroundings& around) {
+void Traffic::noteCrashes(const PhysicsWorld& physics, const Cars& cars,
+                          const TrafficSurroundings& around) {
     crashes_.clear();
     // The AI cars on the streets, by slot.
     std::vector<std::size_t> driving;
@@ -1050,9 +1066,6 @@ void Traffic::noteCrashes(const Cars& cars, const TrafficSurroundings& around) {
     // hit, and a car with no driver that it just pushed (notePushes()). Any
     // other pedestrian's touch excuses nothing.
     const std::optional<std::size_t> playerCar = around.playerCar;
-    const std::optional<TurnedBox> playerBox =
-        playerCar && cars.active(*playerCar) ? std::optional<TurnedBox>{touchBox(cars, *playerCar)}
-                                             : std::nullopt;
     const auto touches = [](const TrafficPerson& person, const TurnedBox& box) {
         return circleTouchesBox(person.position, person.radius, box);
     };
@@ -1060,15 +1073,15 @@ void Traffic::noteCrashes(const Cars& cars, const TrafficSurroundings& around) {
         Slot& slot = slots_[s];
         slot.crashExcuseSteps = std::max(slot.crashExcuseSteps - 1, 0);
         const TurnedBox box = touchBox(cars, slot.car);
-        const bool byPlayer =
-            playerCar ? (playerBox && *playerCar != slot.car && boxTouchesBox(box, *playerBox))
-                      : touches(around.player, box);
+        const bool byPlayer = playerCar ? (cars.active(*playerCar) && *playerCar != slot.car &&
+                                           touchedInLastStep(physics, cars, slot.car, *playerCar))
+                                        : touches(around.player, box);
         const bool byThrownPedestrian =
             std::ranges::any_of(around.pedestrians, [&](const TrafficPerson& person) {
                 return person.hitByPlayer && touches(person, box);
             });
         const bool byPushedCar = std::ranges::any_of(pushed_, [&](const PushedCar& pushed) {
-            return boxTouchesBox(box, touchBox(cars, pushed.car));
+            return touchedInLastStep(physics, cars, slot.car, pushed.car);
         });
         if (byPlayer || byThrownPedestrian || byPushedCar) {
             slot.crashExcuseSteps = kCrashExcuseSteps;
@@ -1078,6 +1091,10 @@ void Traffic::noteCrashes(const Cars& cars, const TrafficSurroundings& around) {
     // farther apart than two half diagonals cannot touch.
     const float reach = 2.0F * (lengthOf(kCarHalfSize) + kTrafficTouchMargin);
     std::vector<std::pair<std::size_t, std::size_t>> touching; // slots
+    // The pairs that pass an excuse on: these, and every pair that hit each
+    // other inside the step and parted again (see touchedInLastStep()). Those
+    // are not crashes on their own yet (#313).
+    std::vector<std::pair<std::size_t, std::size_t>> passing;
     for (std::size_t a = 0; a < driving.size(); ++a) {
         for (std::size_t b = a + 1; b < driving.size(); ++b) {
             const std::size_t i = slots_[driving[a]].car;
@@ -1085,6 +1102,9 @@ void Traffic::noteCrashes(const Cars& cars, const TrafficSurroundings& around) {
             if (distanceBetween(cars.position(i), cars.position(j)) <= reach &&
                 boxTouchesBox(touchBox(cars, i), touchBox(cars, j))) {
                 touching.emplace_back(driving[a], driving[b]);
+                passing.emplace_back(driving[a], driving[b]);
+            } else if (physics.pushedInLastStep(cars.body(i), cars.body(j))) {
+                passing.emplace_back(driving[a], driving[b]);
             }
         }
     }
@@ -1102,7 +1122,7 @@ void Traffic::noteCrashes(const Cars& cars, const TrafficSurroundings& around) {
     bool spread = true;
     while (spread) {
         spread = false;
-        for (const auto& [a, b] : touching) {
+        for (const auto& [a, b] : passing) {
             for (const auto& [from, to] : {std::pair{a, b}, std::pair{b, a}}) {
                 if (slots_[to].crashExcuseSteps < slots_[from].crashExcuseSteps) {
                     slots_[to].crashExcuseSteps = slots_[from].crashExcuseSteps;
