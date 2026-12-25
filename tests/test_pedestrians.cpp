@@ -1233,27 +1233,27 @@ TEST_CASE("the player's car excuses a person it touches for kPlayerHitExcuseStep
     // A car's box, facing east, with its north side `gap` meters south of
     // the person's edge.
     const auto carBelow = [at](float gap) {
-        return TurnedBox{
-            {at.x, at.y - kPedestrianRadius - kCarHalfSize.y - gap}, kCarHalfSize, 0.0F};
+        return Pedestrians::PlayerCar{
+            .box = {{at.x, at.y - kPedestrianRadius - kCarHalfSize.y - gap}, kCarHalfSize, 0.0F}};
     };
     CHECK_FALSE(people.hitByPlayer(person));
     // The player on foot, or a car 10 cm away: no touch.
-    people.notePlayerCar(std::nullopt);
-    people.notePlayerCar(carBelow(0.1F));
+    people.notePlayerCar(physics, std::nullopt);
+    people.notePlayerCar(physics, carBelow(0.1F));
     CHECK_FALSE(people.hitByPlayer(person));
     // 4 cm away is within kKnockTouchMargin, so it counts as a touch.
-    people.notePlayerCar(carBelow(0.04F));
+    people.notePlayerCar(physics, carBelow(0.04F));
     CHECK(people.hitByPlayer(person));
     // The excuse lasts kPlayerHitExcuseSteps steps, the step of the touch
     // included. Then it ends.
     for (int step = 1; step < kPlayerHitExcuseSteps; ++step) {
-        people.notePlayerCar(std::nullopt);
+        people.notePlayerCar(physics, std::nullopt);
         REQUIRE(people.hitByPlayer(person));
     }
-    people.notePlayerCar(std::nullopt);
+    people.notePlayerCar(physics, std::nullopt);
     CHECK_FALSE(people.hitByPlayer(person));
     // A touch excuses only the people the car touches, not those far away.
-    people.notePlayerCar(carBelow(0.0F));
+    people.notePlayerCar(physics, carBelow(0.0F));
     CHECK(people.hitByPlayer(person));
     for (const std::size_t other : active) {
         if (distanceBetween(people.position(other), at) > 10.0F) {
@@ -1394,6 +1394,54 @@ TEST_CASE("the player's car pushes a person into an AI car: that fails no rule")
         // The rule still holds for the player's car, and it kept to it.
         CHECK(playerDepth <= kCarOverlapTolerance);
     }
+}
+
+TEST_CASE("the player's car throws a person into another car inside one step: no rule fails") {
+    // A fast car can throw a person farther than kKnockTouchMargin away, all
+    // inside one step (#283). They land deep in the car next to them, and
+    // the player's car no longer touches them. Only Box2D's push shows that
+    // the player started it.
+    const CityMap map = gridCity();
+    World world(map);
+    const PileUp scene = startPileUp(world, map);
+    const std::string rule = "a car sinks into pedestrian " + std::to_string(scene.person);
+    // Off the street, everyone in a row to the north: the player's car, the
+    // person 12 mm from its front right corner, and a parked car 5 cm past
+    // the person.
+    const Vec2 spot = world.carPosition(scene.car);
+    constexpr float kPastCorner = 0.1F; // the person's center is this far to the right of it
+    const float reach =
+        kCarHalfSize.x +
+        std::sqrt((kPedestrianRadius * kPedestrianRadius) - (kPastCorner * kPastCorner)) + 0.012F;
+    const Vec2 person{spot.x + kCarHalfSize.y + kPastCorner, spot.y + reach};
+    std::optional<std::size_t> parked;
+    for (std::size_t i = 0; i < world.carCount() && !parked; ++i) {
+        if (!world.carIsTraffic(i) && i != scene.car) {
+            parked = i;
+        }
+    }
+    REQUIRE(parked);
+    const Vec2 north{0.0F, 1.0F};
+    aimCar(world, *parked, {person.x, person.y + kPedestrianRadius + 0.05F + kCarHalfSize.x}, north,
+           0.0F);
+    world.placePedestrian(scene.person, person);
+
+    bool byPlayer = false;
+    SUBCASE("the player's car hits them at 28 m/s") {
+        aimCar(world, scene.car, spot, north, 28.0F);
+        byPlayer = true;
+    }
+    SUBCASE("a car that the player does not drive hits them") {
+        // The same hit by the AI car, and the player's car is out of the way.
+        aimCar(world, scene.ai, spot, north, 28.0F);
+        world.placeCar(scene.car, {spot.x, spot.y - 20.0F}, 0.0F);
+    }
+    const std::vector<std::string> broken = stepPileUp(world, scene, InputState{});
+    CAPTURE(broken);
+    const std::size_t hitter = byPlayer ? scene.car : scene.ai;
+    REQUIRE(depthInto(world, hitter, scene.person) < -kKnockTouchMargin);
+    REQUIRE(depthInto(world, *parked, scene.person) > kCarOverlapTolerance);
+    CHECK((std::ranges::find(broken, rule) != broken.end()) == !byPlayer);
 }
 
 TEST_CASE("an AI car that sinks into a person on its own is still reported") {

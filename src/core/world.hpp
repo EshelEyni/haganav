@@ -342,12 +342,12 @@ private:
     // The box of the car the player drives, or std::nullopt on foot.
     [[nodiscard]] std::optional<TurnedBox> playerCarBox() const;
 
-    // The same box, but only if the car moved faster than kCarStopSpeed in
+    // The same car, but only if it moved faster than kCarStopSpeed in
     // the last step. A car that stood still pushed nobody. A person pressed
     // against it was pushed by something else, such as an AI car, and that
-    // must still be reported (see kPlayerHitExcuseSteps). So only this box
+    // must still be reported (see kPlayerHitExcuseSteps). So only this car
     // gives a person the excuse.
-    [[nodiscard]] std::optional<TurnedBox> movingPlayerCarBox() const;
+    [[nodiscard]] std::optional<Pedestrians::PlayerCar> movingPlayerCar() const;
 
     // True if `p` is inside the area. NaN fails every comparison, so a
     // broken point is never inside.

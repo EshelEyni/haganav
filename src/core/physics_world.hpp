@@ -256,6 +256,15 @@ public:
     // contacts), and for a body that is not in this world.
     [[nodiscard]] bool touchesAnything(b2BodyId body) const;
 
+    // True if bodies `a` and `b` pushed each other during the last step().
+    // Use it with a test of where the shapes are now. A fast body can hit
+    // another one inside a step, and Box2D has parted them again before the
+    // step ends (#283). Then only the push shows that they met.
+    // Two bodies that only pass each other, however close, give false. So
+    // does a body that sleeps, is turned off, or is not in this world. A body
+    // that is moved after the step does not change the answer.
+    [[nodiscard]] bool pushedInLastStep(b2BodyId a, b2BodyId b) const;
+
     // Every shape on a static body (a building, a wall, a trunk, a pole, the
     // city edge) whose edge is no more than `margin` from the circle at
     // `center`. There is one entry for each shape, in the order Box2D finds

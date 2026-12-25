@@ -546,4 +546,37 @@ bool PhysicsWorld::touchesAnything(b2BodyId body) const {
     return b2Body_GetContactData(body, contacts.data(), static_cast<int>(contacts.size())) > 0;
 }
 
+bool PhysicsWorld::pushedInLastStep(b2BodyId a, b2BodyId b) const {
+    // Box2D does not work on the contacts of a sleeping body. They still hold
+    // the numbers of its last step awake, and those are old news.
+    if (!awake(a) || !awake(b)) {
+        return false;
+    }
+    // This counts near contacts too, so it is an upper limit for the list.
+    const int capacity = b2Body_GetContactCapacity(a);
+    if (capacity <= 0) {
+        return false; // nothing is near the body
+    }
+    std::vector<b2ContactData> contacts(static_cast<std::size_t>(capacity));
+    const int count = b2Body_GetContactData(a, contacts.data(), capacity);
+    contacts.resize(static_cast<std::size_t>(count));
+    return std::ranges::any_of(contacts, [a, b](const b2ContactData& contact) {
+        // `a` is one of the two bodies. Box2D may list it first or second.
+        const b2BodyId first = b2Shape_GetBody(contact.shapeIdA);
+        const b2BodyId other = B2_ID_EQUALS(first, a) ? b2Shape_GetBody(contact.shapeIdB) : first;
+        const bool withB = B2_ID_EQUALS(other, b);
+        if (!withB) {
+            return false; // `a` touches something else here
+        }
+        // Box2D makes contact points for shapes up to 2 cm apart, before they
+        // meet. So a point alone does not mean a touch. An impulse is a push:
+        // force times time. Box2D adds up the impulses at each point over the
+        // whole step. The sum is above 0 only if the shapes really met.
+        const std::span points(contact.manifold.points);
+        return std::ranges::any_of(
+            points.first(static_cast<std::size_t>(contact.manifold.pointCount)),
+            [](const b2ManifoldPoint& point) { return point.totalNormalImpulse > 0.0F; });
+    });
+}
+
 } // namespace haganav::core
