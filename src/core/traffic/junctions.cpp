@@ -419,26 +419,31 @@ JunctionZones::JunctionZones(const CityMap& map, const Routes& routes)
         }
     }
 
-    // 2. The junction nodes. An arm is a neighbor node that a lane open to
-    // AI cars joins, either way. So a two-way road is one arm, and a
-    // driveway (a service road) is none.
+    // 2. The junction nodes. An arm is a lane open to AI cars, together with
+    // the lane the other way on the same road. So a two-way road is one arm,
+    // and a driveway (a service road) is none. Two roads that lead to the
+    // same next node are two arms (#286).
     const auto aiLane = [&](std::size_t e) {
         return routes.trim(e).has_value() && e < lanes.size() && lanes[e].aiAllowed &&
                edges[e].from < nodeCount && edges[e].to < nodeCount;
     };
-    std::vector<std::vector<std::size_t>> neighbors(nodeCount);
+    std::vector<std::vector<std::size_t>> arms(nodeCount);
     for (std::size_t e = 0; e < edges.size(); ++e) {
         if (aiLane(e)) {
-            neighbors[edges[e].from].push_back(edges[e].to);
-            neighbors[edges[e].to].push_back(edges[e].from);
+            // Both lanes of a two-way road give the arm the same name: the
+            // lower of their two edge indexes. So the arm counts once below.
+            const std::optional<std::size_t> back = routes.reverseOf(e);
+            const std::size_t arm = back && aiLane(*back) ? std::min(e, *back) : e;
+            arms[edges[e].from].push_back(arm);
+            arms[edges[e].to].push_back(arm);
         }
     }
     for (std::size_t n = 0; n < nodeCount; ++n) {
-        std::vector<std::size_t>& near = neighbors[n];
-        std::ranges::sort(near);
-        const auto repeats = std::ranges::unique(near);
-        near.erase(repeats.begin(), repeats.end());
-        if (near.size() >= kJunctionArms && isFinite(nodes[n])) {
+        std::vector<std::size_t>& here = arms[n];
+        std::ranges::sort(here);
+        const auto repeats = std::ranges::unique(here);
+        here.erase(repeats.begin(), repeats.end());
+        if (here.size() >= kJunctionArms && isFinite(nodes[n])) {
             zoneOfNode_[n] = zones_.size();
             zones_.push_back(
                 {.center = nodes[n], .radius = routes.setback(n) + kZoneMargin, .topRank = 0});
@@ -501,7 +506,7 @@ JunctionZones::JunctionZones(const CityMap& map, const Routes& routes)
     // rank is the smaller road's.
     for (std::size_t e = 0; e < edges.size(); ++e) {
         const std::size_t n = edges[e].to;
-        if (!aiLane(e) || neighbors[n].size() != 2 || zoneOfNode_[n] != kNoZone || !narrow(e) ||
+        if (!aiLane(e) || arms[n].size() != 2 || zoneOfNode_[n] != kNoZone || !narrow(e) ||
             !isFinite(nodes[n])) {
             continue;
         }

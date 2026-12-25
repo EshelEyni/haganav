@@ -378,6 +378,81 @@ TEST_CASE("each node with 3 or more arms gets a zone, and the biggest road ranks
     CHECK(zones.zonesAt({0.0F, 0.0F}, 4.0F * kCityHalf) == std::vector<std::size_t>{0, 1, 2, 3});
 }
 
+TEST_CASE("two roads to the same next node are two arms (#286)") {
+    // Adds one more road to a loopCity(), as wide as the others.
+    const auto addRoad = [](CityMap& map, std::size_t from, std::size_t to,
+                            std::vector<Vec2> points, bool oneWay = false) {
+        float length = 0.0F;
+        for (std::size_t k = 0; k + 1 < points.size(); ++k) {
+            length += lengthOf(sub(points[k + 1], points[k]));
+        }
+        const std::size_t index = map.roads.size();
+        const float width = map.roads.front().width;
+        map.roads.push_back(makeRoad(std::move(points), false));
+        map.roads.back().width = width;
+        map.roads.back().oneway = oneWay;
+        map.graph.edges.push_back({from, to, length, index});
+        if (!oneWay) {
+            map.graph.edges.push_back({to, from, length, index});
+        }
+    };
+    // From A to B, south of the straight street that joins them already.
+    const std::vector<Vec2> around{{-kLoopHalf, -kLoopHalf},
+                                   {-kLoopHalf, -90.0F},
+                                   {kLoopHalf, -90.0F},
+                                   {kLoopHalf, -kLoopHalf}};
+    // On a street this wide, two cars pass each other at a bend. So only a
+    // junction gets a zone.
+    constexpr float kWide = 6.0F;
+    // A and B are junctions, and C only has its two streets.
+    const auto checkJunctions = [](const CityMap& map) {
+        const JunctionZones zones(map, routesOf(map));
+        CHECK(zones.zones().size() == 2);
+        CHECK_FALSE(zones.zoneOf(kLoopC));
+        for (const std::size_t node : {kLoopA, kLoopB}) {
+            CAPTURE(node);
+            REQUIRE(zones.zoneOf(node));
+            CHECK_FALSE(zones.zones()[*zones.zoneOf(node)].noPassing());
+        }
+    };
+
+    SUBCASE("the two directions of one road are one arm, so a loop has no junction") {
+        const CityMap map = loopCity(kWide);
+        CHECK(JunctionZones(map, routesOf(map)).zones().empty());
+    }
+    SUBCASE("a second two-way road is a third arm at both ends") {
+        CityMap map = loopCity(kWide);
+        addRoad(map, kLoopA, kLoopB, around);
+        checkJunctions(map);
+    }
+    SUBCASE("so is a one-way road") {
+        CityMap map = loopCity(kWide);
+        addRoad(map, kLoopA, kLoopB, around, true);
+        checkJunctions(map);
+    }
+    SUBCASE("a road with no AI cars is no arm") {
+        CityMap map = loopCity(kWide);
+        addRoad(map, kLoopA, kLoopB, around);
+        map.roads.back().kind = "living_street";
+        CHECK(JunctionZones(map, routesOf(map)).zones().empty());
+    }
+    SUBCASE("a node whose two arms both lead to one node can be a narrow bend") {
+        // A small block hangs on A. Its far corner is a node of its own.
+        CityMap map = loopCity(kNarrowWidth);
+        const Vec2 a = map.graph.nodes[kLoopA];
+        const Vec2 far{-90.0F, -90.0F};
+        const std::size_t corner = map.graph.nodes.size();
+        map.graph.nodes.push_back(far);
+        addRoad(map, kLoopA, corner, {a, {far.x, a.y}, far});
+        addRoad(map, kLoopA, corner, {a, {a.x, far.y}, far});
+        const JunctionZones zones(map, routesOf(map));
+        REQUIRE(zones.zoneOf(kLoopA));
+        CHECK_FALSE(zones.zones()[*zones.zoneOf(kLoopA)].noPassing()); // a junction
+        REQUIRE(zones.zoneOf(corner));
+        CHECK(zones.zones()[*zones.zoneOf(corner)].bend);
+    }
+}
+
 TEST_CASE("crossZone finds where a straight path enters and leaves a zone") {
     const JunctionZone zone{.center = {0.0F, 0.0F}, .radius = 10.0F, .topRank = 0};
     std::vector<PathPoint> path;

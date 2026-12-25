@@ -6,7 +6,9 @@
 //
 // --- Zones ---
 // Each junction node has a zone: a circle around the node. A junction node
-// is a node where AI cars come in or go out on 3 or more arms. The circle's
+// is a node where AI cars come in or go out on 3 or more arms. An arm is a
+// road, not the next node: two roads that both lead to the same next node
+// are two arms (#286). The two lanes of one road are one arm. The circle's
 // radius is the node's setback (routes.hpp) plus kZoneMargin. Where a zebra
 // crossing lies farther out, the circle reaches past the zebra instead.
 // Each car stops kStopLineGap before the circle's edge: at its "stop line".
