@@ -1,3 +1,4 @@
+#include "core/car.hpp"
 #include "core/collision_map.hpp"
 #include "core/map/city_map.hpp"
 #include "core/map/city_props.hpp"
@@ -6,6 +7,9 @@
 #include "core/map/prop_geometry.hpp"
 #include "core/map/street_details.hpp"
 #include "core/math.hpp"
+#include "core/traffic/lanes.hpp"
+#include "core/traffic/path.hpp"
+#include "core/traffic/routes.hpp"
 
 #include <doctest/doctest.h>
 
@@ -292,6 +296,90 @@ TEST_CASE("a building that reaches over the curb blocks the slots it touches") {
     checkCars(after, map, solids);
 }
 
+TEST_CASE("no car parks across from a building that narrows the street") {
+    // Cars park on one side of this street. That leaves 4.6 m open.
+    const float width = 6.6F;
+    bool oneway = false;
+    float poke = 0.0F; // how far the building reaches into the road
+    bool blocks = false;
+    SUBCASE("the building takes 1 m of the road") {
+        poke = 1.0F;
+        blocks = true; // 3.6 m is left
+    }
+    SUBCASE("the building only touches the curb") {
+        blocks = false;
+    }
+    SUBCASE("on a one-way road, 3 m is enough") {
+        oneway = true;
+        poke = 1.0F;
+        blocks = false; // 3.6 m is left
+    }
+    SUBCASE("a one-way road can be too narrow as well") {
+        oneway = true;
+        poke = 1.8F;
+        blocks = true; // 2.8 m is left
+    }
+    const CityMap map = straightRoad("residential", width, oneway);
+    const std::vector<ParkedCar> before = park(map, noSolids());
+    REQUIRE(before.size() == 33);
+    // The building stands on the other side of the road than the cars, from
+    // x = 0 to x = 8.
+    const float other = -before.front().side;
+    const float face = other * ((width / 2.0F) - poke);
+    const float back = other * 15.0F;
+    CollisionMap solids = noSolids();
+    const std::vector<Vec2> building{{0.0F, face}, {8.0F, face}, {8.0F, back}, {0.0F, back}};
+    solids.addPolygon(building);
+    const std::vector<ParkedCar> after = park(map, solids);
+    checkCars(after, map, solids);
+    // The curb without cars reaches kNarrowReach past both ends of the
+    // building. Every other car keeps its slot.
+    std::vector<float> expected;
+    for (const ParkedCar& car : before) {
+        const float x = car.center.x;
+        const bool near =
+            x + kHalfSize.x + kNarrowReach > 0.0F && x - kHalfSize.x - kNarrowReach < 8.0F;
+        if (!blocks || !near) {
+            expected.push_back(x);
+        }
+    }
+    REQUIRE(expected.size() >= 25);
+    REQUIRE(after.size() == expected.size());
+    for (std::size_t i = 0; i < after.size(); ++i) {
+        CHECK(after[i].center.x == expected[i]);
+    }
+}
+
+TEST_CASE("no car parks at a bend, but a road may turn a little") {
+    // The road runs east to (0, 0), and turns left there.
+    const auto carsAt = [](float degrees) {
+        const float angle = degrees * kPi / 180.0F;
+        CityMap map = straightRoad("residential", 9.9F);
+        map.roads[0].points = {
+            {-100.0F, 0.0F}, {0.0F, 0.0F}, {100.0F * std::cos(angle), 100.0F * std::sin(angle)}};
+        map.graph.nodes = {map.roads[0].points.front(), map.roads[0].points.back()};
+        const std::vector<ParkedCar> cars = park(map, noSolids());
+        checkCars(cars, map, noSolids());
+        return cars;
+    };
+    CHECK(carsAt(0.0F).size() == 66);
+    CHECK(carsAt(4.0F).size() == 66);
+    for (const float degrees : {12.0F, 45.0F, 90.0F}) {
+        CAPTURE(degrees);
+        const std::vector<ParkedCar> cars = carsAt(degrees);
+        // Two or three slots on each side of the road are lost, and no more.
+        CHECK(cars.size() >= 60);
+        CHECK(cars.size() <= 62);
+        const Vec2 onward{std::cos(degrees * kPi / 180.0F), std::sin(degrees * kPi / 180.0F)};
+        for (const ParkedCar& car : cars) {
+            // How far from the bend the car stands, along its leg of the
+            // road. It is behind the bend on the other leg.
+            const float along = std::max(-car.center.x, dot(car.center, onward));
+            CHECK(along - kHalfSize.x >= kBendReach - 0.01F);
+        }
+    }
+}
+
 TEST_CASE("a lamp pole at the curb blocks the slot beside it") {
     const CityMap map = straightRoad("residential", 9.9F);
     CollisionMap solids = noSolids();
@@ -479,4 +567,56 @@ TEST_CASE("time parked car placement for the whole city" * doctest::skip()) {
                         << ms << " ms");
     CHECK(cars.size() <= kMaxParkedCars);
     checkCars(cars, map, solids);
+}
+
+// How many of the paths of AI cars in the city run through a parked car. It
+// is skipped by default, because it reads a big file. Run it with:
+//   haganav_tests --no-skip --test-case="*through a parked car*"
+TEST_CASE("count the city's paths that run through a parked car" * doctest::skip()) {
+    const MapLoadResult loaded = loadCityMap(std::filesystem::path(HAGANAV_TEST_DATA_DIR) / ".." /
+                                             ".." / "data" / "rosh-haayin.json");
+    REQUIRE(loaded.map);
+    const CityMap& map = *loaded.map;
+    const CollisionMap solids = makeCollisionMap(map, placeCityProps(map));
+    // Each seed parks the cars in other slots. Seed 1 is the game's.
+    for (const std::uint32_t seed : {kParkedCarSeed, 2U, 3U}) {
+        const std::vector<ParkedCar> cars = placeParkedCars(map, solids, kCarHalfSize, seed);
+        const Routes routes(map, buildLanes(map, cars, kCarHalfSize),
+                            [&solids](const TurnedBox& box) {
+                                return solids.overlapsBox(box, SolidFilter::CarBlockers);
+                            });
+        const float reach = 2.0F * std::hypot(kCarHalfSize.x, kCarHalfSize.y);
+        std::size_t paths = 0;
+        std::size_t through = 0;
+        const auto count = [&](std::span<const PathPoint> path) {
+            ++paths;
+            for (std::size_t i = 0; i < path.size(); ++i) {
+                const Vec2 along = sub(path[std::min(i + 1, path.size() - 1)].point,
+                                       path[i == 0 ? 0 : i - 1].point);
+                const TurnedBox box{path[i].point, kCarHalfSize, std::atan2(along.y, along.x)};
+                const bool hit = std::ranges::any_of(cars, [&](const ParkedCar& car) {
+                    return lengthOf(sub(car.center, box.center)) < reach &&
+                           boxesTouch(box, parkedCarBox(car, kCarHalfSize));
+                });
+                if (hit) {
+                    ++through;
+                    return;
+                }
+            }
+        };
+        for (std::size_t e = 0; e < routes.edges().size(); ++e) {
+            if (!routes.usable(e)) {
+                continue;
+            }
+            count(lanePath(routes, e));
+            for (const WayOn& way : routes.waysOn(e)) {
+                if (routes.usable(way.to)) {
+                    count(turnPath(routes, e, way.to, way.through));
+                }
+            }
+        }
+        MESSAGE("seed " << seed << ": of " << paths << " paths, " << through
+                        << " run through one of " << cars.size() << " parked cars");
+        CHECK(through <= 1);
+    }
 }
