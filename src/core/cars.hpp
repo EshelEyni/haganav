@@ -64,9 +64,10 @@ inline constexpr float kCarSpeedTolerance = 3.5F;
 inline constexpr float kCarOverlapTolerance = 0.05F;
 
 // How deep a car may end a step in a person before Cars::stopAtPeople()
-// moves it back, in meters. Box2D lets shapes in contact rest 5 mm deep. This
-// is twice that, so a normal touch never counts.
-inline constexpr float kPersonRestDepth = 0.01F;
+// moves it back, in meters. A normal touch must not count. Box2D lets shapes
+// in contact rest 5 mm deep. In city runs, a car that rolled into a person at
+// about 1 m/s, too slow for a sweep (see kCarSafetyFactor), went 1.6 cm deep.
+inline constexpr float kPersonRestDepth = 0.02F;
 
 // How close the player's center must be to a car's box to get in, in
 // meters. A player who touches the car is one radius (0.45 m) away. So the
