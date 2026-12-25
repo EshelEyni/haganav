@@ -147,7 +147,7 @@ TEST_CASE("scripted input walks, runs, pushes, and sometimes zooms") {
     }
 }
 
-TEST_CASE("the seek runs at the nearest car and presses E only in range") {
+TEST_CASE("the seek runs at a car in plain view and presses E only in range") {
     World world;
     // From the start, car 0 is the nearest. Its box is about 5.4 m away.
     const Vec2 car = world.carPosition(kNearCar);
@@ -195,6 +195,32 @@ TEST_CASE("the seek runs at the nearest parked car, past a nearer AI car") {
     world.update(beside);
     CHECK_FALSE(world.playerCar().has_value());
     CHECK(world.carActive(ai));
+}
+
+TEST_CASE("the seek gets into a car when a building hides the nearest one") {
+    World world;
+    // The block north-east of the start. The player stands in front of the
+    // middle of its south side. Car 0 is right behind it, so a run straight
+    // at car 0 ends at the wall.
+    constexpr std::size_t kBlock = 10;
+    REQUIRE(kBlock < world.buildings().size());
+    const Building block = world.buildings()[kBlock];
+    const float half = block.size.y / 2.0F;
+    const Vec2 start{block.center.x, block.center.y - half - 4.0F};
+    world.placePlayer(start);
+    world.placeCar(0, {block.center.x, block.center.y + half + 4.0F}, 0.0F);
+    // Car 1 is farther away, in the open street to the west. The other two
+    // are far off.
+    world.placeCar(1, {start.x - 45.0F, start.y}, 0.0F);
+    world.placeCar(2, {-100.0F, -100.0F}, 0.0F);
+    world.placeCar(3, {100.0F, -100.0F}, 0.0F);
+    REQUIRE(world.checkInvariants().empty());
+
+    for (std::uint64_t frame = kSeekStart; frame < kDriveStart; ++frame) {
+        world.update(scriptedInput(frame, world));
+        REQUIRE(world.checkInvariants().empty());
+    }
+    CHECK(world.playerCar().has_value());
 }
 
 TEST_CASE("in a car, the script waits, drives hard, then stops and presses E") {
