@@ -225,6 +225,11 @@ public:
     // back. Tests use it. It does nothing for an inactive slot.
     void place(PhysicsWorld& physics, std::size_t i, Vec2 at);
 
+    // Where the body of every active person is now. The world asks right
+    // after the physics step, before afterStep() has read the new places
+    // (see World::stopCarsAtPeople()).
+    [[nodiscard]] std::vector<Vec2> bodyPlaces(const PhysicsWorld& physics) const;
+
     // Adds every active person to `bodies`, as a body that can push the
     // player.
     void addPushers(const PhysicsWorld& physics, std::vector<MovingBody>& bodies) const;

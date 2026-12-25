@@ -63,6 +63,11 @@ inline constexpr float kCarSpeedTolerance = 3.5F;
 // to 34 cm. 5 cm is the same room that kSolidOverlapTolerance gives a wall.
 inline constexpr float kCarOverlapTolerance = 0.05F;
 
+// How deep a car may end a step in a person before Cars::stopAtPeople()
+// moves it back, in meters. Box2D lets shapes in contact rest 5 mm deep. This
+// is twice that, so a normal touch never counts.
+inline constexpr float kPersonRestDepth = 0.01F;
+
 // How close the player's center must be to a car's box to get in, in
 // meters. A player who touches the car is one radius (0.45 m) away. So the
 // player may stand about a meter off the door and still get in.
@@ -299,6 +304,27 @@ public:
     // A leaner counts like a car for a person's solids: with a leaner in
     // reach, a wall's slide must not head into the leaner too fast either.
     void limitApproaches(std::span<Person> people, float dt) const;
+
+    // Call it just after afterStep(). It stops each car at the people in
+    // `people`, at the places where the step left them. A car that ended the
+    // step deeper than kPersonRestDepth in someone goes back along its path,
+    // to the last place where it was not. It keeps its speed, as a car that
+    // Box2D stops in a sweep does.
+    //
+    // Box2D sweeps each car too, but it misses one case (#294, #302). It
+    // moves the people first, and then sweeps the cars against their new
+    // places. Say a person starts the step 9 cm ahead of a car, and comes at
+    // it. That is too far away for a contact, and at the end of the step
+    // they touch the spot where the car started. So the sweep starts with an
+    // overlap. Then Box2D gives up on it, and the car drives its whole step
+    // into the person: 6 and 9 cm in those runs.
+    //
+    // A car never goes back farther than its place before the step. If it was
+    // deep in someone there already, it only may not get deeper. So a car
+    // that drives away from a person is never held. And a person who is
+    // pressed into a car that does not move toward them still sinks in, and
+    // World::checkInvariants() still reports it.
+    void stopAtPeople(PhysicsWorld& physics, std::span<const Person> people);
 
 private:
     struct Car {
