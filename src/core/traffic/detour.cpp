@@ -180,8 +180,10 @@ OffsetShape rejoinShape(float along, float lateral, float hold) {
 std::vector<TurnedBox> sweptBoxes(std::span<const PathPoint> path, Vec2 position, float heading,
                                   PathRange search, float distance) {
     std::vector<TurnedBox> boxes{{position, kCarHalfSize, heading}};
-    // The wheel never turns farther than this, so the car turns no tighter.
-    const float maxCurvature = std::tan(kCarMaxSteerAngle) / kCarWheelbase;
+    // The wheel's largest angle shrinks as the car speeds up, and the driver
+    // never slows below kMinTurnSpeed for a turn. So the car turns no tighter
+    // than this.
+    const float maxCurvature = std::tan(maxSteerAngle(kMinTurnSpeed)) / kCarWheelbase;
     const int steps = static_cast<int>(std::ceil(distance / kSweepStep));
     for (int step = 0; step < steps; ++step) {
         const std::optional<PathProjection> here = closestOnPath(path, position, search);

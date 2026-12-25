@@ -21,10 +21,12 @@
 // and the car's lane error is measured from it.
 //
 // This file holds the geometry. The traffic (traffic.cpp) decides when a car
-// may take a detour. The moved way must be clear of cars, solids and
-// junction zones, and of people who stand still or are near the car (see
-// kDetourStillPerson). No other AI car may be on its way into it. While the
-// car drives it, the other AI cars stop short of it.
+// may take a detour. The moved way must be clear of cars and solids, and of
+// people who stand still or are near the car (see kDetourStillPerson). No
+// other AI car may be on its way into it. While the car drives it, the other
+// AI cars stop short of it. A way that runs into a junction or bend zone
+// must take its turn there, like any car (#246, see kDetourTurnLine in
+// traffic.hpp).
 //
 // This is pure logic with no raylib and no Box2D.
 
@@ -206,7 +208,9 @@ inline constexpr float kSweepStep = 0.25F; // meters
 // The boxes of a car that starts at `position`, facing `heading`, and drives
 // `distance` meters along `path`. It steers as the driver does at a crawl:
 // pure pursuit toward the point kMinLookAhead ahead on the path
-// (driver.hpp), with the wheel at most kCarMaxSteerAngle. The model is the
+// (driver.hpp), with the wheel at most maxSteerAngle(kMinTurnSpeed). With
+// kCarMaxSteerAngle, the wheel lock of a car that stands still, the model
+// turned tighter than the real car can (#277). The model is the
 // bicycle model of core/car.hpp, with no slip. There is a box every
 // kSweepStep meters. The first one is where the car stands now. `search` is
 // where the car's spot on the path may be at the start (see

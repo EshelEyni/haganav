@@ -45,7 +45,8 @@
 // zone's edge and ends half a car past the zone's far edge. So it covers
 // every spot where a part of the car is in the zone. Two cars "conflict"
 // in a zone when their tracks there come closer than kConflictGap: if both
-// drove at once, they could touch. Two cars that came in on the same lane
+// drove at once, they could touch. A car on a detour needs more room
+// (kDetourConflictGap). Two cars that came in on the same lane
 // never conflict. They follow each other through, and the gap rule
 // (gap.hpp) keeps them apart.
 //
@@ -100,6 +101,9 @@
 // waits away. Rule 3 waits for a main-road car that is coming. It soon
 // asks, and it is then ahead of every minor car in the line. What is left
 // is rule 2, a full exit, which only clears when the cars ahead drive on.
+// A car that stands still for good never drives on. So a car that rule 2
+// holds for such a car drives around it, in its turn (#246, see
+// kDetourTurnLine in traffic.hpp).
 //
 // In a group, a car takes its place in the line of each zone. The lines
 // all use the same order, except that a car can be minor at one zone and
@@ -170,16 +174,19 @@ inline constexpr float kStopLineGap = 4.0F; // meters
 // that keeps away from a junction zone keeps away from a bend zone too:
 // - No new AI car appears within kStopLineGap plus half a car of the zone,
 //   14.2 m from a bend's center (see Traffic::spawn()).
-// - No detour runs within half a car of the zone, 10.2 m from a bend's
-//   center. That holds for a detour round a still car, and for one that
-//   brings a stranded car back to its lane (see Traffic::clearDetour()).
+// - A detour that runs within half a car of the zone, 10.2 m from a bend's
+//   center, must take its turn there (#246). That holds for a detour round
+//   a still car, and for one that brings a stranded car back to its lane.
+//   The car waits where it stands, asks with the track of its detour, and
+//   drives only once the rules let it in (see kDetourTurnLine in
+//   traffic.hpp).
 // - Rule 2 holds a car at its stop line while any car slower than
 //   kExitCrawlSpeed stands on its way through the bend, or up to kExitRoom
-//   past it. A parked car or a car the player left counts too. A held car
-//   does not plan a detour.
-// So a car that stands still for good near a narrow bend closes that lane.
-// The cars that come to it wait at the stop line until they are far enough
-// from the camera to despawn. #246 tracks this.
+//   past it. A parked car or a car the player left counts too. If that car
+//   stands still for good, the held car drives around it, through the zone,
+//   in its turn.
+// So a car that stands still for good near a narrow bend no longer closes
+// that lane: the cars behind it take turns to drive round it.
 //
 // A corner inside a junction zone, or inside the zone of a bend at a node,
 // gets no bend zone of its own: that zone already makes the cars take turns.
@@ -238,6 +245,11 @@ public:
     // True if `p` is inside a zone's circle grown by `margin` meters. New
     // AI cars never appear near a zone (see Traffic::spawn()).
     [[nodiscard]] bool contains(Vec2 p, float margin = 0.0F) const;
+
+    // Every zone whose circle, grown by `margin` meters, has `p` inside it.
+    // Each zone comes once, in index order. A detour checks which zones its
+    // way runs into (see Traffic::clearDetour()).
+    [[nodiscard]] std::vector<std::size_t> zonesAt(Vec2 p, float margin = 0.0F) const;
 
 private:
     // Marks a node that has no zone.
@@ -313,6 +325,12 @@ inline constexpr float kChainRoom = (2.0F * kCarHalfSize.x) + kStopLineGap + 1.0
 // that swing out in a turn. Two lanes of a two-way street with no parked
 // cars lie 3 m apart, so cars that pass each other there do not conflict.
 inline constexpr float kConflictGap = 2.4F; // meters
+// The same for a car on a detour (#246). It drives closer to the oncoming
+// lane than any lane does. In a run, such a car and an oncoming car had
+// tracks 2.41 m apart. Each was about 0.3 m off its line, toward the other
+// one, and their corners touched. This is still less than the 3 m between
+// the two lanes of a street.
+inline constexpr float kDetourConflictGap = 2.9F; // meters
 
 // The shortest distance between two tracks (polylines), in meters. A track
 // with one point is that point. Infinity when either track is empty.
@@ -419,6 +437,10 @@ struct ZoneCar {
     // How long it has asked so far, in steps (the watchdog).
     int waited = 0;
     bool wayClear = true; // rule 2 holds
+    // It drives a detour, or backs up to start one, so it needs more room
+    // (see kDetourConflictGap). While it backs up, its track is still the
+    // one of its lane. The extra room does no harm then.
+    bool detour = false;
 };
 
 // What the rules of one zone say about one car.

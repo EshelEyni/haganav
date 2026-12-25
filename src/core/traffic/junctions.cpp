@@ -123,15 +123,15 @@ GrowingBox boundsOf(std::span<const Vec2> track) {
     return box;
 }
 
-// True if two tracks come closer than kConflictGap. It stops at the first
+// True if two tracks come closer than `room` meters. It stops at the first
 // pair of segments that close, and it skips a pair whose boxes are too far
 // apart. So it is much quicker than trackGap() when the tracks cross early
 // or lie far apart.
-bool tracksConflict(std::span<const Vec2> a, std::span<const Vec2> b) {
+bool tracksConflict(std::span<const Vec2> a, std::span<const Vec2> b, float room) {
     if (a.empty() || b.empty()) {
         return false;
     }
-    if (!boundsOf(a).grown(kConflictGap).overlaps(boundsOf(b))) {
+    if (!boundsOf(a).grown(room).overlaps(boundsOf(b))) {
         return false;
     }
     // A track of one point is a segment of no length.
@@ -143,14 +143,14 @@ bool tracksConflict(std::span<const Vec2> a, std::span<const Vec2> b) {
         GrowingBox around;
         around.add(a0);
         around.add(a1);
-        around = around.grown(kConflictGap);
+        around = around.grown(room);
         for (std::size_t j = 0; j < bSegments; ++j) {
             const Vec2 b0 = b[j];
             const Vec2 b1 = b[std::min(j + 1, b.size() - 1)];
             GrowingBox other;
             other.add(b0);
             other.add(b1);
-            if (around.overlaps(other) && segmentGap(a0, a1, b0, b1) < kConflictGap) {
+            if (around.overlaps(other) && segmentGap(a0, a1, b0, b1) < room) {
                 return true;
             }
         }
@@ -348,6 +348,25 @@ bool JunctionZones::contains(Vec2 p, float margin) const {
                                     });
                        });
     return inside;
+}
+
+std::vector<std::size_t> JunctionZones::zonesAt(Vec2 p, float margin) const {
+    // As in contains(). A big circle is filed in several cells, so the
+    // same zone can turn up more than once. The sort and unique below keep
+    // one of each.
+    std::vector<std::size_t> found;
+    zoneGrid_.forCells(GrowingBox{p, p}.grown(std::max(margin, 0.0F)),
+                       [this, &found, p, margin](const std::vector<std::size_t>& cell) {
+                           for (const std::size_t z : cell) {
+                               if (depthIn(zones_[z], p) < margin) {
+                                   found.push_back(z);
+                               }
+                           }
+                       });
+    std::ranges::sort(found);
+    const auto repeats = std::ranges::unique(found);
+    found.erase(repeats.begin(), repeats.end());
+    return found;
 }
 
 // --- Where a path meets a zone ------------------------------------------------------
@@ -579,7 +598,8 @@ std::vector<ZoneVerdict> judgeZone(std::span<const ZoneCar> cars) {
         }
         std::uint8_t& answer = known[(a * count) + b];
         if (answer == 0) {
-            answer = tracksConflict(cars[a].track, cars[b].track) ? 2 : 1;
+            const float room = cars[a].detour || cars[b].detour ? kDetourConflictGap : kConflictGap;
+            answer = tracksConflict(cars[a].track, cars[b].track, room) ? 2 : 1;
             known[(b * count) + a] = answer;
         }
         return answer == 2;
