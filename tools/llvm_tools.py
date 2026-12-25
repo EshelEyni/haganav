@@ -58,6 +58,12 @@ def find_tool(name: str) -> str | None:
     env_override = os.environ.get(name.upper().replace("-", "_"))
     if env_override and Path(env_override).exists():
         return env_override
+    # The repo's own virtual environment holds the pinned versions, if someone
+    # installed them there (see the macOS steps in README.md).
+    for folder in ("bin", "Scripts"):
+        in_venv = shutil.which(name, path=str(REPO_ROOT / ".venv" / folder))
+        if in_venv:
+            return in_venv
     on_path = shutil.which(name)
     if on_path:
         return on_path

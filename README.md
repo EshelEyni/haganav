@@ -42,6 +42,27 @@ Run the game:
 build\debug\haganav.exe
 ```
 
+## Build on macOS
+
+You need the Xcode Command Line Tools (`xcode-select --install`), [Homebrew](https://brew.sh/) and Git.
+Then, from the repo folder:
+
+```bash
+brew install cmake ninja
+cmake --preset mac-debug
+cmake --build --preset mac-debug
+ctest --preset mac-debug
+```
+
+Run the game:
+
+```bash
+build/mac-debug/haganav
+```
+
+The debug tests take about 100 s. The `mac-release` preset runs them in about 10 s.
+On a Mac, the program options below are the same. Only the path changes: `build/mac-debug/haganav`.
+
 ### Controls
 
 | Key | What it does |
@@ -83,6 +104,20 @@ python tools/check_format.py                              # check formatting
 python tools/check_format.py --fix                        # fix formatting
 python tools/run_clang_tidy.py --build-dir build/debug    # static checks
 ```
+
+On a Mac, put Python and the pinned tools in a virtual environment once.
+This uses [uv](https://docs.astral.sh/uv/). The scripts and hooks then find the tools in `.venv` on their own.
+
+```bash
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python clang-format==22.1.3 clang-tidy==22.1.8 pytest
+.venv/bin/python tools/check_format.py
+.venv/bin/python tools/run_clang_tidy.py --build-dir build/mac-debug
+.venv/bin/python -m pytest tools -q
+```
+
+On a Mac, clang-tidy still reports 20 problems in 6 files that CI on Windows does not report.
+It reads Apple's standard library there, not Microsoft's. CI decides.
 
 ## Map data and attribution
 

@@ -7,7 +7,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python \"${CLAUDE_PROJECT_DIR}/tools/hooks/guard_git.py\"",
+            "command": "PY=$(command -v python || command -v python3) || { echo \"guard_git: BLOCKED. Python was not found, so the hook cannot check this command.\" >&2; exit 2; }; \"$PY\" \"${CLAUDE_PROJECT_DIR}/tools/hooks/guard_git.py\"",
             "timeout": 60
           }
         ]
@@ -19,7 +19,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python \"${CLAUDE_PROJECT_DIR}/tools/hooks/format_cpp.py\"",
+            "command": "PY=$(command -v python || command -v python3) || exit 0; \"$PY\" \"${CLAUDE_PROJECT_DIR}/tools/hooks/format_cpp.py\"",
             "timeout": 30
           }
         ]

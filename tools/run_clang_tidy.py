@@ -21,6 +21,23 @@ from llvm_tools import REPO_ROOT, find_tool, list_sources
 TRANSLATION_UNIT_EXTENSIONS = {".c", ".cc", ".cpp", ".cxx"}
 
 
+def tidy_env() -> dict[str, str]:
+    """Return the environment for clang-tidy.
+
+    On macOS the standard headers live in Apple's SDK folder. Apple's own
+    clang knows where that is, but the clang-tidy from pip does not. It reads
+    the folder from SDKROOT.
+    """
+    env = dict(os.environ)
+    if sys.platform == "darwin" and "SDKROOT" not in env:
+        sdk = subprocess.run(
+            ["xcrun", "--show-sdk-path"], capture_output=True, text=True, check=False
+        ).stdout.strip()
+        if sdk:
+            env["SDKROOT"] = sdk
+    return env
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", default="build/debug")
@@ -39,12 +56,15 @@ def main() -> int:
     files = [p for p in list_sources(("src",)) if p.suffix in TRANSLATION_UNIT_EXTENSIONS]
     print(subprocess.run([clang_tidy, "--version"], capture_output=True, text=True).stdout)
 
+    env = tidy_env()
+
     def run(path: Path) -> tuple[Path, int, str]:
         proc = subprocess.run(
             [clang_tidy, "-p", str(build_dir), "--quiet", str(path)],
             capture_output=True,
             text=True,
             check=False,
+            env=env,
         )
         return path, proc.returncode, proc.stdout + proc.stderr
 
