@@ -1826,8 +1826,7 @@ TEST_CASE("a lane that moved too close to the oncoming lane gets one zone along 
 }
 
 TEST_CASE("a tight turn at a node with two arms gives the node a zone") {
-    // The building is so small that only the turn past the node is tight.
-    // The lanes on both sides of it keep their usual gap.
+    // The building is so small that only the turns past the node run beside it.
     const auto check = [](const CityMap& map, std::size_t firstNode, std::size_t lastNode) {
         const Routes routes = solidRoutesOf(map);
         const JunctionZones zones(map, routes);
@@ -1842,8 +1841,17 @@ TEST_CASE("a tight turn at a node with two arms gives the node a zone") {
                 CHECK(zones.zones()[*zone].center.x == map.graph.nodes[n].x);
             }
         }
+        // The ends of the two lanes at the building move away from it, too
+        // (#289). So the lanes are also tight for the few meters where they
+        // slide back. That is one more zone on each side of the building.
         CHECK(std::ranges::count_if(zones.zones(), &JunctionZone::tight) ==
-              static_cast<std::ptrdiff_t>(lastNode - firstNode + 1));
+              static_cast<std::ptrdiff_t>(lastNode - firstNode + 1) + 2);
+        for (const JunctionZone& zone : zones.zones()) {
+            if (zone.tight && !zone.line.empty()) {
+                CHECK(std::abs(zone.center.x) < 20.0F);
+                CHECK(std::abs(zone.center.y + kLoopHalf) < 1.0F);
+            }
+        }
     };
     constexpr std::size_t kFirstSplit = kLoopC + 1;
 
@@ -1869,6 +1877,61 @@ TEST_CASE("a tight turn at a node with two arms gives the node a zone") {
             REQUIRE(trim->start == trim->end);
         }
         check(map, kFirstSplit, kFirstSplit + 2);
+    }
+}
+
+// --- A building at a lane's end (#289) ------------------------------------------------
+
+namespace {
+
+// crossCity() with 6 m streets, and a box building from `low` to `high`.
+CityMap crossCityWithBuilding(Vec2 low, Vec2 high) {
+    CityMap map = crossCity(false, true);
+    MapBuilding building;
+    building.height = 9.0F;
+    building.footprint = {low, {high.x, low.y}, high, {low.x, high.y}};
+    map.buildings.push_back(std::move(building));
+    return map;
+}
+
+// Drives one car from the arm `from` over the center and out along the arm
+// `to`. It must get 40 m out along that arm, and it must never stand still
+// for 60 s on the way.
+void checkDrivesPast(const CityMap& map, std::size_t from, std::size_t to) {
+    const Routes routes = solidRoutesOf(map);
+    const std::size_t in = edgeOf(map, from, kCenter);
+    World world(map);
+    quiet(world);
+    const std::optional<std::size_t> car =
+        world.startTrafficCar(in, kArm / 2.0F, seedFor(routes, in, edgeOf(map, kCenter, to)));
+    REQUIRE(car);
+    int stood = 0;
+    bool past = false;
+    for (int step = 0; step < 90 * kSimHz && !past; ++step) {
+        CAPTURE(step);
+        stepChecked(world);
+        stood = speedOf(world, *car) < 0.1F ? stood + 1 : 0;
+        REQUIRE(stood < 60 * kSimHz);
+        past = dot(world.carPosition(*car), armDirection(map, to)) > 40.0F;
+    }
+    CHECK(past);
+}
+
+} // namespace
+
+TEST_CASE("an AI car drives past a building that stands in its lane at a junction") {
+    // The lanes run 1.5 m from the middle of the street, so the side of a car
+    // is 2.4 m from it.
+    SUBCASE("a corner just before the junction") {
+        // It reaches 0.8 m into the car's way, right where the lane path ends
+        // and the turns start.
+        checkDrivesPast(crossCityWithBuilding({-14.0F, -12.0F}, {-6.5F, -1.6F}), kWest, kEast);
+    }
+    SUBCASE("a corner just past a left turn") {
+        // It leaves a car on the lane 0.35 m of room. But the car's nose is
+        // still coming round here, and its front corner swings wide (see
+        // kNoseLag). It got caught, though no path touched the building.
+        checkDrivesPast(crossCityWithBuilding({-20.0F, 2.75F}, {-9.0F, 12.0F}), kSouth, kWest);
     }
 }
 

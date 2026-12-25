@@ -7,6 +7,7 @@
 #include "core/map/parked_cars.hpp"
 #include "core/map/street_index.hpp"
 #include "core/math.hpp"
+#include "core/traffic/detour.hpp"
 #include "core/traffic/lanes.hpp"
 #include "core/traffic/path.hpp"
 #include "core/traffic/road_cover.hpp"
@@ -499,7 +500,8 @@ std::vector<Vec2> eastLine() {
 
 // The solid test of one box building, from `low` to `high`.
 CarSolidTest oneBuilding(Vec2 low, Vec2 high) {
-    CollisionMap solids({-100.0F, -100.0F}, {100.0F, 100.0F});
+    // The map reaches past the ring road of plusInARing(). Its edge is solid.
+    CollisionMap solids({-150.0F, -150.0F}, {150.0F, 150.0F});
     const std::array<Vec2, 4> ring{{low, {high.x, low.y}, high, {low.x, high.y}}};
     solids.addPolygon(ring);
     // The lambda keeps its own copy of the map, so the test can outlive it.
@@ -567,7 +569,7 @@ TEST_CASE("clearOfSolids keeps a line that needs no move, has no test, or cannot
     same(clearOfSolids(line, {}));
     // A building across the whole road: no move to the side gets past it.
     same(clearOfSolids(line, oneBuilding({25.0F, -10.0F}, {35.0F, 10.0F})));
-    // Two points have no inner point to move.
+    // Two points are both ends. By default the ends stay.
     const std::vector<Vec2> two{{25.0F, 0.0F}, {35.0F, 0.0F}};
     const std::vector<Vec2> kept = clearOfSolids(two, oneBuilding({20.0F, -1.0F}, {40.0F, 0.5F}));
     REQUIRE(kept.size() == 2);
@@ -619,7 +621,7 @@ TEST_CASE("a lane path and its turns keep clear of a building the routes know of
     };
     CHECK(touches(before));
     CHECK_FALSE(touches(path));
-    // The ends stay, so the turns on either side still meet the path.
+    // The building is far from both ends, so they stay where they were.
     CHECK(near(path.front().point, before.front().point, 1e-4F));
     CHECK(near(path.back().point, before.back().point, 1e-4F));
     for (const WayOn& way : routes.waysOn(north)) {
@@ -628,6 +630,84 @@ TEST_CASE("a lane path and its turns keep clear of a building the routes know of
     }
     // The path slows down where it slides over, but it still drives.
     CHECK(slowest(path) >= kMinCornerSpeed);
+}
+
+TEST_CASE("clearOfSolids moves the two ends as far as it is told, and slides on from there") {
+    const std::vector<Vec2> line = eastLine();
+    const CarSolidTest noSolid = [](const TurnedBox&) { return false; };
+    const std::vector<Vec2> moved = clearOfSolids(line, noSolid, {.start = 1.0F, .end = -2.0F});
+    REQUIRE(moved.size() == line.size());
+    CHECK(moved.front().y == doctest::Approx(1.0F)); // left of a line that runs east
+    CHECK(moved.back().y == doctest::Approx(-2.0F));
+    CHECK(moved[30].y == 0.0F);
+    for (std::size_t i = 1; i < moved.size(); ++i) {
+        CAPTURE(i);
+        CHECK(std::abs(moved[i].y - moved[i - 1].y) <= kSolidPushSlope + 1e-4F);
+    }
+}
+
+TEST_CASE("clearOfSolids keeps a car on its street when it knows the roads") {
+    // A 6.5 m street along y = 0, and a lane 1.6 m south of its middle. A
+    // small building stands in that lane. The shortest way past it is on its
+    // south side, but there the car would drive on the sidewalk.
+    CityMap map;
+    addRoad(map, {{0.0F, 0.0F}, {60.0F, 0.0F}});
+    const RoadCover roads(map, 10.0F);
+    std::vector<Vec2> line = eastLine();
+    for (Vec2& p : line) {
+        p.y = -1.6F;
+    }
+    const CarSolidTest touchesSolid = oneBuilding({28.0F, -1.9F}, {32.0F, 0.0F});
+    CHECK(clearOfSolids(line, touchesSolid)[30].y < -2.9F);
+    const std::vector<Vec2> moved = clearOfSolids(line, touchesSolid, {}, &roads);
+    CHECK(moved[30].y > 1.0F);
+    for (std::size_t i = 0; i < moved.size(); ++i) {
+        CAPTURE(i);
+        CHECK_FALSE(touchesSolid(carAt(moved, i)));
+        CHECK(roads.outside(moved[i]) <= -kCarHalfSize.y);
+    }
+}
+
+TEST_CASE("a building at a lane's end moves the lane path and all its turns together") {
+    // plusInARing() with a building at the junction, beside the end of the
+    // lane that comes in from the west, or beside the start of the lane that
+    // goes out to the west. Each time, a car drives in on lane `in`, turns
+    // onto lane `out`, and drives on.
+    const CityMap map = plusInARing();
+    std::size_t in = 0;
+    std::size_t out = 0;
+    CarSolidTest touchesSolid;
+    SUBCASE("in the way of the lane that comes in") {
+        in = edgeBetween(map, kWest, kCenter);
+        out = edgeBetween(map, kCenter, kEast);
+        touchesSolid = oneBuilding({-16.0F, -12.0F}, {-7.0F, -1.7F});
+    }
+    SUBCASE("in the way of the lane that goes out, after a left turn") {
+        in = edgeBetween(map, kSouth, kCenter);
+        out = edgeBetween(map, kCenter, kWest);
+        touchesSolid = oneBuilding({-16.0F, 1.7F}, {-7.0F, 12.0F});
+    }
+    // How many boxes touch the building when a car drives this way.
+    const auto touches = [&](const Routes& routes) {
+        std::vector<PathPoint> path = lanePath(routes, in);
+        const std::vector<PathPoint> turn = turnPath(routes, in, out);
+        const std::vector<PathPoint> next = lanePath(routes, out);
+        checkPath(path, kSpeedLimitStreet);
+        checkPath(turn, kSpeedLimitStreet);
+        checkPath(next, kSpeedLimitStreet);
+        // The paths meet, wherever the ends went.
+        CHECK(near(path.back().point, turn.front().point, 1e-4F));
+        CHECK(near(turn.back().point, next.front().point, 1e-4F));
+        path.insert(path.end(), turn.begin() + 1, turn.end());
+        path.insert(path.end(), next.begin() + 1, next.end());
+        const Vec2 along = sub(path[1].point, path[0].point);
+        const std::vector<TurnedBox> boxes =
+            sweptBoxes(path, path[0].point, std::atan2(along.y, along.x), {0.0F, 1.0F}, 130.0F);
+        REQUIRE(boxes.size() > 400); // the car got all the way
+        return std::ranges::count_if(boxes, touchesSolid);
+    };
+    CHECK(touches(routesFor(map)) > 0);
+    CHECK(touches(Routes(map, buildLanes(map, {}, kCarHalfSize), touchesSolid)) == 0);
 }
 
 TEST_CASE("a lane shorter than its setbacks plus 1 m keeps only its middle point") {
@@ -1309,6 +1389,11 @@ TEST_CASE("count the city's paths that run close to a building" * doctest::skip(
     CHECK(lanes.close < blindLanes.close);
     CHECK(turns.touching <= blindTurns.touching);
     CHECK(turns.close <= blindTurns.close);
+    // One one-point lane still touches, and so does the turn that starts at
+    // it. No car drives them: a car only passes through such a lane, as a
+    // part of a longer turn (see WayOn).
+    CHECK(lanes.touching <= 1);
+    CHECK(turns.touching <= 1);
 }
 
 TEST_CASE("time building the routes for the whole city" * doctest::skip()) {
