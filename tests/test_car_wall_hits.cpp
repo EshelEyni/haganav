@@ -30,7 +30,7 @@ constexpr float radians(float degrees) {
     return degrees * std::numbers::pi_v<float> / 180.0F;
 }
 
-// A box that never moves. Its heading stays 0.
+// Boxes that never move.
 using Walls = std::vector<TurnedBox>;
 
 // Every scene has its wall south of y = 0, so the throws below go south.
@@ -44,6 +44,31 @@ const Walls kTwoWalls{{.center = {-45.0F, -5.0F}, .halfSize = {55.0F, 5.0F}},
 // A gate between two buildings, 3 m wide: two corners, one on each side.
 const Walls kGate{{.center = {10.0F, -5.0F}, .halfSize = {10.0F, 5.0F}},
                   {.center = {-13.0F, -5.0F}, .halfSize = {10.0F, 5.0F}}};
+
+// Two walls that lean toward each other. The gap between them gets narrower
+// to the south, so a car that drives in gets jammed.
+Walls makeFunnel(float leanDegrees) {
+    const Vec2 half{5.0F, 12.0F};
+    const float lean = radians(leanDegrees);
+    return {{.center = {6.4F, 0.0F}, .halfSize = half, .heading = -lean},
+            {.center = {-6.4F, 0.0F}, .halfSize = half, .heading = lean}};
+}
+
+void addWalls(PhysicsWorld& physics, const Walls& walls) {
+    const b2BodyId solids = physics.addStaticBody();
+    for (const TurnedBox& wall : walls) {
+        const Vec2 along{std::cos(wall.heading), std::sin(wall.heading)};
+        const Vec2 across{-along.y, along.x};
+        const auto corner = [&](float x, float y) {
+            return Vec2{wall.center.x + (along.x * x) + (across.x * y),
+                        wall.center.y + (along.y * x) + (across.y * y)};
+        };
+        const Vec2 half = wall.halfSize;
+        REQUIRE(physics.addPolygonShape(
+            solids, std::array{corner(-half.x, -half.y), corner(half.x, -half.y),
+                               corner(half.x, half.y), corner(-half.x, half.y)}));
+    }
+}
 
 // How a car starts: thrown like this, it slides and turns.
 struct Throw {
@@ -67,9 +92,7 @@ bool insideWall(const Walls& walls, Vec2 at, float heading, float smaller) {
 class Scene {
 public:
     Scene(const Walls& walls, const Throw& start) {
-        for (const TurnedBox& wall : walls) {
-            physics_.addStaticBox(wall.center, wall.halfSize);
-        }
+        addWalls(physics_, walls);
         cars_.add(physics_, std::vector{ParkedCar{.center = start.at, .heading = 0.0F, .look = 0}});
         cars_.place(physics_, 0, start.at, start.heading, start.velocity);
         physics_.setAngularVelocity(cars_.body(0), start.turnRate);
@@ -98,9 +121,7 @@ private:
 class PlainScene {
 public:
     PlainScene(const Walls& walls, const Throw& start) {
-        for (const TurnedBox& wall : walls) {
-            physics_.addStaticBox(wall.center, wall.halfSize);
-        }
+        addWalls(physics_, walls);
         // The same steps as in Scene, so both cars start with the same bits.
         body_ = physics_.addCarBody(start.at, 0.0F, kCarHalfSize, kCarDensity, false);
         physics_.setSafetyFactor(body_, kCarSafetyFactor);
@@ -299,4 +320,44 @@ TEST_CASE("a car that clips a wall's corner drives on, and gets no speed from it
                   << plainGain);
     CHECK(gameSum == doctest::Approx(plainSum).epsilon(0.02));
     CHECK(gameGain < plainGain + 0.1F);
+}
+
+TEST_CASE("a car jammed between two walls stands still, and backs out as in plain Box2D") {
+    // Each wall pushes the car into the other one. So the help moves it to
+    // and fro by millimeters inside one step. After the step, the car must
+    // be where it was, or it would shake on the screen.
+    // In the 20 degree gap, the car can back out. In the 10 degree gap, the
+    // walls' friction holds it, with the help and without it.
+    for (const float lean : {10.0F, 20.0F}) {
+        CAPTURE(lean);
+        const Walls funnel = makeFunnel(lean);
+        const Throw start{
+            .at = {0.0F, 18.0F}, .heading = radians(-90.0F), .velocity = {0.0F, -28.0F}};
+        Scene game(funnel, start);
+        PlainScene plain(funnel, start);
+        int sunkTooDeep = 0;
+        for (int i = 0; i < 4 * kSimHz; ++i) {
+            game.step({.throttle = 1.0F});
+            plain.step({.throttle = 1.0F});
+            sunkTooDeep +=
+                insideWall(funnel, game.position(), game.heading(), kSolidOverlapTolerance) ? 1 : 0;
+        }
+        CHECK(sunkTooDeep == 0);
+        CHECK(game.position().y != plain.position().y); // it did get help
+        float shake = 0.0F;
+        for (int i = 0; i < kSimHz; ++i) {
+            game.step({.throttle = 1.0F});
+            plain.step({.throttle = 1.0F});
+            const Vec2 from = game.previousPosition();
+            const Vec2 to = game.position();
+            shake = std::max(shake, std::hypot(to.x - from.x, to.y - from.y));
+        }
+        CHECK(shake < 0.001F); // less than 1 mm in a step
+        // The brake pedal drives backward, out of the gap.
+        for (int i = 0; i < 2 * kSimHz; ++i) {
+            game.step({.brake = 1.0F});
+            plain.step({.brake = 1.0F});
+        }
+        CHECK(game.position().y > plain.position().y - 0.5F);
+    }
 }

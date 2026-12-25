@@ -57,8 +57,9 @@ inline constexpr float kCarSpeedTolerance = 3.5F;
 // How far a car may be inside a wall at the end of a step, in meters. After
 // each step, Cars::afterStep() moves a car that is deeper back out to this
 // (see PhysicsWorld::pushOutOfSolids()). A car that scrapes along a flat wall
-// rests about 5 mm in, so it is never moved. The help is only for a car that
-// turns against the corner of a building.
+// rests about 5 mm in, so it is not moved. The help is for a car that turns
+// against the corner of a building. A car jammed between two walls gets it
+// too. It still stands still (see tests/test_car_wall_hits.cpp).
 inline constexpr float kCarMaxSink = 0.01F;
 
 // The most that this help moves a car in one step, in meters. In about
