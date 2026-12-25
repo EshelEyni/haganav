@@ -1,6 +1,8 @@
 #include "core/car.hpp"
+#include "core/fixed_timestep.hpp"
 #include "core/math.hpp"
 #include "core/traffic/detour.hpp"
+#include "core/traffic/driver.hpp"
 #include "core/traffic/path.hpp"
 
 #include <doctest/doctest.h>
@@ -8,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <numbers>
 #include <optional>
 #include <vector>
@@ -274,15 +277,54 @@ TEST_CASE("sweptBoxes shows a car that points away from its path swing out befor
     const float away = 35.0F * kPi / 180.0F;
     const std::vector<TurnedBox> boxes =
         sweptBoxes(path, {10.0F, 2.0F}, away, {.from = 5.0F, .to = 15.0F}, 20.0F);
-    const float maxTurn = std::tan(kCarMaxSteerAngle) / kCarWheelbase * kSweepStep;
+    const float maxTurn = std::tan(maxSteerAngle(kMinTurnSpeed)) / kCarWheelbase * kSweepStep;
     float farthest = 0.0F;
     for (std::size_t k = 1; k < boxes.size(); ++k) {
         farthest = std::max(farthest, boxes[k].center.y);
-        // The wheel turns no farther than kCarMaxSteerAngle.
+        // The wheel turns no farther than it can at the slowest turn speed.
         CHECK(std::abs(boxes[k].heading - boxes[k - 1].heading) <= maxTurn + 1e-5F);
     }
     CHECK(farthest > 2.5F);
     // By the end it is back near the path, and faces along it.
     CHECK(std::abs(boxes.back().center.y) < 0.5F);
     CHECK(std::abs(boxes.back().heading) < 0.2F);
+}
+
+TEST_CASE("sweptBoxes swings about as wide in a tight turn as the real car") {
+    // A corner far too tight for the car, driven at the speed of a detour.
+    // Both the sweep and the car go wide there. The sweep once used the wheel
+    // lock of a car that stands still. A moving car has less lock, so it went
+    // much wider than the sweep said (#277).
+    std::vector<PathPoint> path = turningPath(1.0F);
+    for (PathPoint& point : path) {
+        point.maxSpeed = kDetourSpeed;
+    }
+    const Vec2 start{10.0F, 0.0F};
+    const PathRange search{.from = 5.0F, .to = 15.0F};
+    // How far each of them strays from the path.
+    const auto strays = [&path](Vec2 position) {
+        const std::optional<PathProjection> here = closestOnPath(path, position);
+        REQUIRE(here);
+        return std::abs(here->lateralError);
+    };
+    float sweepStrays = 0.0F;
+    for (const TurnedBox& box : sweptBoxes(path, start, 0.0F, search, 25.0F)) {
+        sweepStrays = std::max(sweepStrays, strays(box.center));
+    }
+
+    constexpr float kNeverStops = std::numeric_limits<float>::infinity();
+    constexpr float kStep = 1.0F / static_cast<float>(kSimHz);
+    CarMotion car{.velocity = {kDetourSpeed, 0.0F}, .heading = 0.0F};
+    Vec2 position = start;
+    float carStrays = 0.0F;
+    for (int step = 0; step < 10 * kSimHz; ++step) {
+        const DriverCommand command = drivePath(car, position, path, kNeverStops, {});
+        car = stepCarMotion(car, command.input, true, kStep);
+        position = {position.x + (car.velocity.x * kStep), position.y + (car.velocity.y * kStep)};
+        car.heading += car.turnRate * kStep; // in the game, Box2D turns the body
+        carStrays = std::max(carStrays, strays(position));
+    }
+    MESSAGE("the sweep strays " << sweepStrays << " m, the car " << carStrays << " m");
+    CHECK(carStrays > 0.5F); // the turn is tight enough to matter
+    CHECK(std::abs(carStrays - sweepStrays) < 0.3F);
 }

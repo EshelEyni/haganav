@@ -1788,6 +1788,25 @@ TEST_CASE("a car parked just before a sharp bend of a narrow street is passed") 
     CHECK(world.trafficContactSteps() == 0);
 }
 
+TEST_CASE("a car on a detour waits for an oncoming car that two cars on lanes could pass") {
+    // The tracks lie 2.6 m apart. That is enough room for two cars on their
+    // lanes, but not when one of them drives a detour (#246).
+    REQUIRE(kConflictGap < 2.6F);
+    REQUIRE(kDetourConflictGap > 2.6F);
+    ZoneCar oncoming = committedCar(0, {{12.0F, 1.3F}, {-12.0F, 1.3F}}, 10);
+    ZoneCar asking = askingCar(1, {{-12.0F, -1.3F}, {12.0F, -1.3F}}, 20);
+    CHECK(mayEnter({oncoming, asking}, 1));
+    asking.detour = true;
+    CHECK_FALSE(mayEnter({oncoming, asking}, 1));
+    // The same when the car that is already in the zone drives the detour.
+    asking.detour = false;
+    oncoming.detour = true;
+    CHECK_FALSE(mayEnter({oncoming, asking}, 1));
+    // The two lanes of a street lie 3 m apart. There is room for both.
+    oncoming.track = {{12.0F, 1.7F}, {-12.0F, 1.7F}};
+    CHECK(mayEnter({oncoming, asking}, 1));
+}
+
 TEST_CASE("a car does not start a way around a still car that it cannot finish at a bend") {
     // A still car stands right at the bend of a narrow street. The way
     // around it starts at the stop line, about 12 m before the bend, and
@@ -1833,14 +1852,9 @@ TEST_CASE("a way around a still car does not carry a car wide at the bend after 
     const std::size_t edge = edgeOf(map, kLoopC, kLoopA); // west, then south round the corner
     // Small changes in the still car's place lead to other ways around it. So
     // try a few places next to the lane.
-    // One of them, 0.5 m to the side with the other car at station 56, still
-    // goes wide: the sweep turns the wheel faster than the car can (#277).
     const Vec2 onLane{-36.0F, routes.lanes()[edge].points.front().y};
     for (const float side : {-0.5F, 0.0F, 0.5F, 1.0F}) {
         for (const float station : {56.0F, 78.0F, 80.0F}) {
-            if (side == 0.5F && station == 56.0F) {
-                continue; // #277
-            }
             CAPTURE(side);
             CAPTURE(station);
             World world(map);

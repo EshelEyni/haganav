@@ -208,7 +208,9 @@ inline constexpr float kSweepStep = 0.25F; // meters
 // The boxes of a car that starts at `position`, facing `heading`, and drives
 // `distance` meters along `path`. It steers as the driver does at a crawl:
 // pure pursuit toward the point kMinLookAhead ahead on the path
-// (driver.hpp), with the wheel at most kCarMaxSteerAngle. The model is the
+// (driver.hpp), with the wheel at most maxSteerAngle(kMinTurnSpeed). With
+// kCarMaxSteerAngle, the wheel lock of a car that stands still, the model
+// turned tighter than the real car can (#277). The model is the
 // bicycle model of core/car.hpp, with no slip. There is a box every
 // kSweepStep meters. The first one is where the car stands now. `search` is
 // where the car's spot on the path may be at the start (see

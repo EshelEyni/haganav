@@ -275,11 +275,13 @@ A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` ru
   - A car that stands still for good near a junction or bend zone does not close its lane (#246).
     A detour (to pass a still car, or to bring a stranded car back) may run into the zones the car is about to cross.
     The car then waits where it stands and asks the junction rules with its detour's track.
-    It drives only once the rules let it in, so no other car is in the zone with it.
+    It drives only once the rules let it in, so no car that crosses its way is in the zone with it.
+    A car on a detour counts as in the way of another car when their tracks come closer than `kDetourConflictGap` (2.9 m).
+    Two cars on lanes need only `kConflictGap` (2.4 m).
     A held car may plan a detour too. A car that rule 2 holds because a still car stands on its way out drives around that car.
     A detour into a zone needs room on its way out (rule 2). If its way out fills while it waits, the car gives the detour up.
     Before a car starts a detour, a forecast of its whole way must fit past everything that stands still for good.
-    The forecast may also stray at most `kMaxDetourSwing` (0.9 m) from the path. The real car swings wider (#277).
+    The forecast may also stray at most `kMaxDetourSwing` (1.1 m) from the path. The real car swings a little wider.
   From the default start, a run of a full cycle must touch a wall on foot and drive a car.
   Otherwise it fails with "the player never touched a solid in a full script cycle"
   or "the player never drove in a full script cycle". In a city with AI lanes, it must also see an AI car,

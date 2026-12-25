@@ -686,7 +686,8 @@ void Traffic::judgeJunctions(const PhysicsWorld& physics, const Cars& cars,
              .waited = pass.asking ? static_cast<int>(std::min<std::uint64_t>(
                                          step_ - pass.askedAt, kJunctionWatchdogSteps))
                                    : 0,
-             .wayClear = !car.wayBlocker});
+             .wayClear = !car.wayBlocker,
+             .detour = slot.detour.has_value()});
     }
 
     // 3. Judge every zone. A car goes only if every zone of its group lets

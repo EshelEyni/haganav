@@ -45,7 +45,8 @@
 // zone's edge and ends half a car past the zone's far edge. So it covers
 // every spot where a part of the car is in the zone. Two cars "conflict"
 // in a zone when their tracks there come closer than kConflictGap: if both
-// drove at once, they could touch. Two cars that came in on the same lane
+// drove at once, they could touch. A car on a detour needs more room
+// (kDetourConflictGap). Two cars that came in on the same lane
 // never conflict. They follow each other through, and the gap rule
 // (gap.hpp) keeps them apart.
 //
@@ -324,6 +325,12 @@ inline constexpr float kChainRoom = (2.0F * kCarHalfSize.x) + kStopLineGap + 1.0
 // that swing out in a turn. Two lanes of a two-way street with no parked
 // cars lie 3 m apart, so cars that pass each other there do not conflict.
 inline constexpr float kConflictGap = 2.4F; // meters
+// The same for a car on a detour (#246). It drives closer to the oncoming
+// lane than any lane does. In a run, such a car and an oncoming car had
+// tracks 2.41 m apart. Each was about 0.3 m off its line, toward the other
+// one, and their corners touched. This is still less than the 3 m between
+// the two lanes of a street.
+inline constexpr float kDetourConflictGap = 2.9F; // meters
 
 // The shortest distance between two tracks (polylines), in meters. A track
 // with one point is that point. Infinity when either track is empty.
@@ -430,6 +437,8 @@ struct ZoneCar {
     // How long it has asked so far, in steps (the watchdog).
     int waited = 0;
     bool wayClear = true; // rule 2 holds
+    // It drives a detour, so it needs more room (see kDetourConflictGap).
+    bool detour = false;
 };
 
 // What the rules of one zone say about one car.

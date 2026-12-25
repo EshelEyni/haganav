@@ -286,17 +286,16 @@ inline constexpr float kBackUpDone = 0.2F; // meters
 // The same tight turn can also carry the car wide of its path. In two runs,
 // a car with its wheel at full lock drifted 1.5 m off its detour, and that
 // is kMaxLaneError. So a detour is no good if the sweep strays more than
-// kMaxDetourSwing from the path. The sweep turns the wheel at once, but the
-// real car needs time for that and swings wider. Where it strayed 1.5 m, the
-// sweep strayed only 0.95 to 1.2 m. So the limit is well below
-// kMaxLaneError. A much lower limit also refuses detours that work.
+// kMaxDetourSwing from the path. That is less than kMaxLaneError, because
+// the real car swings a little wider than the sweep. A much lower limit
+// also refuses detours that work.
 // A detour can end right before a bend. The car then goes wide just after
 // the end. So the check goes on for kDetourEndSweep past it.
 inline constexpr float kDetourStartSweep = 8.0F; // meters
 inline constexpr float kDetourHoldSweep = 3.0F;  // meters
 inline constexpr float kDetourSweepGap = 0.05F;  // meters
 inline constexpr float kDetourEndSweep = 6.0F;   // meters
-inline constexpr float kMaxDetourSwing = 0.9F;   // meters
+inline constexpr float kMaxDetourSwing = 1.1F;   // meters
 // A stranded car came to rest after a crash, often right next to another
 // car. It starts back only once it has kDetourStartGap all around it now.
 inline constexpr float kDetourStartGap = 0.2F; // meters
