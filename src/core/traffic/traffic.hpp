@@ -269,6 +269,19 @@ inline constexpr float kBackUpDone = 0.2F; // meters
 // sweep in each step. If that would come within kDetourSweepGap of a car or
 // a person, it stops and waits. The gap is small on purpose: a car on its
 // lane keeps only about 0.25 m to the cars parked at the curb.
+//
+// A detour through a junction or a bend (#246) can be much longer than
+// kDetourStartSweep, with a tight turn far along it. The boxes that
+// clearDetour() checks lie exactly on the moved path. The car cannot turn as
+// tightly as the path, so it cuts the corner or swings wide. In a run, a car
+// pulled out 30 m before a bend with a parked car on its inside. At the bend
+// its corner was 10 cm short of room. It stood there until the run ended,
+// and kept its turn in the junction all that time.
+// So before a car starts, its sweep must also be clear of solids and of cars
+// that stand still for good on the whole way. People and cars that drive do
+// not count here. They will have moved on by then. The first
+// kDetourStartSweep meters have the start check. The gap is kDetourSweepGap
+// again: an ordinary pass comes that close to the cars at the far curb.
 inline constexpr float kDetourStartSweep = 8.0F; // meters
 inline constexpr float kDetourHoldSweep = 3.0F;  // meters
 inline constexpr float kDetourSweepGap = 0.05F;  // meters
@@ -725,10 +738,15 @@ private:
         float distance = 0.0F;
         float gap = 0.0F;
         std::optional<float> nowGap;
+        // Without a `nowGap`: leave out the boxes of the first `skip` meters.
+        float skip = 0.0F;
         // True if a car that nobody drives and that stands still
         // (abandoned()) does not count. A stuck AI car still counts: it may
         // find a way on later.
         bool skipStill = false;
+        // True if only what never moves away counts: solids, and cars that
+        // stand still for good (stillCar()).
+        bool onlyStill = false;
     };
     // What the sweep comes too close to: another car, the player on foot or
     // a pedestrian. With `touchesSolid`, a box that touches a solid counts
@@ -743,6 +761,14 @@ private:
                                     const SolidTest* touchesSolid) {
         return sweepBlocker(slot, physics, cars, around, sweep, touchesSolid).has_value();
     }
+
+    // True if the car in `slot` fits past everything that stands still on
+    // the whole way of a detour: `whole` is its sweep from the start to the
+    // end. This sets the sweep's gap and what counts (see
+    // kDetourSweepGap).
+    [[nodiscard]] bool fitsWholeWay(const Slot& slot, const PhysicsWorld& physics, const Cars& cars,
+                                    const TrafficSurroundings& around,
+                                    const SolidTest& touchesSolid, Sweep whole);
 
     // --- A car off its line, and knots (see kStartSweepOutside) ---
 

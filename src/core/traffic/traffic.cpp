@@ -1191,7 +1191,13 @@ bool Traffic::planPass(Slot& slot, const PhysicsWorld& physics, const Cars& cars
                           .distance = kDetourStartSweep,
                           .gap = kDetourSweepGap,
                           .nowGap = kDetourSweepGap},
-                         &touchesSolid)) {
+                         &touchesSolid) ||
+            !fitsWholeWay(slot, physics, cars, around, touchesSolid,
+                          {.path = moved,
+                           .position = from,
+                           .heading = heading,
+                           .along = start,
+                           .distance = shape.end - start})) {
             continue;
         }
         if (backs) {
@@ -1250,15 +1256,22 @@ bool Traffic::planRejoin(Slot& slot, const PhysicsWorld& physics, const Cars& ca
         // first box is the car itself: a car that stands next to another
         // car waits until it has room. Once it is back on the road, a touch
         // with an AI car would count as a crash.
-        if (!detour || sweepTouches(slot, physics, cars, around,
-                                    {.path = moved,
-                                     .position = position,
-                                     .heading = heading,
-                                     .along = here->distance,
-                                     .distance = kDetourStartSweep,
-                                     .gap = kDetourSweepGap,
-                                     .nowGap = kDetourStartGap},
-                                    &touchesSolid)) {
+        if (!detour ||
+            sweepTouches(slot, physics, cars, around,
+                         {.path = moved,
+                          .position = position,
+                          .heading = heading,
+                          .along = here->distance,
+                          .distance = kDetourStartSweep,
+                          .gap = kDetourSweepGap,
+                          .nowGap = kDetourStartGap},
+                         &touchesSolid) ||
+            !fitsWholeWay(slot, physics, cars, around, touchesSolid,
+                          {.path = moved,
+                           .position = position,
+                           .heading = heading,
+                           .along = here->distance,
+                           .distance = shape.end - here->distance})) {
             continue;
         }
         // Back on the road. The moved path runs right through the car, so
@@ -1450,7 +1463,13 @@ DriveInput Traffic::backUp(Slot& slot, const PhysicsWorld& physics, const Cars& 
                               .distance = kDetourStartSweep,
                               .gap = kDetourSweepGap,
                               .nowGap = kDetourSweepGap},
-                             &touchesSolid)) {
+                             &touchesSolid) ||
+                !fitsWholeWay(slot, physics, cars, around, touchesSolid,
+                              {.path = detour.path,
+                               .position = cars.position(slot.car),
+                               .heading = cars.heading(slot.car),
+                               .along = detour.backTo,
+                               .distance = detour.end - detour.backTo})) {
                 slot.detour.reset();
                 slot.detourRetry = kDetourRetrySteps;
                 return kHoldStop;
@@ -1485,7 +1504,10 @@ std::optional<Obstacle> Traffic::sweepBlocker(const Slot& slot, const PhysicsWor
         {.from = sweep.along - kSearchBehind, .to = sweep.along + kSearchAhead}, sweep.distance);
     // Without a `nowGap`, the first box (the car as it stands) is left out.
     const std::span<const TurnedBox> all{boxes};
-    const std::span<const TurnedBox> counted = sweep.nowGap || all.empty() ? all : all.subspan(1);
+    // With a `skip`, so are the boxes of the first meters.
+    const auto skipped = static_cast<std::size_t>(std::max(sweep.skip, 0.0F) / kSweepStep);
+    const std::size_t firstBox = sweep.nowGap ? 0 : std::max<std::size_t>(skipped, 1);
+    const std::span<const TurnedBox> counted = all.subspan(std::min(firstBox, all.size()));
     if (counted.empty()) {
         return std::nullopt;
     }
@@ -1510,7 +1532,8 @@ std::optional<Obstacle> Traffic::sweepBlocker(const Slot& slot, const PhysicsWor
     nearbyCars_.clear();
     carGrid_.carsNear(bounds.grown(lengthOf(kCarHalfSize)), nearbyCars_);
     for (const std::size_t i : nearbyCars_) {
-        if (i == slot.car || (sweep.skipStill && abandoned(physics, cars, around, i))) {
+        if (i == slot.car || (sweep.skipStill && abandoned(physics, cars, around, i)) ||
+            (sweep.onlyStill && !stillCar(physics, cars, around, i))) {
             continue;
         }
         const TurnedBox other = carBox(cars, i);
@@ -1518,6 +1541,9 @@ std::optional<Obstacle> Traffic::sweepBlocker(const Slot& slot, const PhysicsWor
                 roomy, [&other](const TurnedBox& box) { return boxTouchesBox(box, other); })) {
             return Obstacle{.gap = 0.0F, .center = other.center, .car = i};
         }
+    }
+    if (sweep.onlyStill) {
+        return std::nullopt; // people walk on
     }
     const auto touches = [&roomy](const TrafficPerson& person) {
         return std::ranges::any_of(roomy, [&person](const TurnedBox& box) {
@@ -1532,6 +1558,15 @@ std::optional<Obstacle> Traffic::sweepBlocker(const Slot& slot, const PhysicsWor
         return Obstacle{.gap = 0.0F, .center = person->position};
     }
     return std::nullopt;
+}
+
+bool Traffic::fitsWholeWay(const Slot& slot, const PhysicsWorld& physics, const Cars& cars,
+                           const TrafficSurroundings& around, const SolidTest& touchesSolid,
+                           Sweep whole) {
+    whole.gap = kDetourSweepGap;
+    whole.skip = kDetourStartSweep; // the start has its own check
+    whole.onlyStill = true;
+    return !sweepTouches(slot, physics, cars, around, whole, &touchesSolid);
 }
 
 bool Traffic::offLine(const Slot& slot, const Cars& cars) {

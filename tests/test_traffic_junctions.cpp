@@ -1787,3 +1787,38 @@ TEST_CASE("a car parked just before a sharp bend of a narrow street is passed") 
     CHECK_FALSE(pass.touched);
     CHECK(world.trafficContactSteps() == 0);
 }
+
+TEST_CASE("a car does not start a way around a still car that it cannot finish at a bend") {
+    // A still car stands right at the bend of a narrow street. The way
+    // around it starts at the stop line, about 12 m before the bend, and
+    // turns tightly next to the still car. The moved path itself keeps clear.
+    // But the car cannot turn that tightly, so its corner would hit. Before
+    // the check of the whole way (kDetourStartSweep), it drove off, stopped at
+    // the bend for good, and kept its turn there.
+    const CityMap map = loopCity(kNarrowWidth);
+    const Routes routes = routesOf(map);
+    const std::size_t edge = edgeOf(map, kLoopC, kLoopA); // west, then south round the corner
+    for (const Vec2 stillAt : {Vec2{-49.0F, 51.6F}, Vec2{-49.0F, 51.1F}, Vec2{-52.6F, 50.2F}}) {
+        CAPTURE(stillAt.x);
+        CAPTURE(stillAt.y);
+        World world(map);
+        quiet(world);
+        // An AI car that a crash turned around: it is stranded for good.
+        const std::optional<std::size_t> still = world.startTrafficCar(edge, 20.0F, 5);
+        REQUIRE(still);
+        world.placeCar(*still, stillAt,
+                       stillAt.x < -50.0F ? std::numbers::pi_v<float> / 2.0F : 0.0F);
+        const std::optional<std::size_t> car = world.startTrafficCar(edge, 30.0F, 1);
+        REQUIRE(car);
+        int stand = 0; // steps in a row that it stands on a detour
+        int longest = 0;
+        for (int step = 0; step < 40 * kSimHz && world.carActive(*car); ++step) {
+            stepChecked(world);
+            const bool stands = world.trafficOnDetour(*car) && speedOf(world, *car) < 0.1F;
+            stand = stands ? stand + 1 : 0;
+            longest = std::max(longest, stand);
+        }
+        CHECK(longest < 5 * kSimHz);
+        CHECK(world.trafficContactSteps() == 0);
+    }
+}
