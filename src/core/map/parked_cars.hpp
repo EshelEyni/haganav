@@ -44,6 +44,32 @@ inline constexpr float kParkedCarCurbGap = 0.2F;  // between a car's side and th
 inline constexpr float kMinOpenWidthTwoWay = 4.5F;
 inline constexpr float kMinOpenWidthOneWay = 3.0F;
 
+// --- Where a car would block the street (#322) ------------------------------------
+// The width alone does not tell how much room is left. Two things take more.
+//
+// 1. A building. In the map data, some buildings and garden walls reach into
+// the road. The traffic swings around them, toward the other side. A car
+// parked on that other side then stands in the way. So no such wall may
+// stand in the open width beside a parked car, nor in the open width of the
+// road up to kNarrowReach before and after the car. The traffic needs that
+// far to swing back.
+//
+// 2. A bend. On a 6.5 m street with one parked side, a car in its lane has
+// 0.2 m of room on each side. In a bend, that is not enough: a car is long
+// and straight, so it cuts the bend, and so does the line it drives. So the
+// road must run nearly straight beside a parked car, and for kBendReach
+// before and after it. It may turn by kParkingBendDegrees there, and no more.
+//
+// In Rosh HaAyin, 23 paths of AI cars ran through a parked car before these
+// rules: one beside a building, 21 at bends, and one turn at a junction. Now
+// none does. But the rules only look at the car's own road. So a car can
+// still stand in the way of a turn onto its road. That turn's car is one of
+// those that the city's cap leaves out now. Without the cap, the turn runs
+// through it by 0.1 m.
+inline constexpr float kNarrowReach = 10.0F;       // meters, from the car's two ends
+inline constexpr float kBendReach = 4.0F;          // meters, from the car's two ends
+inline constexpr float kParkingBendDegrees = 8.0F; // degrees
+
 // One parked car.
 struct ParkedCar {
     Vec2 center;
@@ -87,6 +113,8 @@ struct ParkingRules {
 // - A slot is skipped if its car, with a small margin, would touch a solid in
 //   `solids`, stand on another road, stick out past its own curb on a bend,
 //   or touch a car placed before it.
+// - A slot is skipped too where its car would block the street, beside a
+//   building in the road or at a bend (see kNarrowReach and kBendReach).
 // - If more than rules.maxCars cars win, a seeded sample of rules.maxCars is
 //   kept, picked evenly from the whole city.
 //

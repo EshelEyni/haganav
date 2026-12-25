@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <numbers>
 #include <numeric>
 #include <span>
 #include <string_view>
@@ -255,7 +256,8 @@ private:
         const ParkedCar car{center, std::atan2(nose.y, nose.x), look, r, side};
         const TurnedBox box = parkedCarBox(car, halfSize_);
         if (!staysOnRoad(line, road, box) || touchesSolid(box) || onOtherRoad(r, box) ||
-            touchesParkedCar(box)) {
+            touchesParkedCar(box) || !straightBeside(line, station, along) ||
+            !leavesRoom(line, road, station, side)) {
             return;
         }
         const std::size_t item = cars_.size();
@@ -273,6 +275,62 @@ private:
         const float limit = (road.width / 2.0F) - kParkedCarCurbGap + kBendSlack;
         return std::ranges::all_of(checks,
                                    [&](Vec2 p) { return distanceToLine(line, p) <= limit; });
+    }
+
+    // True if the road runs nearly straight beside a car at `station` that
+    // points along the unit vector `along`, and kBendReach before and after
+    // the car.
+    [[nodiscard]] bool straightBeside(const CenterLine& line, float station, Vec2 along) const {
+        const float reach = halfSize_.x + kBendReach;
+        // The smallest and the biggest angle from the car to a piece of the
+        // road, in radians. To the left is above 0, to the right is below.
+        float smallest = std::numeric_limits<float>::infinity();
+        float biggest = -std::numeric_limits<float>::infinity();
+        for (std::size_t i = 0; i + 1 < line.points.size(); ++i) {
+            if (line.stations[i + 1] <= station - reach || line.stations[i] >= station + reach) {
+                continue; // too far away
+            }
+            const Vec2 piece = sub(line.points[i + 1], line.points[i]);
+            const float turn = std::atan2(dot(piece, leftOf(along)), dot(piece, along));
+            smallest = std::min(smallest, turn);
+            biggest = std::max(biggest, turn);
+        }
+        return biggest - smallest <= kParkingBendDegrees * std::numbers::pi_v<float> / 180.0F;
+    }
+
+    // True if no building or garden wall stands in the open width beside a
+    // car at `station`, from kNarrowReach behind the car to kNarrowReach
+    // ahead of it. `side` is the car's side, +1 for the left of the points.
+    [[nodiscard]] bool leavesRoom(const CenterLine& line, const Road& road, float station,
+                                  float side) const {
+        constexpr float kStep = 1.0F;   // the length of one box, in meters
+        constexpr float kSlack = 0.01F; // a wall right at the curb is not in the road
+        const float open = road.oneway ? kMinOpenWidthOneWay : kMinOpenWidthTwoWay;
+        // The open width starts at the car's side. It reaches past the
+        // center line, toward the other curb.
+        const float carSide = (road.width / 2.0F) - kParkedCarCurbGap - (2.0F * halfSize_.y);
+        const float middle = side * (carSide - (open / 2.0F));
+        const float reach = halfSize_.x + kNarrowReach;
+        const float first = std::max(station - reach, 0.0F);
+        const float last = std::min(station + reach, line.length());
+        // A row of boxes, each as wide as the open width, covers the stretch.
+        const int boxes = static_cast<int>(std::ceil((last - first) / kStep));
+        for (int i = 0; i < boxes; ++i) {
+            const float s = first + (static_cast<float>(i) * kStep);
+            const Vec2 from = pointAt(line, s);
+            const Vec2 to = pointAt(line, std::min(s + kStep, last));
+            const Vec2 along = unit(sub(to, from));
+            if (lengthOf(along) == 0.0F) {
+                continue; // the last box may be too short to have a direction
+            }
+            const TurnedBox box{add(lerp(from, to, 0.5F), scaled(leftOf(along), middle)),
+                                {kStep / 2.0F, (open / 2.0F) - kSlack},
+                                std::atan2(along.y, along.x)};
+            if (solids_->overlapsBox(box, SolidFilter::CarBlockers)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     [[nodiscard]] bool touchesSolid(const TurnedBox& box) const {
