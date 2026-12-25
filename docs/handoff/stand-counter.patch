@@ -1,0 +1,70 @@
+diff --git a/src/main.cpp b/src/main.cpp
+index ddd8ece..489a57f 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -7,7 +7,10 @@
+ #include "core/world.hpp"
+ #include "game/window_app.hpp"
+ 
++#include <cmath>
++#include <cstdint>
+ #include <cstdio>
++#include <format>
+ #include <exception>
+ #include <filesystem>
+ #include <iostream>
+@@ -150,7 +153,53 @@ int run(int argc, char** argv) {
+             // run with no wall contact or no drive is no error, so we only
+             // print a note.
+             const bool requireContactAndDrive = !options.playerAt;
+-            report = core::runHeadless(*world, options.frames, {}, requireContactAndDrive);
++            // LOCAL STAND COUNTER (never commit): AI-car stands over 60 s.
++            std::vector<std::uint64_t> standStart(world->carCount(), 0);
++            std::vector<bool> standOn(world->carCount(), false);
++            std::vector<core::Vec2> standLast(world->carCount());
++            double standSecs = 0.0;
++            int standCount = 0;
++            const std::uint64_t standLastFrame = options.frames - 1;
++            const auto standEnd = [&](std::size_t i, std::uint64_t frame) {
++                const std::uint64_t n = frame - standStart[i];
++                if (n > 3600) {
++                    standSecs += static_cast<double>(n) / 60.0;
++                    ++standCount;
++                    std::cout << std::format("STAND car={} start={} secs={:.1f} at=({:.1f},{:.1f})\n", i,
++                                             standStart[i], static_cast<double>(n) / 60.0,
++                                             standLast[i].x, standLast[i].y);
++                }
++                standOn[i] = false;
++            };
++            const core::ExtraCheck standTracer = [&](const core::World& w, std::uint64_t frame) {
++                for (std::size_t i = 0; i < w.carCount(); ++i) {
++                    if (!w.carIsTraffic(i)) {
++                        continue;
++                    }
++                    const core::Vec2 p = w.carPosition(i);
++                    const core::Vec2 q = standLast[i];
++                    standLast[i] = p;
++                    const float jump = std::hypot(p.x - q.x, p.y - q.y);
++                    const bool standing = w.carActive(i) && jump * 60.0F < 0.5F;
++                    if (standOn[i] && !standing) {
++                        standEnd(i, frame);
++                    }
++                    if (standing && !standOn[i]) {
++                        standOn[i] = true;
++                        standStart[i] = frame;
++                    }
++                }
++                if (frame == standLastFrame) {
++                    for (std::size_t i = 0; i < w.carCount(); ++i) {
++                        if (standOn[i]) {
++                            standEnd(i, frame);
++                        }
++                    }
++                    std::cout << std::format("STAND_TOTAL count={} secs={:.1f}\n", standCount, standSecs);
++                }
++                return std::vector<std::string>{};
++            };
++            report = core::runHeadless(*world, options.frames, standTracer, requireContactAndDrive);
+             const bool fullCycle = report.framesRun >= core::kScriptCycleFrames;
+             if (!requireContactAndDrive && fullCycle && report.wallContactFrames == 0) {
+                 std::cerr << "note: the player never touched a solid from this --player-at "
