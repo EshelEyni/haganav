@@ -71,6 +71,7 @@ enum class StrandCause : std::uint8_t {
     OffPath,    // more than kStrandedOffset from its spot on the path
     TurnedAway, // the nose more than kStrandedHeadingDegrees from the path
     DeadEnd,    // stopped at the end of a path with no way on
+    GaveUp,     // stood too long on a detour (see leaveDetour())
 };
 
 // A lane in the window, after the one the car is on.
@@ -115,6 +116,12 @@ struct TrafficAgent {
     // it drops the path behind the car, and clears it once the car's center
     // is past it.
     std::optional<float> detourEnd;
+    // While the car drives a detour: the path as it was before the detour
+    // moved it. So lane[i] is the lane's own point for path[i]. The two drop
+    // their points behind the car together. Points that the path adds ahead
+    // lie on the lane anyway, so they are only in `path`. Empty when the car
+    // is on no detour.
+    std::vector<PathPoint> lane;
 };
 
 // Starts an agent for a car that stands on `edge`, `station` meters along
@@ -155,11 +162,24 @@ struct TrafficAgent {
 // points back.
 [[nodiscard]] float headingError(std::span<const PathPoint> path, float along, float heading);
 
+// Puts the agent on a detour: it follows `moved` from now on, up to station
+// `end` (see TrafficAgent::detourEnd). `moved` is its own path, moved to the
+// side by offsetPath() (detour.hpp), so it has the same points in the same
+// order. The moved path runs through the car, so the car is on its line now.
+// The agent keeps its old path, for leaveDetour().
+void takeDetour(TrafficAgent& agent, std::vector<PathPoint> moved, float end);
+
+// The car at `position` gives up its detour. The agent gets its lane's own
+// path back, and it is stranded there (StrandCause::GaveUp). From then on,
+// `along` and `lateralError` are measured from the lane, not from the moved
+// path. An agent on no detour stays as it is.
+void leaveDetour(TrafficAgent& agent, Vec2 position);
+
 // Finds the car's spot again after it backed up (detour.hpp). stepAgent()
 // only looks for the car ahead of its last spot, and it moves the path on.
 // This looks behind the spot too, and it leaves the path as it is. It sets
-// `along` and `lateralError`. A stranded agent, or a car it cannot find,
-// stays as it was.
+// `along` and `lateralError`. If it cannot find the car, both stay as they
+// were.
 void trackBackward(TrafficAgent& agent, Vec2 position);
 
 } // namespace haganav::core

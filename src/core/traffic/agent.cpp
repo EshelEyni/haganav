@@ -18,6 +18,7 @@
 #include <numbers>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace haganav::core {
@@ -131,6 +132,10 @@ float dropBehind(TrafficAgent& agent, std::span<const float> stations, float alo
     }
     agent.path.erase(agent.path.begin(),
                      std::next(agent.path.begin(), static_cast<std::ptrdiff_t>(dropped)));
+    // The lane under a detour drops the same points (see TrafficAgent::lane).
+    const std::size_t droppedLane = std::min(dropped, agent.lane.size());
+    agent.lane.erase(agent.lane.begin(),
+                     std::next(agent.lane.begin(), static_cast<std::ptrdiff_t>(droppedLane)));
     for (WindowLane& lane : agent.lanesAhead) {
         // A lane ahead starts ahead of the car, so its first point is never
         // dropped. The min() keeps the index from wrapping all the same.
@@ -145,6 +150,11 @@ PathRange searchAround(float along) {
     return {.from = along - kSearchBehind, .to = along + kSearchAhead};
 }
 
+// How far from its old spot leaveDetour() looks for the car on its lane. The
+// lane under a detour is as long as the moved path, give or take a few
+// meters in a bend.
+constexpr float kLeaveSearch = 5.0F; // meters
+
 // Gives up. It gives the input a stranded car holds from now on. A detour
 // the car was on is over too. Only a new detour (detour.hpp) can bring it
 // back onto its lane.
@@ -152,6 +162,7 @@ DriveInput strand(TrafficAgent& agent, StrandCause cause) {
     agent.stranded = true;
     agent.strandCause = cause;
     agent.detourEnd.reset();
+    agent.lane.clear();
     return kHoldStop;
 }
 
@@ -208,6 +219,7 @@ DriveInput stepAgent(TrafficAgent& agent, const Routes& routes, const CarMotion&
         *agent.detourEnd -= dropped;
         if (along >= *agent.detourEnd) {
             agent.detourEnd.reset();
+            agent.lane.clear();
         }
     }
     const float speed = std::max(forwardSpeed(now.velocity, now.heading), 0.0F);
@@ -257,10 +269,47 @@ float headingError(std::span<const PathPoint> path, float along, float heading) 
     return std::abs(std::atan2(cross, dot(direction, nose)));
 }
 
-void trackBackward(TrafficAgent& agent, Vec2 position) {
-    if (agent.stranded) {
+void takeDetour(TrafficAgent& agent, std::vector<PathPoint> moved, float end) {
+    // std::exchange() puts `moved` into agent.path and gives back the path
+    // that was there. No point is copied.
+    agent.lane = std::exchange(agent.path, std::move(moved));
+    agent.detourEnd = end;
+    agent.lateralError = 0.0F;
+}
+
+void leaveDetour(TrafficAgent& agent, Vec2 position) {
+    if (!agent.detourEnd || agent.lane.empty() || agent.lane.size() > agent.path.size()) {
         return;
     }
+    // The path's point just past the car. The same index in the lane's path
+    // tells where the car is there: the points match one to one, but the
+    // stations do not. In a bend, the moved path is longer or shorter.
+    const std::vector<float> stations = pathStations(agent.path);
+    const auto next = std::ranges::lower_bound(stations, agent.along);
+    const auto index = static_cast<std::size_t>(std::distance(stations.begin(), next));
+
+    // The lane's own points, and after them the ones the path added since.
+    // A turn that was added may have lowered the speed cap where it joins.
+    std::vector<PathPoint> path = std::move(agent.lane);
+    const std::size_t joint = path.size() - 1;
+    path[joint].maxSpeed = std::min(path[joint].maxSpeed, agent.path[joint].maxSpeed);
+    path.insert(path.end(), std::next(agent.path.begin(), static_cast<std::ptrdiff_t>(joint) + 1),
+                agent.path.end());
+    agent.path = std::move(path);
+
+    const std::vector<float> laneStations = pathStations(agent.path);
+    agent.along = laneStations[std::min(index, laneStations.size() - 1)];
+    const std::optional<PathProjection> here =
+        closestOnPath(agent.path, position,
+                      {.from = agent.along - kLeaveSearch, .to = agent.along + kLeaveSearch});
+    if (here) {
+        agent.along = here->distance;
+        agent.lateralError = here->lateralError;
+    }
+    (void)strand(agent, StrandCause::GaveUp);
+}
+
+void trackBackward(TrafficAgent& agent, Vec2 position) {
     // The search of stepAgent(), turned around: a car that backs up moves
     // back along the path, not on.
     const std::optional<PathProjection> here =

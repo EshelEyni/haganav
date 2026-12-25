@@ -1756,6 +1756,100 @@ TEST_CASE("a car that waits for its turn to pass gives the pass up when its way 
     CHECK(world.trafficContactSteps() == 0);
 }
 
+TEST_CASE("a car does not wait for its turn to pass a still car for good") {
+    // A car waits for its turn to pass a still car. Another car stands in
+    // the zone, across its track, because the player stands in front of it.
+    // The turn may never come. A car that waits holds the other lane for its
+    // detour, and the other car may need that lane to leave (#242). So the
+    // wait ends after kDetourGiveUpSteps.
+    const CityMap map = crossCity(true, true);
+    const Routes routes = routesOf(map);
+    const JunctionZones zones(map, routes);
+    const JunctionZone& center = zones.zones()[*zones.zoneOf(kCenter)];
+    World world(map);
+    quiet(world);
+    const std::size_t still = parkedCars(world, 1).front();
+    const Vec2 stillAt = northOfZone(routes, map, center, 5.0F);
+    world.placeCar(still, stillAt, kHeadSouth);
+
+    // The other car comes from the west. It stands a few meters past its stop
+    // line, 1.5 m before the player.
+    const std::size_t west = edgeOf(map, kWest, kCenter);
+    const std::optional<std::size_t> other =
+        world.startTrafficCar(west, stationBeforeLine(routes, center, west, -5.0F), 1);
+    REQUIRE(other);
+    const Vec2 otherAt = world.carPosition(*other);
+    world.placePlayer(add(otherAt, {kCarHalfSize.x + 1.5F, 0.0F}));
+
+    const std::size_t edge = edgeOf(map, kNorth, kCenter);
+    const std::optional<std::size_t> car =
+        world.startTrafficCar(edge, stationBeforeLine(routes, center, edge, 30.0F), 1);
+    REQUIRE(car);
+    int longest = 0; // the longest wait with a detour in hand, in steps
+    int waited = 0;
+    for (int step = 0; step < 40 * kSimHz; ++step) {
+        stepChecked(world);
+        waited = world.trafficOnDetour(*car) ? waited + 1 : 0;
+        longest = std::max(longest, waited);
+    }
+    MESSAGE("waited for its turn for " << static_cast<float>(longest) / kSimHz << " s");
+    CHECK(longest > 9 * kSimHz);
+    CHECK(longest < 11 * kSimHz);
+    CHECK_FALSE(world.trafficStranded(*car)); // it never left its lane
+
+    // The player goes, the other car drives on, and the car passes.
+    world.placePlayer({200.0F, 200.0F});
+    const StillPass pass =
+        passWithin(world, *car, still, 30.0F, [&] { return pastNorthCar(world, *car, stillAt); });
+    CHECK(pass.seconds);
+    CHECK_FALSE(pass.touched);
+    CHECK(world.trafficContactSteps() == 0);
+}
+
+TEST_CASE("a car on its way around a still car at a slight bend does not stop halfway") {
+    // The still car stands where the street bends by 25 degrees. The path
+    // around it turns there too. The gap rule looks straight ahead first, and
+    // saw the still car there: a gap of zero. So the car stood beside it for
+    // good, with room to drive on (#242).
+    for (const float bend : {25.0F, -25.0F}) { // to the right, and to the left
+        CAPTURE(bend);
+        const float turn = bend * std::numbers::pi_v<float> / 180.0F;
+        // The street from C runs west, and bends at x = 0.
+        constexpr float kPastBend = 60.0F;
+        const CityMap map = loopCity(
+            6.5F, {{0.0F, kLoopHalf},
+                   {-kPastBend * std::cos(turn), kLoopHalf + (kPastBend * std::sin(turn))}});
+        const Routes routes = routesOf(map);
+        const std::size_t edge = edgeOf(map, kLoopC, kLoopA);
+        World world(map);
+        quiet(world);
+        // It faces back up the lane, so it is stranded for good.
+        const std::optional<std::size_t> still = world.startTrafficCar(edge, 30.0F, 1);
+        REQUIRE(still);
+        const Vec2 stillAt{0.0F, routes.lanes()[edge].points.front().y};
+        world.placeCar(*still, stillAt, -turn / 2.0F);
+        const std::optional<std::size_t> car = world.startTrafficCar(edge, 22.0F, 1);
+        REQUIRE(car);
+
+        bool detoured = false;
+        bool passed = false;
+        int stood = 0;
+        int longest = 0; // the longest stand on the detour, in steps
+        for (int step = 0; step < 20 * kSimHz && !passed; ++step) {
+            stepChecked(world);
+            const bool on = world.trafficOnDetour(*car);
+            detoured = detoured || on;
+            stood = on && speedOf(world, *car) <= kCarStopSpeed ? stood + 1 : 0;
+            longest = std::max(longest, stood);
+            passed = world.carPosition(*car).x < stillAt.x - 15.0F;
+        }
+        CHECK(passed);
+        CHECK(detoured);
+        CHECK(longest < kSimHz);
+        CHECK(world.trafficContactSteps() == 0);
+    }
+}
+
 TEST_CASE("a car right at the far edge of a zone does not plan the same detour again and again") {
     // A still car stands just past a zone. The car behind it stands with its
     // rear bumper right at the zone's far edge. Its detour begins in the

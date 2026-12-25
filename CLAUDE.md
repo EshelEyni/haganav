@@ -236,6 +236,8 @@ A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` ru
     A car on a detour (`detour.hpp`) is measured from its detour. A detour takes a car around a car that stands still
     for good (a parked car, a car the player left, a stranded AI car, or a stuck AI car: one that stands behind a still car
     and finds no way around it), or brings a stranded car back onto its lane.
+    A car that stands on its detour for 10 s (`kDetourGiveUpSteps`) gives it up. It backs up a little if it can,
+    and it is stranded until it finds a new way. A car that waits that long for its turn to start a detour drops it too (#242).
     A car's lane is measured as its path. The path moves to the side where a building, a garden wall or the city edge
     comes closer than half a car plus `kSolidClearance` (0.3 m), by up to `kMaxSolidPush` (2 m), so cars do not scrape it
     (`clearOfSolids()` in `routes.hpp`, #260). The path's ends never move. To count the city's lane and turn paths that

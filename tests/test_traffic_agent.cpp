@@ -8,6 +8,7 @@
 #include "core/map/parked_cars.hpp"
 #include "core/math.hpp"
 #include "core/traffic/agent.hpp"
+#include "core/traffic/detour.hpp"
 #include "core/traffic/lanes.hpp"
 #include "core/traffic/path.hpp"
 #include "core/traffic/routes.hpp"
@@ -309,6 +310,64 @@ TEST_CASE("a car moved 3 m sideways is stranded, and holds both pedals from then
     CHECK(agent.lateralError == doctest::Approx(3.0F).epsilon(0.05));
     // Back on its lane, it still holds.
     checkHeldStop(stepAgent(agent, routes, car.motion, onLane, kInf));
+}
+
+TEST_CASE("a car that gives up its detour gets its own lane back") {
+    // The agent takes a path moved 2 m to the left, drives some of it, and
+    // gives it up halfway (#242).
+    const CityMap map = gridCity();
+    const Routes routes = routesFor(map);
+    const std::size_t start = edgeBetween(map, kStartFrom, kStartTo);
+    TrafficAgent agent = startAgent(routes, start, kStartStation, 1);
+    TestCar car = carOnLane(routes, start, kStartStation);
+    const float laneY = car.position.y; // the lane runs east
+    const float from = agent.along;
+    const OffsetShape shape{.start = from,
+                            .riseEnd = from + 10.0F,
+                            .offset = 2.0F,
+                            .fallStart = from + 40.0F,
+                            .end = from + 50.0F};
+    takeDetour(agent, offsetPath(agent.path, shape), shape.end);
+    REQUIRE(agent.detourEnd);
+    CHECK(agent.lane.size() == agent.path.size());
+
+    SUBCASE("halfway, it is stranded beside its lane") {
+        // Long enough to drop points behind the car, and to add some ahead.
+        while (car.position.x < (kBlock + kStartStation + 25.0F)) {
+            car.step(stepAgent(agent, routes, car.motion, car.position, kInf));
+            REQUIRE_FALSE(agent.stranded);
+        }
+        REQUIRE(agent.detourEnd);
+        CHECK(car.position.y - laneY == doctest::Approx(2.0F).epsilon(0.1));
+        const std::vector<PathPoint> moved = agent.path;
+
+        leaveDetour(agent, car.position);
+        CHECK(agent.stranded);
+        CHECK(agent.strandCause == StrandCause::GaveUp);
+        CHECK_FALSE(agent.detourEnd);
+        CHECK(agent.lane.empty());
+        // Its spot is measured from the lane now: beside the car, 2 m off.
+        const Vec2 spot = pointAlongPath(agent.path, agent.along);
+        CHECK(spot.x == doctest::Approx(car.position.x).epsilon(0.001));
+        CHECK(spot.y == doctest::Approx(laneY).epsilon(0.001));
+        CHECK(agent.lateralError == doctest::Approx(2.0F).epsilon(0.1));
+        // The window ends where it ended before, with no gap in it.
+        REQUIRE(agent.path.size() == moved.size());
+        CHECK(agent.path.back().point.x == moved.back().point.x);
+        CHECK(agent.path.back().point.y == moved.back().point.y);
+        for (std::size_t k = 1; k < agent.path.size(); ++k) {
+            CHECK(lengthOf(sub(agent.path[k].point, agent.path[k - 1].point)) <= 1.05F);
+        }
+    }
+    SUBCASE("past its end, there is nothing left to give up") {
+        for (int i = 0; i < stepsFor(30.0F) && agent.detourEnd; ++i) {
+            car.step(stepAgent(agent, routes, car.motion, car.position, kInf));
+        }
+        REQUIRE_FALSE(agent.detourEnd);
+        CHECK(agent.lane.empty());
+        leaveDetour(agent, car.position);
+        CHECK_FALSE(agent.stranded);
+    }
 }
 
 TEST_CASE("a car whose nose turns more than 60 degrees from its path is stranded") {

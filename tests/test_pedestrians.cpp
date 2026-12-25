@@ -745,6 +745,125 @@ TEST_CASE("a pedestrian waits at a crossing while a car comes at 10 m/s, and cro
     CHECK(*crossedAt - *passedAt <= kSimHz / 4);
 }
 
+TEST_CASE("an AI car held on a crossing by its detour backs off, and the pedestrian crosses") {
+    // An AI car passes a still car just before a junction. Its way leads over
+    // the crossing there. The player steps in front of it, so it stops with
+    // its front on the crossing. A pedestrian waits at the curb, and may not
+    // cross while a car stands there. Before #242, the two stood there for as
+    // long as the player did.
+    const CityMap map = gridCity();
+    const WalkNetwork network = gridNetwork(map);
+    World world(map);
+    REQUIRE(stepQuiet(world, InputState{}).empty());
+    world.setFreeCamera(true);
+    std::optional<std::size_t> waiting;
+    for (int step = 0; step < 30 * kSimHz && !waiting; ++step) {
+        REQUIRE(stepQuiet(world, InputState{}).empty());
+        for (const std::size_t i : activePeople(world)) {
+            // On a side street. The main road has parked cars on both sides.
+            const Vec2 at = world.pedestrianPosition(i);
+            if (world.pedestrianState(i) == WalkerState::WaitToCross && std::abs(at.y) > 20.0F) {
+                waiting = i;
+                break;
+            }
+        }
+    }
+    REQUIRE(waiting);
+    const std::size_t person = *waiting;
+    sendOthersAway(world, person);
+    const std::optional<std::size_t> link = crossingNear(network, world.pedestrianPosition(person));
+    REQUIRE(link);
+    const WalkLink& crossing = network.links()[*link];
+    const Vec2 center = lerp(crossing.points.front(), crossing.points.back(), 0.5F);
+    const Vec2 junction{std::round(center.x / kBlock) * kBlock,
+                        std::round(center.y / kBlock) * kBlock};
+    const float armLength = distanceBetween(junction, center);
+    REQUIRE(armLength > 1.0F);
+    const Vec2 drive{(junction.x - center.x) / armLength, (junction.y - center.y) / armLength};
+    const Vec2 right{drive.y, -drive.x};
+    // How far past the middle of the crossing `p` is, for a car that drives
+    // to the junction.
+    const auto past = [&](Vec2 p) {
+        return ((p.x - center.x) * drive.x) + ((p.y - center.y) * drive.y);
+    };
+
+    // The still car stands in the lane, 6 m before the strip.
+    const std::size_t still = 0;
+    REQUIRE_FALSE(world.carIsTraffic(still));
+    constexpr float kLane = 1.5F; // meters right of the center line
+    constexpr float kStillBack = (kCrossingStripWidth / 2.0F) + 6.0F + kCarHalfSize.x;
+    world.placeCar(still,
+                   {center.x - (drive.x * kStillBack) + (right.x * kLane),
+                    center.y - (drive.y * kStillBack) + (right.y * kLane)},
+                   std::atan2(drive.y, drive.x));
+    // Until the AI car is there, a second car stands beside the road, over
+    // the far end of the crossing. It keeps the pedestrian at the curb.
+    const std::size_t blocker = 1;
+    REQUIRE_FALSE(world.carIsTraffic(blocker));
+    const Vec2 blockerHome = world.carPosition(blocker);
+    const float blockerHeading = world.carHeading(blocker);
+    const Vec2 near = world.pedestrianPosition(person);
+    const Vec2 farEnd = distanceBetween(crossing.points.front(), near) <
+                                distanceBetween(crossing.points.back(), near)
+                            ? crossing.points.back()
+                            : crossing.points.front();
+    world.placeCar(blocker, farEnd, std::atan2(drive.y, drive.x));
+    // The AI car comes along the same lane, from 40 m before the crossing.
+    const Vec2 lastNode{junction.x - (drive.x * kBlock), junction.y - (drive.y * kBlock)};
+    std::optional<std::size_t> edge;
+    for (std::size_t e = 0; e < map.graph.edges.size(); ++e) {
+        if (distanceBetween(map.graph.nodes[map.graph.edges[e].from], lastNode) < 1.0F &&
+            distanceBetween(map.graph.nodes[map.graph.edges[e].to], junction) < 1.0F) {
+            edge = e;
+        }
+    }
+    REQUIRE(edge);
+    const std::optional<std::size_t> car =
+        world.startTrafficCar(*edge, kBlock - armLength - 40.0F, 1);
+    REQUIRE(car);
+
+    // One step with no other AI car. Every broken rule fails the test.
+    const auto step = [&] {
+        world.placeCamera(center, world.cameraDistance());
+        world.update(InputState{});
+        for (std::size_t i = 0; i < world.carCount(); ++i) {
+            if (world.carIsTraffic(i) && world.carActive(i) && i != *car) {
+                world.deactivateCar(i);
+            }
+        }
+        REQUIRE(world.checkInvariants().empty());
+        REQUIRE(world.carActive(*car));
+    };
+    // How far the car's front bumper is past the near edge of the strip.
+    const auto frontOnStrip = [&] {
+        return past(world.carPosition(*car)) + kCarHalfSize.x + (kCrossingStripWidth / 2.0F);
+    };
+    for (int i = 0; i < 30 * kSimHz && frontOnStrip() < 1.0F; ++i) {
+        step();
+    }
+    REQUIRE(frontOnStrip() >= 1.0F);
+    REQUIRE(world.trafficOnDetour(*car));
+    REQUIRE(world.pedestrianState(person) == WalkerState::WaitToCross);
+    world.placeCar(blocker, blockerHome, blockerHeading);
+    const Vec2 nose{std::cos(world.carHeading(*car)), std::sin(world.carHeading(*car))};
+    const Vec2 at = world.carPosition(*car);
+    constexpr float kAhead = kCarHalfSize.x + 2.0F;
+    world.placePlayer({at.x + (nose.x * kAhead), at.y + (nose.y * kAhead)});
+
+    std::optional<float> crossedAfter; // seconds
+    for (int i = 0; i < 30 * kSimHz && !crossedAfter; ++i) {
+        step();
+        if (world.pedestrianState(person) == WalkerState::Cross) {
+            crossedAfter = static_cast<float>(i + 1) / kSimHz;
+        }
+    }
+    REQUIRE(crossedAfter);
+    MESSAGE("the pedestrian crosses after " << *crossedAfter << " s");
+    CHECK(*crossedAfter < 18.0F);
+    CHECK(frontOnStrip() < 0.0F);
+    CHECK(world.trafficContactSteps() == 0);
+}
+
 TEST_CASE("a pedestrian waits while a stopped car stands on the crossing, and crosses after") {
     const CityMap map = gridCity();
     const WalkNetwork network = gridNetwork(map);
