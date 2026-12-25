@@ -2171,6 +2171,60 @@ TEST_CASE("two cars that meet in an S-bend of small corners take turns, and neve
     }
 }
 
+TEST_CASE("a car that appears near a narrow bend never touches the oncoming car") {
+    // The bend of #269, at (-655,116) in Rosh HaAyin: two corners of less
+    // than 20 degrees, 14.8 m apart. A new car appeared right in the bend, about
+    // 10 m in front of an oncoming car. That car braked, but too late.
+    const CityMap map = windingCity({{35.0F, -18.2F}, {14.8F, 15.9F}});
+    const Routes routes = routesOf(map);
+    const JunctionZones zones(map, routes);
+    const std::size_t west = edgeOf(map, kLoopC, kLoopA);
+    const std::size_t east = edgeOf(map, kLoopA, kLoopC);
+    const std::vector<PathPoint> westPath = lanePath(routes, west);
+    const std::vector<PathPoint> eastPath = lanePath(routes, east);
+    const std::vector<Vec2>& points = map.roads.back().points;
+    const Vec2 middle = scaled(add(points[1], points[2]), 0.5F);
+    const std::optional<PathProjection> westBend = closestOnPath(westPath, middle);
+    const std::optional<PathProjection> eastBend = closestOnPath(eastPath, middle);
+    REQUIRE(westBend);
+    REQUIRE(eastBend);
+
+    int tried = 0;
+    for (float along = -24.0F; along <= 24.0F; along += 2.0F) {
+        // The spawner keeps this far from every zone (see Traffic::spawn()).
+        const float station = westBend->distance + along;
+        const Vec2 spot = pointAlongPath(westPath, station);
+        if (zones.contains(spot, kStopLineGap + kCarHalfSize.x)) {
+            continue;
+        }
+        ++tried;
+        for (const float apart : {8.0F, 10.0F, 12.0F, 14.0F, 18.0F}) {
+            CAPTURE(along);
+            CAPTURE(apart);
+            World world(map);
+            quiet(world);
+            // The oncoming car drives up to the spot. Then the new car appears.
+            const std::optional<std::size_t> oncoming = world.startTrafficCar(
+                east, eastBend->distance - 45.0F + routes.trim(east)->start, 1);
+            REQUIRE(oncoming);
+            const auto distance = [&] { return lengthOf(sub(world.carPosition(*oncoming), spot)); };
+            for (int step = 0; step < 15 * kSimHz && distance() > apart; ++step) {
+                stepChecked(world);
+            }
+            REQUIRE(distance() <= apart);
+            const std::optional<std::size_t> newCar =
+                world.startTrafficCar(west, station + routes.trim(west)->start, 2);
+            REQUIRE(newCar);
+            for (int step = 0; step < 10 * kSimHz; ++step) {
+                CAPTURE(step);
+                stepChecked(world);
+                REQUIRE_FALSE(boxTouchesBox(carBox(world, *newCar), carBox(world, *oncoming)));
+            }
+        }
+    }
+    CHECK(tried > 0);
+}
+
 // --- Still cars near a zone (#246) ----------------------------------------------------
 
 namespace {
