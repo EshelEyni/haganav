@@ -33,6 +33,10 @@ constexpr float kInfinity = std::numeric_limits<float>::infinity();
 // The grid cell size for JunctionZones::contains(), in meters.
 constexpr float kZoneCellSize = 32.0F;
 
+// Two lane paths this close touch or cross. Lines that cross have a gap of
+// exactly 0. A little more than 0 leaves room for rounding.
+constexpr float kCrossingGap = 0.01F; // meters
+
 // A node is a junction when AI cars use this many arms of it, or more.
 constexpr std::size_t kJunctionArms = 3;
 
@@ -565,6 +569,9 @@ JunctionZones::JunctionZones(const CityMap& map, const Routes& routes)
         addLaneZones(routes, e, bends);
     }
 
+    // 5d. The spots where two streets cross on a bridge.
+    addBridgeZones(map, routes);
+
     // 6. File each zone in every grid cell its box touches.
     for (std::size_t z = 0; z < zones_.size(); ++z) {
         const JunctionZone& zone = zones_[z];
@@ -675,6 +682,75 @@ void JunctionZones::addLaneZones(const Routes& routes, std::size_t e,
         bendsOfEdge_[e].push_back(zone.zone);
     }
     bendsOfEdge_[*back].assign(bendsOfEdge_[e].rbegin(), bendsOfEdge_[e].rend());
+}
+
+void JunctionZones::addBridgeZones(const CityMap& map, const Routes& routes) {
+    const std::span<const RoadEdge> edges = routes.edges();
+    const auto shareNode = [edges](std::size_t a, std::size_t b) {
+        return edges[a].from == edges[b].from || edges[a].from == edges[b].to ||
+               edges[a].to == edges[b].from || edges[a].to == edges[b].to;
+    };
+    // The lane paths so far, filed in a grid. So each lane is only measured
+    // against the lanes near it, not against every lane of the city.
+    std::vector<std::vector<PathPoint>> paths(edges.size());
+    std::vector<std::vector<Vec2>> lines(edges.size()); // the same, points only
+    GridIndex<std::vector<std::size_t>> laneGrid(GrowingBox{map.city.boundsMin, map.city.boundsMax},
+                                                 kZoneCellSize);
+    for (std::size_t e = 0; e < edges.size(); ++e) {
+        if (!routes.usable(e)) {
+            continue; // no AI car drives here
+        }
+        paths[e] = lanePath(routes, e);
+        lines[e] = pointsOf(paths[e]);
+        const std::span<const Vec2> line = lines[e];
+        std::vector<std::size_t> near;
+        for (std::size_t i = 0; i + 1 < line.size(); ++i) {
+            laneGrid.forCells(boundsOf(line.subspan(i, 2)), [&](std::vector<std::size_t>& cell) {
+                if (cell.empty() || cell.back() != e) {
+                    near.insert(near.end(), cell.begin(), cell.end());
+                    cell.push_back(e);
+                }
+            });
+        }
+        std::ranges::sort(near);
+        const auto repeats = std::ranges::unique(near);
+        near.erase(repeats.begin(), repeats.end());
+        for (const std::size_t other : near) {
+            if (shareNode(e, other) || !tracksConflict(line, lines[other], kCrossingGap)) {
+                continue;
+            }
+            const auto noneCovered = [](Vec2 /*p*/) { return false; };
+            for (const LaneStretch& stretch : tightStretches(paths[e], lines[other], noneCovered)) {
+                // No car is minor here: the top rank is the smaller road's.
+                const std::size_t zone = zones_.size();
+                zones_.push_back(stretchZone(stretch, paths[e], lines[other],
+                                             std::min(edgeRanks_[e], edgeRanks_[other])));
+                for (const std::size_t lane : {e, other}) {
+                    fileOnLane(routes, lane, zone);
+                    if (const std::optional<std::size_t> back = routes.reverseOf(lane)) {
+                        fileOnLane(routes, *back, zone);
+                    }
+                }
+            }
+        }
+    }
+}
+
+void JunctionZones::fileOnLane(const Routes& routes, std::size_t edge, std::size_t zone) {
+    if (!routes.usable(edge)) {
+        return;
+    }
+    const std::vector<PathPoint> path = lanePath(routes, edge);
+    if (!crossZone(zones_[zone], path, pathStations(path), 0.0F)) {
+        return; // the lane passes the zone by
+    }
+    // In driving order: by where each zone's center lies along the lane.
+    std::vector<std::size_t>& onLane = bendsOfEdge_[edge];
+    onLane.push_back(zone);
+    std::ranges::stable_sort(onLane, {}, [&](std::size_t z) {
+        const std::optional<PathProjection> at = closestOnPath(path, zones_[z].center);
+        return at ? at->distance : kInfinity;
+    });
 }
 
 std::optional<std::size_t> JunctionZones::zoneOf(std::size_t node) const {
