@@ -863,9 +863,16 @@ bool Traffic::waitsForTurn(const Slot& slot, const CarStep& car) {
 }
 
 bool Traffic::pastDetourZones(const Slot& slot, const CarStep& car) {
-    return slot.detour && std::ranges::none_of(car.zones, [&slot](const ZonePass& pass) {
-               return std::ranges::find(slot.detour->zones, pass.zone) != slot.detour->zones.end();
-           });
+    if (!slot.detour || !slot.agent || !slot.agent->detourEnd) {
+        return false;
+    }
+    // The route may come back to the same zone later, round a small block.
+    // That visit is no part of the detour, so it does not count.
+    const float end = *slot.agent->detourEnd;
+    return std::ranges::none_of(car.zones, [&slot, end](const ZonePass& pass) {
+        return pass.crossing.in < end &&
+               std::ranges::find(slot.detour->zones, pass.zone) != slot.detour->zones.end();
+    });
 }
 
 void Traffic::dropWait(Slot& slot) {
