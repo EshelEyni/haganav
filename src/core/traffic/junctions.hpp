@@ -202,7 +202,8 @@ inline constexpr float kStopLineGap = 4.0F; // meters
 // 0.45 m of room, so two such cars touch. In headless runs of Rosh HaAyin,
 // a 30 degree limit still let cars touch at milder bends. 20 degrees did
 // not, and it adds about half as many zones as 15 degrees.
-inline constexpr float kBendZoneDegrees = 20.0F;
+inline constexpr float kBendZoneDegrees = 15.0F;
+inline constexpr float kBendEasyTurn = 2.0F; // degrees per meter
 // A car that leaves a sharp bend is still off its line for a while. It
 // cannot turn as tightly as a 90 degree corner of its path asks, so it runs
 // wide and then swings back. In a test, a car that turned right at such a
@@ -321,7 +322,8 @@ private:
     // Gives the lane of edge `e` and the lane the other way their tight
     // zones and their bend zones. `corners` are the middles of the lane's
     // narrow bends, in driving order.
-    void addLaneZones(const Routes& routes, std::size_t e, std::span<const Vec2> corners);
+    void addLaneZones(const Routes& routes, std::size_t e,
+                      std::span<const std::vector<Vec2>> bends);
 
     std::vector<JunctionZone> zones_;
     std::vector<std::size_t> zoneOfNode_;               // one per node, kNoZone if none

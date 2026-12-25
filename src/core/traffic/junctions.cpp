@@ -131,11 +131,104 @@ struct LaneStretch {
 constexpr float kZoneLineStep = 5.0F;
 
 // How far a road turns from the way `in` to the way `out`, in radians: 0
-// on a straight, pi for a full U-turn. Either side counts the same. A way
-// of length 0 gives 0, so it never counts as a bend.
+// on a straight, above zero to the left, below zero to the right, and pi
+// for a full U-turn. A way of length 0 gives 0, so it never makes a bend.
 float turnAngle(Vec2 in, Vec2 out) {
     const float cross = (in.x * out.y) - (in.y * out.x);
-    return std::abs(std::atan2(cross, dot(in, out)));
+    return std::atan2(cross, dot(in, out));
+}
+
+// A corner of a street, on a drive along one of its lanes.
+struct StreetCorner {
+    Vec2 middle;        // halfway between the two lanes
+    float turn = 0.0F;  // see turnAngle()
+    float along = 0.0F; // meters along the drive
+    bool bent = false;  // part of a bend, see markBends()
+};
+
+// How long a line is, in meters.
+float lineLength(std::span<const Vec2> line) {
+    float length = 0.0F;
+    for (std::size_t i = 1; i < line.size(); ++i) {
+        length += lengthOf(sub(line[i], line[i - 1]));
+    }
+    return length;
+}
+
+// The corners of a lane's line. `other` is the line of the lane the other
+// way. A lane starts at 0 meters along.
+std::vector<StreetCorner> cornersOf(std::span<const Vec2> line, std::span<const Vec2> other) {
+    std::vector<StreetCorner> corners;
+    float along = 0.0F;
+    for (std::size_t i = 1; i + 1 < line.size(); ++i) {
+        const Vec2 in = sub(line[i], line[i - 1]);
+        along += lengthOf(in);
+        corners.push_back({.middle = scaled(add(line[i], closestOnLine(line[i], other)), 0.5F),
+                           .turn = turnAngle(in, sub(line[i + 1], line[i])),
+                           .along = along});
+    }
+    return corners;
+}
+
+// Marks the corners that make a bend (see kBendZoneDegrees): the shortest
+// runs of corners that turn sharply enough. The turns have a sign, so a turn
+// to the left takes back a turn to the right. A street that only wobbles
+// makes no bend.
+void markBends(std::span<StreetCorner> corners) {
+    constexpr float kRadians = std::numbers::pi_v<float> / 180.0F;
+    // Is the run from corner `first` to corner `last`, which turns by `turn`
+    // in total, a bend?
+    const auto sharp = [corners](std::size_t first, std::size_t last, float turn) {
+        const float length = corners[last].along - corners[first].along;
+        return std::abs(turn) - (kBendEasyTurn * kRadians * length) > kBendZoneDegrees * kRadians;
+    };
+    for (std::size_t start = 0; start < corners.size(); ++start) {
+        float turn = 0.0F;
+        for (std::size_t last = start; last < corners.size(); ++last) {
+            turn += corners[last].turn;
+            if (!sharp(start, last, turn)) {
+                continue;
+            }
+            // Leave out the corners at the start that the bend does not need.
+            std::size_t first = start;
+            while (first < last && sharp(first + 1, last, turn - corners[first].turn)) {
+                turn -= corners[first].turn;
+                ++first;
+            }
+            for (StreetCorner& corner : corners.subspan(first, last + 1 - first)) {
+                corner.bent = true;
+            }
+            break;
+        }
+    }
+}
+
+// True if two bent corners belong to one zone: the circles around them
+// would overlap.
+bool sameZone(const StreetCorner& before, const StreetCorner& after) {
+    return after.along - before.along < 2.0F * kBendZoneRadius;
+}
+
+// The bends of a lane, in driving order. Each one holds the middles of its
+// corners, from its first one to its last one.
+std::vector<std::vector<Vec2>> bendsAlong(std::span<const StreetCorner> corners) {
+    std::vector<std::vector<Vec2>> bends;
+    std::size_t last = 0; // the last corner of the last bend
+    for (std::size_t i = 0; i < corners.size(); ++i) {
+        if (!corners[i].bent) {
+            continue;
+        }
+        const bool joins = !bends.empty() && sameZone(corners[last], corners[i]);
+        if (!joins) {
+            bends.emplace_back();
+        }
+        // The line keeps the corners between the two, so it follows the street.
+        for (std::size_t k = joins ? last + 1 : i; k <= i; ++k) {
+            bends.back().push_back(corners[k].middle);
+        }
+        last = i;
+    }
+    return bends;
 }
 
 // Which way the turn from a to b to c goes: above zero to the left, below
@@ -294,12 +387,18 @@ JunctionZones::JunctionZones(const CityMap& map, const Routes& routes)
         }
         return apart < kConflictGap;
     };
-    constexpr float kBendTurn = kBendZoneDegrees * std::numbers::pi_v<float> / 180.0F;
+    const auto laneCorners = [&](std::size_t e) {
+        const std::optional<std::size_t> back = routes.reverseOf(e);
+        return cornersOf(lanes[e].points, back ? std::span<const Vec2>(lanes[*back].points)
+                                               : std::span<const Vec2>{});
+    };
 
     // 5a. A bend at a node with only two arms, where one edge ends and the
-    // next one begins. An OSM way often ends at a bend like that. The zone
-    // sits on the node, like a junction's, so zonesAhead() finds it the same
-    // way. No arm is minor there: the top rank is the smaller road's.
+    // next one begins. An OSM way often ends in a bend. The node counts as
+    // one more corner, between the last corners of the one lane and the first
+    // corners of the next. The zone belongs to the node, like a junction's,
+    // so zonesAhead() finds it the same way. No arm is minor there: the top
+    // rank is the smaller road's.
     for (std::size_t e = 0; e < edges.size(); ++e) {
         const std::size_t n = edges[e].to;
         if (!aiLane(e) || neighbors[n].size() != 2 || zoneOfNode_[n] != kNoZone || !narrow(e) ||
@@ -315,22 +414,50 @@ JunctionZones::JunctionZones(const CityMap& map, const Routes& routes)
             if (in.size() < 2 || out.size() < 2) {
                 continue; // no line to measure
             }
-            const float turn = turnAngle(sub(in.back(), in[in.size() - 2]), sub(out[1], out[0]));
-            if (turn > kBendTurn) {
-                zoneOfNode_[n] = zones_.size();
-                zones_.push_back({.center = nodes[n],
-                                  .radius = kBendZoneRadius,
-                                  .topRank = std::min(edgeRanks_[e], edgeRanks_[next])});
-                break;
+            const float length = lineLength(in);
+            std::vector<StreetCorner> corners = laneCorners(e);
+            const std::size_t atNode = corners.size();
+            corners.push_back(
+                {.middle = nodes[n],
+                 .turn = turnAngle(sub(in.back(), in[in.size() - 2]), sub(out[1], out[0])),
+                 .along = length});
+            for (StreetCorner corner : laneCorners(next)) {
+                corner.along += length;
+                corners.push_back(corner);
             }
+            markBends(corners);
+            if (!corners[atNode].bent) {
+                continue;
+            }
+            // The zone reaches along the bend, to both sides of the node.
+            std::size_t first = atNode;
+            while (first > 0 && corners[first - 1].bent &&
+                   sameZone(corners[first - 1], corners[first])) {
+                --first;
+            }
+            std::size_t last = atNode;
+            while (last + 1 < corners.size() && corners[last + 1].bent &&
+                   sameZone(corners[last], corners[last + 1])) {
+                ++last;
+            }
+            std::vector<Vec2> line;
+            for (std::size_t c = first; first < last && c <= last; ++c) {
+                line.push_back(corners[c].middle);
+            }
+            zoneOfNode_[n] = zones_.size();
+            zones_.push_back({.center = nodes[n],
+                              .radius = kBendZoneRadius,
+                              .topRank = std::min(edgeRanks_[e], edgeRanks_[next]),
+                              .line = std::move(line)});
+            break;
         }
     }
 
     // 5b. The nodes where a turn is tight.
     addTightTurns(map, routes);
 
-    // 5c. The zones inside the lanes: the bends at the corners of a narrow
-    // lane's line, and the tight stretches. Each pair of lanes on one road is
+    // 5c. The zones inside the lanes: the bends of a narrow lane's line, and
+    // the tight stretches. Each pair of lanes on one road is
     // looked at once, from its edge with the lower index. A corner inside a
     // zone from above gets no zone of its own.
     const std::size_t nodeZones = zones_.size();
@@ -345,22 +472,16 @@ JunctionZones::JunctionZones(const CityMap& map, const Routes& routes)
         if (!back || *back < e || !aiLane(e) || !aiLane(*back)) {
             continue; // the pair was looked at already, or no two AI cars meet here
         }
-        std::vector<Vec2> corners;
+        std::vector<std::vector<Vec2>> bends;
         if (narrow(e)) {
-            const std::span<const Vec2> line = lanes[e].points;
-            const std::span<const Vec2> other = lanes[*back].points;
-            for (std::size_t i = 1; i + 1 < line.size(); ++i) {
-                if (!(turnAngle(sub(line[i], line[i - 1]), sub(line[i + 1], line[i])) >
-                      kBendTurn)) {
-                    continue;
-                }
-                const Vec2 middle = scaled(add(line[i], closestOnLine(line[i], other)), 0.5F);
-                if (isFinite(middle) && !inZone(middle)) {
-                    corners.push_back(middle);
-                }
+            std::vector<StreetCorner> corners = laneCorners(e);
+            markBends(corners);
+            for (StreetCorner& corner : corners) {
+                corner.bent = corner.bent && isFinite(corner.middle) && !inZone(corner.middle);
             }
+            bends = bendsAlong(corners);
         }
-        addLaneZones(routes, e, corners);
+        addLaneZones(routes, e, bends);
     }
 
     // 6. File each zone in every grid cell its box touches.
@@ -419,7 +540,7 @@ void JunctionZones::addTightTurns(const CityMap& map, const Routes& routes) {
 }
 
 void JunctionZones::addLaneZones(const Routes& routes, std::size_t e,
-                                 std::span<const Vec2> corners) {
+                                 std::span<const std::vector<Vec2>> bends) {
     const std::optional<std::size_t> back = routes.reverseOf(e);
     if (!back) {
         return;
@@ -459,24 +580,39 @@ void JunctionZones::addLaneZones(const Routes& routes, std::size_t e,
         std::size_t zone = 0;
     };
     std::vector<LaneZone> order;
-    for (std::size_t c = 0; c < corners.size(); ++c) {
-        const std::optional<PathProjection> spot =
-            stretches.empty() ? std::nullopt : closestOnPath(path, corners[c]);
-        // With no stretch, the corners are in driving order as they come.
-        const float at = spot ? spot->distance : static_cast<float>(c);
-        const auto beside = std::ranges::find_if(stretches, [at](const LaneStretch& s) {
-            constexpr float kReach = kTightZoneRadius + kBendZoneRadius;
-            return at > s.from - kReach && at < s.to + kReach;
-        });
-        if (beside != stretches.end()) {
+    for (std::size_t b = 0; b < bends.size(); ++b) {
+        const std::vector<Vec2>& bend = bends[b];
+        const Vec2 center = bend[bend.size() / 2];
+        // With no stretch, the bends are in driving order as they come.
+        auto at = static_cast<float>(b);
+        const auto from = stretches.empty() ? std::nullopt : closestOnPath(path, bend.front());
+        const auto to = stretches.empty() ? std::nullopt : closestOnPath(path, bend.back());
+        if (from && to) {
+            at = (from->distance + to->distance) / 2.0F;
+            // The bend's part of the lane, if it joins a stretch.
             constexpr float kGrow = kBendZoneRadius - kTightZoneRadius;
-            beside->from = std::max(std::min(beside->from, at - kGrow), 0.0F);
-            beside->to = std::min(std::max(beside->to, at + kGrow), stations.back());
-            continue;
+            LaneStretch joined{.from = std::max(from->distance - kGrow, 0.0F),
+                               .to = std::min(to->distance + kGrow, stations.back())};
+            // A long bend can join two stretches.
+            const auto absorbed = std::erase_if(stretches, [&](const LaneStretch& s) {
+                constexpr float kReach = 2.0F * kTightZoneRadius;
+                const bool beside = joined.to > s.from - kReach && joined.from < s.to + kReach;
+                if (beside) {
+                    joined.from = std::min(joined.from, s.from);
+                    joined.to = std::max(joined.to, s.to);
+                }
+                return beside;
+            });
+            if (absorbed > 0) {
+                stretches.push_back(joined);
+                continue;
+            }
         }
         order.push_back({.at = at, .zone = zones_.size()});
-        zones_.push_back(
-            {.center = corners[c], .radius = kBendZoneRadius, .topRank = edgeRanks_[e]});
+        zones_.push_back({.center = center,
+                          .radius = kBendZoneRadius,
+                          .topRank = edgeRanks_[e],
+                          .line = bend.size() > 1 ? bend : std::vector<Vec2>{}});
     }
     // 3. The zone of each stretch: its line runs halfway between the lanes.
     for (const LaneStretch& stretch : stretches) {
