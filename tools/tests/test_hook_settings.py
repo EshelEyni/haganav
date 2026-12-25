@@ -3,6 +3,9 @@
 guard_git.py can only block a command if the hook manages to start Python.
 Many Macs have `python3` but no `python`. The hook then failed to start, and
 Claude Code treats that as "allow". So these tests run the real command line.
+
+They need a POSIX shell, so they do not run on Windows. CI runs only on
+Windows, so CI skips them. Run them on a Mac after a change to the hooks.
 """
 
 from __future__ import annotations
@@ -48,3 +51,12 @@ def test_guard_blocks_when_there_is_no_python(tmp_path):
     result = run_guard(tmp_path, "git status")
     assert result.returncode == 2
     assert "Python was not found" in result.stderr
+
+
+@pytest.mark.parametrize("code", [1, 127])
+def test_guard_blocks_when_python_does_not_start(tmp_path, code):
+    # Some machines have a `python` that only prints an install hint and fails.
+    fake = tmp_path / "python"
+    fake.write_text(f"#!/bin/sh\nexit {code}\n", encoding="utf-8")
+    fake.chmod(0o755)
+    assert run_guard(tmp_path, "git status").returncode == 2

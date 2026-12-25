@@ -135,7 +135,7 @@ python tools/check_format.py --fix    # fix formatting
 python tools/run_clang_tidy.py --build-dir build/debug   # clang-tidy on src/ (CI runs this)
 ```
 
-On a Mac, run them with `.venv/bin/python` and `--build-dir build/mac-debug`. clang-tidy reports 20 problems
+On a Mac, run them with `.venv/bin/python` and `--build-dir build/mac-debug`. clang-tidy reports 21 problems
 there that CI does not, because it reads Apple's standard library. Do not add new ones.
 
 A Claude Code hook (`.claude/settings.json`) runs clang-format on every C/C++ file an agent edits.

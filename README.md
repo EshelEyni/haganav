@@ -116,7 +116,7 @@ uv pip install --python .venv/bin/python clang-format==22.1.3 clang-tidy==22.1.8
 .venv/bin/python -m pytest tools -q
 ```
 
-On a Mac, clang-tidy still reports 20 problems in 6 files that CI on Windows does not report.
+On a Mac, clang-tidy still reports 21 problems in 6 files that CI on Windows does not report.
 It reads Apple's standard library there, not Microsoft's. CI decides.
 
 ## Map data and attribution

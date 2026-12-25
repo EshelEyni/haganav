@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -59,9 +60,11 @@ def find_tool(name: str) -> str | None:
     if env_override and Path(env_override).exists():
         return env_override
     # The repo's own virtual environment holds the pinned versions, if someone
-    # installed them there (see the macOS steps in README.md).
-    for folder in ("bin", "Scripts"):
-        in_venv = shutil.which(name, path=str(REPO_ROOT / ".venv" / folder))
+    # installed them there (see the macOS steps in README.md). A git worktree
+    # has no .venv of its own. So also look next to the Python that runs this.
+    venv = REPO_ROOT / ".venv"
+    for folder in (venv / "bin", venv / "Scripts", Path(sys.executable).parent):
+        in_venv = shutil.which(name, path=str(folder))
         if in_venv:
             return in_venv
     on_path = shutil.which(name)
