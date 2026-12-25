@@ -37,15 +37,16 @@
 // A car is "near" a later zone of its group once it would ask there if that
 // zone came first, or once it is kMainRoadSeconds from that zone's line
 // (see nearZone()). Before that, a committed car is still on its way to
-// that zone, like a main-road car that is far off (rule 3). So a car that
-// waits right at that zone may go in first, and the committed car follows
-// it there (the gap rule, gap.hpp). On a roundabout, a car that has just
-// come in is far from the exits on the other side. The cars at those
-// entries do not wait for it until it comes near: a car on the ring is like
-// a car on a main road.
-// But the asking car can be far from that zone too, on a fast road or with
-// other zones of its group in between. Then both cars could get there at
-// the same time, and neither one stops for these rules any more (#276). So
+// that zone, like a main-road car that is far off (rule 3). So another car
+// may go in before it, and the committed car follows it there (the gap rule,
+// gap.hpp). On a roundabout, a car that has just come in is far from the
+// exits on the other side. The cars at those entries need not wait for it.
+//
+// But "far" alone does not say who is there first (#276). Both cars could
+// get there at the same time, and neither one stops for these rules any
+// more. The asking car can be far from the zone too, with other zones of its
+// group in between. Or it waits right at the zone, but it turns slowly, and
+// the committed car comes fast on a main road. So the rules compare times:
 // the asking car goes only if it gets there clearly first (see
 // clearlyFirst()).
 // This has a cost. A committed car can stand for a while, such as in a queue

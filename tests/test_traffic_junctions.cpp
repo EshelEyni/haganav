@@ -636,8 +636,13 @@ TEST_CASE("rule 1: a far committed car counts unless the asking car gets there f
     cars[1].secondsToZone = 3.0F;
     CHECK_FALSE(clearlyFirst(cars[1], cars[0]));
     CHECK_FALSE(mayEnter(cars, 1));
-    // An unknown time makes the car wait.
+    // It waits right at this zone. The committed car comes fast, and it is
+    // there 2 s later. That is too close.
+    cars[0].secondsToZone = 2.0F;
     cars[1].secondsToZone = 0.0F;
+    CHECK_FALSE(mayEnter(cars, 1));
+    // An unknown time makes the car wait.
+    cars[0].secondsToZone = 5.0F;
     CHECK(mayEnter(cars, 1));
     cars[0].secondsToZone = std::numeric_limits<float>::quiet_NaN();
     CHECK_FALSE(mayEnter(cars, 1));
