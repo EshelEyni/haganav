@@ -710,6 +710,109 @@ TEST_CASE("a building at a lane's end moves the lane path and all its turns toge
     CHECK(touches(Routes(map, buildLanes(map, {}, kCarHalfSize), touchesSolid)) == 0);
 }
 
+TEST_CASE("a moved lane path never folds back at a corner right at its end") {
+    // A road from the west turns 30 degrees a few meters before a junction.
+    // The setback at the junction is 6.5 m, so the lane path ends right
+    // beside the corner. A building there pushes the path to the inside of
+    // the corner, where the piece of the path past it gets shorter.
+    // `up` is +1 or -1. It mirrors the map and swaps the lane's direction.
+    // So the corner is at the end of the lane path, or at its start.
+    float up = 1.0F;
+    SUBCASE("at the end") {
+        up = 1.0F;
+    }
+    SUBCASE("at the start") {
+        up = -1.0F;
+    }
+    for (int cm = 600; cm <= 700; cm += 2) {
+        CAPTURE(cm);
+        const float d = static_cast<float>(cm) / 100.0F; // from the junction to the corner
+        const Vec2 corner{-d * std::cos(std::numbers::pi_v<float> / 6.0F),
+                          -d * std::sin(std::numbers::pi_v<float> / 6.0F) * up};
+        const Vec2 west{corner.x - 40.0F, corner.y};
+        CityMap map;
+        addRoad(map, {west, corner, {0.0F, 0.0F}});
+        addRoad(map, {{0.0F, 0.0F}, {0.0F, 50.0F}});
+        addRoad(map, {{0.0F, 0.0F}, {0.0F, -50.0F}});
+        const std::size_t edge =
+            up > 0.0F ? edgeBetween(map, west, {0.0F, 0.0F}) : edgeBetween(map, {0.0F, 0.0F}, west);
+        const float near = corner.y - (1.7F * up);
+        const float far = corner.y - (12.0F * up);
+        const CarSolidTest touchesSolid = oneBuilding({corner.x - 9.0F, std::min(near, far)},
+                                                      {corner.x + 1.0F, std::max(near, far)});
+        const Routes routes(map, buildLanes(map, {}, kCarHalfSize), touchesSolid);
+        REQUIRE(routes.trim(edge).has_value());
+        const LaneTrim trim = *routes.trim(edge);
+        CHECK((up > 0.0F ? trim.endShift : trim.startShift) > 0.5F);
+        const std::vector<PathPoint> path = lanePath(routes, edge);
+        REQUIRE(path.size() > 10);
+        for (std::size_t i = 2; i < path.size(); ++i) {
+            // No piece points back against the one before it.
+            const Vec2 before = sub(path[i - 1].point, path[i - 2].point);
+            const Vec2 after = sub(path[i].point, path[i - 1].point);
+            CHECK(dot(before, after) > 0.0F);
+        }
+    }
+}
+
+// Two junctions, `gap` meters apart, in a ring of streets. A street runs from
+// one to the other. Its first edge runs east.
+CityMap twoJunctions(float gap) {
+    CityMap map;
+    addRoad(map, {{0.0F, 0.0F}, {gap, 0.0F}});
+    addRoad(map, {{0.0F, 0.0F}, {0.0F, 50.0F}});
+    addRoad(map, {{0.0F, 0.0F}, {0.0F, -50.0F}});
+    addRoad(map, {{0.0F, 0.0F}, {-50.0F, 0.0F}});
+    addRoad(map, {{gap, 0.0F}, {gap, 50.0F}});
+    addRoad(map, {{gap, 0.0F}, {gap, -50.0F}});
+    addRoad(map, {{0.0F, 50.0F}, {gap, 50.0F}});
+    addRoad(map, {{0.0F, -50.0F}, {gap, -50.0F}});
+    return map;
+}
+
+TEST_CASE("the two ends of a short lane move no farther apart than its path can slide") {
+    // The lane from one junction to the next is 5 m long. A building stands
+    // beside its start only.
+    const CityMap map = twoJunctions(18.0F);
+    const std::size_t edge = edgeBetween(map, {0.0F, 0.0F}, {18.0F, 0.0F});
+    const Routes routes(map, buildLanes(map, {}, kCarHalfSize),
+                        oneBuilding({2.0F, -12.0F}, {3.0F, -1.2F}));
+    REQUIRE(routes.trim(edge).has_value());
+    const LaneTrim trim = *routes.trim(edge);
+    CHECK(trim.end - trim.start == doctest::Approx(5.0F));
+    CHECK(trim.startShift > 1.0F);
+    CHECK(std::abs(trim.startShift - trim.endShift) <=
+          (kSolidPushSlope * (trim.end - trim.start)) + 0.001F);
+}
+
+TEST_CASE("the turns are asked twice, because one turn can move the end of another") {
+    // The building stands in the mouth of the south street, right at the
+    // junction. It is in the way of many turns, and they share their ends.
+    // With one round of turns, one of the paths still touches it.
+    const CityMap map = plusInARing();
+    const CarSolidTest touchesSolid = oneBuilding({-0.5F, -7.0F}, {4.0F, -2.0F});
+    const Routes routes(map, buildLanes(map, {}, kCarHalfSize), touchesSolid);
+    const auto touches = [&](std::span<const PathPoint> path) {
+        std::vector<Vec2> line;
+        for (const PathPoint& one : path) {
+            line.push_back(one.point);
+        }
+        for (std::size_t i = 0; i < line.size(); ++i) {
+            if (touchesSolid(carAt(line, i))) {
+                return true;
+            }
+        }
+        return false;
+    };
+    for (std::size_t e = 0; e < routes.edges().size(); ++e) {
+        CAPTURE(e);
+        CHECK_FALSE(touches(lanePath(routes, e)));
+        for (const WayOn& way : routes.waysOn(e)) {
+            CHECK_FALSE(touches(turnPath(routes, e, way.to, way.through)));
+        }
+    }
+}
+
 TEST_CASE("a lane shorter than its setbacks plus 1 m keeps only its middle point") {
     // Two T junctions 8 m apart. Their setbacks add up to 13 m.
     CityMap map;

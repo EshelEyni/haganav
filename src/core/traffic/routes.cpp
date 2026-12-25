@@ -152,6 +152,27 @@ LaneEnds endsOf(std::span<const Vec2> points, LaneTrim trim) {
             .end = movedLeft(placeAt(points, stations, trim.end, true), trim.endShift)};
 }
 
+// Drops the points beside the two ends of a lane path that the ends have moved
+// past. The lane can have a corner right at its end. The end point and the
+// point beside it then move to the side of two different directions, so the
+// end can land beside that point, or behind it. The path would fold back on
+// itself there.
+void unfoldEnds(std::vector<Vec2>& line, const LaneEnds& ends) {
+    // True if the piece from `from` to `to` points more than 45 degrees away
+    // from the lane. A path that only slides over turns far less than that.
+    const auto folds = [](Vec2 from, Vec2 to, Vec2 direction) {
+        constexpr float kCos45 = 0.707F;
+        const Vec2 piece = sub(to, from);
+        return dot(piece, direction) <= kCos45 * lengthOf(piece);
+    };
+    while (line.size() > 2 && folds(line[0], line[1], ends.start.direction)) {
+        line.erase(line.begin() + 1);
+    }
+    while (line.size() > 2 && folds(line[line.size() - 2], line.back(), ends.end.direction)) {
+        line.erase(line.end() - 2);
+    }
+}
+
 std::optional<LaneEnds> laneEnds(const Routes& routes, std::size_t edge) {
     const std::optional<LaneTrim> trim = routes.trim(edge);
     if (!trim) {
@@ -427,11 +448,13 @@ std::vector<Vec2> middleLine(std::span<const Vec2> points, LaneTrim trim) {
     return densified(roundedCorners(trimmedLine(points, stationsOf(points), trim)));
 }
 
-// The car's box, kSolidClearance bigger on every side, at `center` and
-// facing along `direction`.
+// Half the size of the car's box, kSolidClearance bigger on every side.
+constexpr Vec2 kRoomyHalfSize{kCarHalfSize.x + kSolidClearance, kCarHalfSize.y + kSolidClearance};
+
+// That box, at `center` and facing along `direction`.
 TurnedBox roomyBox(Vec2 center, Vec2 direction) {
     return {.center = center,
-            .halfSize = {kCarHalfSize.x + kSolidClearance, kCarHalfSize.y + kSolidClearance},
+            .halfSize = kRoomyHalfSize,
             .heading = std::atan2(direction.y, direction.x)};
 }
 
@@ -471,6 +494,14 @@ PointBoxes boxesAt(std::span<const Vec2> line, std::span<const float> stations, 
             .side = leftOf(along)};
 }
 
+// True if a solid may be near enough to touch one of the boxes. It asks about
+// one square that holds all three, whichever way they face. Most points are
+// far from every building, so this one question saves the three others.
+bool solidNear(const PointBoxes& boxes, const CarSolidTest& touchesSolid) {
+    const float reach = lengthOf(kRoomyHalfSize) + lengthOf(sub(boxes.onChord, boxes.onPath));
+    return touchesSolid({.center = boxes.onPath, .halfSize = {reach, reach}, .heading = 0.0F});
+}
+
 // True if one of `boxes`, moved `shift` meters to the side, touches a solid.
 bool blockedAt(const PointBoxes& boxes, float shift, const CarSolidTest& touchesSolid) {
     const Vec2 move = scaled(boxes.side, shift);
@@ -486,7 +517,7 @@ bool blockedAt(const PointBoxes& boxes, float shift, const CarSolidTest& touches
 // side of the road when both work.
 float neededShift(const PointBoxes& boxes, const CarSolidTest& touchesSolid,
                   const RoadCover* roads) {
-    if (!blockedAt(boxes, 0.0F, touchesSolid)) {
+    if (!solidNear(boxes, touchesSolid) || !blockedAt(boxes, 0.0F, touchesSolid)) {
         return 0.0F;
     }
     // How far out the car's center may go: half a car inside the curb. A
@@ -917,8 +948,14 @@ bool Routes::moveEnds() {
     bool moved = applyWants(starts, ends);
     // 2. Then the turns between the moved ends. A turn that still comes too
     // close to a solid moves its two ends some more. That changes the other
-    // turns there, so they are asked once more.
+    // turns there, so they are asked once more. A turn whose ends stayed
+    // where they were would only give the same answer again, so it is skipped.
+    std::vector<LaneTrim> asked(edges_.size()); // the trims of the last round
     for (int round = 0; round < kTurnRounds; ++round) {
+        const auto sameEnds = [&](std::size_t from, std::size_t to) {
+            return round > 0 && facts_[from].trim.endShift == asked[from].endShift &&
+                   facts_[to].trim.startShift == asked[to].startShift;
+        };
         std::ranges::fill(starts, EndWants{});
         std::ranges::fill(ends, EndWants{});
         for (std::size_t e = 0; e < edges_.size(); ++e) {
@@ -926,11 +963,12 @@ bool Routes::moveEnds() {
                 continue;
             }
             for (const WayOn& way : facts_[e].waysOn) {
-                if (hasAiPath(way.to)) {
+                if (hasAiPath(way.to) && !sameEnds(e, way.to)) {
                     addTurnWants(e, way, ends[e], starts[way.to]);
                 }
             }
         }
+        std::ranges::transform(facts_, asked.begin(), &EdgeFacts::trim);
         moved = applyWants(starts, ends) || moved;
     }
     return moved;
@@ -1038,6 +1076,7 @@ std::vector<PathPoint> lanePath(const Routes& routes, std::size_t edge) {
     const LaneEnds ends = endsOf(lane.points, *trim);
     line.front() = ends.start.point;
     line.back() = ends.end.point;
+    unfoldEnds(line, ends);
     // A line moved out round a bend gets longer, so its points can drift
     // more than kPathStep apart. densified() fills such gaps again.
     return withCaps(densified(line), lane.speedLimit);
