@@ -464,7 +464,8 @@ void Traffic::drive(const PhysicsWorld& physics, const Cars& cars,
         // kDetourTurnLine). Once it has committed, the turn is its own, and
         // it drives the detour. It gives the detour up if its way through
         // the zones fills up first (rule 2), or if the zones are no longer
-        // its group. Then it waits a moment, and looks for a new way.
+        // its group. It also gives up after it waited too long (see
+        // kDetourGiveUpSteps). Then it waits a moment, and looks for a new way.
         // A car that stood right at the far edge of the zones may turn out
         // to be past them already: the moved path has slightly other
         // stations. Then it has no turn to wait for, and it drives too.
@@ -1256,6 +1257,9 @@ bool Traffic::planPass(Slot& slot, const PhysicsWorld& physics, const Cars& cars
 
 PathExtent Traffic::passedAtOnce(const Slot& slot, const PhysicsWorld& physics, const Cars& cars,
                                  const TrafficSurroundings& around, PathExtent first) {
+    if (!slot.agent) {
+        return first;
+    }
     const TrafficAgent& agent = *slot.agent;
     const PathRange window{.from = agent.along - kWindowBehind,
                            .to = agent.along + kMinWindowAhead};
@@ -1305,7 +1309,8 @@ bool Traffic::planRejoin(Slot& slot, const PhysicsWorld& physics, const Cars& ca
                          const TrafficSurroundings& around, const SolidTest& touchesSolid) {
     TrafficAgent& agent = *slot.agent;
     // Only a car that something knocked off its lane, or one that gave up
-    // its detour (see kDetourGiveUpSteps). A car at a dead end has nowhere to go, and one with bad input has nothing to follow.
+    // its detour (see kDetourGiveUpSteps). A car at a dead end has nowhere to go, and one with bad
+    // input has nothing to follow.
     if (agent.strandCause != StrandCause::OffPath && agent.strandCause != StrandCause::TurnedAway &&
         agent.strandCause != StrandCause::GaveUp) {
         return false;
@@ -1324,8 +1329,8 @@ bool Traffic::planRejoin(Slot& slot, const PhysicsWorld& physics, const Cars& ca
     // A still car in its lane may stand beside it or just ahead. Then it can
     // only pull in past that car, as after a pass (see passShape()).
     agent.along = here->distance;
-    const PathExtent passed = passedAtOnce(slot, physics, cars, around,
-                                           {.near = here->distance, .far = here->distance});
+    const PathExtent passed =
+        passedAtOnce(slot, physics, cars, around, {.near = here->distance, .far = here->distance});
     if (passed.far > here->distance) {
         holds.push_back((passed.far - here->distance) + kCarHalfSize.x + kDetourPastGap);
     }
@@ -1581,7 +1586,7 @@ DriveInput Traffic::backUp(Slot& slot, const PhysicsWorld& physics, const Cars& 
 std::optional<float> Traffic::spotBehind(const Slot& slot, const Cars& cars,
                                          const TrafficSurroundings& around,
                                          const SolidTest& touchesSolid, float distance) {
-    if (!roomBehind(slot, cars, around, touchesSolid, distance)) {
+    if (!slot.agent || !roomBehind(slot, cars, around, touchesSolid, distance)) {
         return std::nullopt;
     }
     const TrafficAgent& agent = *slot.agent;
@@ -1600,6 +1605,9 @@ std::optional<float> Traffic::spotBehind(const Slot& slot, const Cars& cars,
 
 DriveInput Traffic::giveUpDetour(Slot& slot, const PhysicsWorld& physics, const Cars& cars,
                                  const TrafficSurroundings& around, const SolidTest& touchesSolid) {
+    if (!slot.agent || !slot.detour) {
+        return kHoldStop;
+    }
     TrafficAgent& agent = *slot.agent;
     Detour& detour = *slot.detour;
     const Vec2 position = cars.position(slot.car);

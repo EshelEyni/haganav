@@ -222,9 +222,10 @@ inline constexpr float kDetourClearAhead = kStandstillGap + (2.0F * kCarHalfSize
 // - The detour also needs room on its way through the group (rule 2),
 //   along the moved path. A car whose way fills up while it waits gives up
 //   the detour. Its agent goes back to how it was, and it tries again later.
-//   So it never holds its region while its way out is full. But while it
-//   waits for another car (rules 1, 3 and 4), it does hold its region, and
-//   that wait has no time limit.
+//   So it never holds its region while its way out is full. While it waits
+//   for another car (rules 1, 3 and 4), it does hold its region. That car
+//   may itself wait for the region. So the wait ends after
+//   kDetourGiveUpSteps, and the car gives up the detour (#242).
 // - A car that has committed to its group already gives that up when it
 //   plans such a detour: the rules must judge its new track first.
 //
@@ -271,6 +272,11 @@ inline constexpr float kBackUpDone = 0.2F; // meters
 // sweep in each step. If that would come within kDetourSweepGap of a car or
 // a person, it stops and waits. The gap is small on purpose: a car on its
 // lane keeps only about 0.25 m to the cars parked at the curb.
+// So on a detour the sweep looks out for the still cars beside the way, and
+// the gap keeping leaves them out up to the detour's end (nearestAhead()).
+// Its corridor starts as a straight line at the front bumper. Where the
+// path turns, that line cuts through a car that the car is just passing.
+// The car then stopped there for good, with room to drive on (#242).
 //
 // A detour through a junction or a bend (#246) can be much longer than
 // kDetourStartSweep, with a tight turn far along it. The boxes that
@@ -283,7 +289,11 @@ inline constexpr float kBackUpDone = 0.2F; // meters
 // that stand still for good on the whole way. People and cars that drive do
 // not count here. They will have moved on by then. The first
 // kDetourStartSweep meters have the start check. The gap is kDetourSweepGap
-// again: an ordinary pass comes that close to the cars at the far curb.
+// again: an ordinary pass comes that close to the cars at the far curb. The
+// car never drives exactly as this forecast. So a car that only just fits may
+// still stop halfway. Then it gives up the detour (kDetourGiveUpSteps). A
+// wider gap here is no way out: it also keeps a stranded car that stands
+// close to a parked car from ever driving back onto its lane.
 //
 // The same tight turn can also carry the car wide of its path. In two runs,
 // a car with its wheel at full lock drifted 1.5 m off its detour, and that
@@ -307,9 +317,8 @@ inline constexpr float kDetourStartGap = 0.2F; // meters
 // Something can hold a car on its detour for good:
 // - A person who waits to cross stands in its way, and it stands on the
 //   crossing. The person goes only once no car touches the crossing.
-// - Its next few meters come a centimeter too close to a parked car. The
-//   check before the start (fitsWholeWay()) saw just enough room there, but
-//   the car never drives exactly as the forecast.
+// - Its next few meters come too close to a parked car, although the check
+//   before the start (fitsWholeWay()) saw room there.
 // - Another car stands in its way, and waits for it in turn.
 // All that time, the car keeps its region and its turn at the junction, so
 // other cars wait too. In a run, one car stood like this for 420 s.
@@ -325,7 +334,10 @@ inline constexpr float kDetourStartGap = 0.2F; // meters
 //    a car whose still car has left just drives back onto its lane.
 //
 // Ten seconds is longer than a person needs to walk across a street, so a
-// car does not give up for someone who is only passing.
+// car does not give up for someone who is only passing. It is also longer
+// than kJunctionWatchdogSteps. So a car that waits for its turn gets the
+// watchdog's help first. If it still has no turn, it gives the detour up
+// too. It has not moved yet, so it needs no way back (dropWait()).
 inline constexpr int kDetourGiveUpSteps = 10 * kSimHz;
 
 // --- A car off its line, and knots (#238) -----------------------------------------
@@ -557,7 +569,8 @@ private:
         // took the detour's path. A car that gives up the wait goes back to
         // it (see dropWait()).
         std::optional<TrafficAgent> before;
-        // How many steps in a row the car has stood on its way.
+        // How many steps in a row the car has stood on its way, or waited
+        // for its turn (see kDetourGiveUpSteps).
         int stoodSteps = 0;
         // Once the car gives the detour up: the station where its center
         // stops backing up (see kDetourGiveUpSteps).
@@ -719,7 +732,8 @@ private:
     // streets brings none of its old touches along.
     void forgetTouches(std::size_t car);
     // The nearest thing in the corridor ahead of the car in `slot`, which
-    // has an agent. `position` and `now` are the car's.
+    // has an agent. `position` and `now` are the car's. On a detour, it
+    // leaves out the still cars beside the way (see kDetourSweepGap).
     [[nodiscard]] std::optional<Obstacle>
     nearestAhead(const Slot& slot, const PhysicsWorld& physics, const Cars& cars,
                  const TrafficSurroundings& around, Vec2 position, const CarMotion& now);
@@ -789,9 +803,10 @@ private:
     // after it backed up `distance` meters straight. std::nullopt if it has
     // no room behind it, or would end too far off its path (see
     // kYieldLaneError).
-    [[nodiscard]] static std::optional<float>
-    spotBehind(const Slot& slot, const Cars& cars, const TrafficSurroundings& around,
-               const SolidTest& touchesSolid, float distance);
+    [[nodiscard]] static std::optional<float> spotBehind(const Slot& slot, const Cars& cars,
+                                                         const TrafficSurroundings& around,
+                                                         const SolidTest& touchesSolid,
+                                                         float distance);
     // One step of a car that gives up its detour (see kDetourGiveUpSteps).
     static DriveInput giveUpDetour(Slot& slot, const PhysicsWorld& physics, const Cars& cars,
                                    const TrafficSurroundings& around,

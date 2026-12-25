@@ -2376,6 +2376,106 @@ TEST_CASE("an AI car that comes the other way stops short of a car's way around 
     CHECK(nearest > 15.0F);
 }
 
+// --- A car that stands on its detour (#242) -----------------------------------------
+
+namespace {
+
+// The lone car on its way around a still car, with the player in front of
+// it. The player stands 1.5 m ahead of its front bumper, in its way, so the
+// car stops and waits.
+struct HeldDetour {
+    std::size_t still = 0;
+    Vec2 heldAt; // where the car stood once it had stopped
+};
+
+HeldDetour holdOnDetour(World& world, const LoneCar& lone) {
+    HeldDetour held{.still = stillCarAt(world, lone, (2.0F * kCarHalfSize.x) + 4.9F)};
+    // It pulls out to the left. The test steps in once it is out by 1.5 m.
+    for (int step = 0; step < 10 * kSimHz && rightOfLane(lone, world.carPosition(lone.car)) > -1.5F;
+         ++step) {
+        stepLone(world, lone);
+    }
+    const Vec2 at = world.carPosition(lone.car);
+    REQUIRE(world.trafficOnDetour(lone.car));
+    REQUIRE(rightOfLane(lone, at) <= -1.5F);
+    world.placePlayer(onLane(lone, alongLane(lone, at) + kCarHalfSize.x + 1.5F, -2.5F));
+    for (int step = 0; step < 2 * kSimHz; ++step) {
+        stepLone(world, lone);
+    }
+    held.heldAt = world.carPosition(lone.car);
+    REQUIRE(world.trafficOnDetour(lone.car));
+    REQUIRE(speedOf(world, lone.car) < 0.01F);
+    return held;
+}
+
+} // namespace
+
+TEST_CASE("a car held on its detour goes back to its lane once its still car has left") {
+    // Before #242, the car stood on its way around nothing for as long as
+    // the player stood in front of it.
+    World world(stripCity());
+    const LoneCar lone = startLoneCar(world);
+    const HeldDetour held = holdOnDetour(world, lone);
+    // The still car leaves. The player stays.
+    world.placeCar(held.still, {0.0F, kStripDepth / 2.0F}, 0.0F);
+    const Vec2 player = world.playerPosition();
+
+    float farthestBack = 0.0F;
+    bool touchedPlayer = false;
+    std::optional<float> backAfter; // seconds until it is past the player, on its lane
+    for (int step = 0; step < 25 * kSimHz && !backAfter; ++step) {
+        stepLone(world, lone);
+        const Vec2 at = world.carPosition(lone.car);
+        farthestBack = std::max(farthestBack, alongLane(lone, held.heldAt) - alongLane(lone, at));
+        touchedPlayer = touchedPlayer || circleTouchesBox(world.playerPosition(), kPlayerRadius,
+                                                          carBox(world, lone.car));
+        if (alongLane(lone, at) > alongLane(lone, player) + (2.0F * kCarHalfSize.x) &&
+            std::abs(rightOfLane(lone, at)) < 0.3F) {
+            backAfter = static_cast<float>(step + 1) / kSimHz;
+        }
+    }
+    MESSAGE("it backed up " << farthestBack << " m");
+    REQUIRE(backAfter);
+    MESSAGE("back on its lane, past the player, after " << *backAfter << " s");
+    CHECK_FALSE(touchedPlayer);
+    CHECK(farthestBack > 3.0F);
+    CHECK(farthestBack <= kMaxBackUp + 0.1F);
+    CHECK_FALSE(world.trafficStranded(lone.car));
+    CHECK(distanceBetween(world.playerPosition(), player) < 0.01F);
+}
+
+TEST_CASE("a car held on its detour gives it up, and passes once the way is free") {
+    World world(stripCity());
+    const LoneCar lone = startLoneCar(world);
+    const HeldDetour held = holdOnDetour(world, lone);
+    const Vec2 stillAt = world.carPosition(held.still);
+    // The player stays in front of it for 30 s. The car stands on its detour
+    // for 10 s. Then it backs up, and waits as a stranded car. So it holds
+    // no way for itself, and other cars may drive around it.
+    int onDetour = 0;
+    int stranded = 0;
+    for (int step = 0; step < 30 * kSimHz; ++step) {
+        stepLone(world, lone);
+        onDetour += world.trafficOnDetour(lone.car) ? 1 : 0;
+        stranded += world.trafficStranded(lone.car) ? 1 : 0;
+        CHECK_FALSE(touching(world, lone.car, held.still));
+    }
+    MESSAGE("on its detour for " << static_cast<float>(onDetour) / kSimHz << " s, stranded for "
+                                 << static_cast<float>(stranded) / kSimHz << " s");
+    CHECK(onDetour < 16 * kSimHz);
+    CHECK(world.trafficStranded(lone.car));
+    CHECK_FALSE(world.trafficOnDetour(lone.car));
+
+    // The player walks away. Now the car finds a new way around.
+    world.placePlayer({0.0F, kStripDepth / 2.0F});
+    const Pass pass = passStill(world, lone, held.still, 20.0F);
+    MESSAGE("passed after " << pass.seconds << " s");
+    CHECK(pass.passed);
+    CHECK_FALSE(pass.touched);
+    CHECK(distanceBetween(world.carPosition(held.still), stillAt) < 0.01F);
+    driveOnAfterPass(world, lone, 6.0F);
+}
+
 // --- A car off its line, stuck cars and knots (#238) ---
 
 namespace {
