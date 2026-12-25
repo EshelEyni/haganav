@@ -84,7 +84,7 @@ struct Person {
     Walker walker;
     Vec2 position;
     Mulberry32 rng{1};
-    Vec2 velocity;
+    Vec2 velocity{};
     float topSpeed = 0.0F;
 
     void step(const WalkNetwork& network, const WalkerSurroundings& around = {}) {

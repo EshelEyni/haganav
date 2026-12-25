@@ -25,7 +25,7 @@ Every agent in this repo follows this file. Read it fully before you start work.
 
 ## Stack
 
-- C++20, compiled with MSVC on Windows.
+- C++20, compiled with MSVC on Windows and with Apple clang on macOS. CI builds on Windows only.
 - [raylib](https://www.raylib.com/) for the window, input, audio, and 3D drawing.
 - [Box2D v3](https://box2d.org/) for 2D physics (top-down, so there is no gravity).
 - CMake + Ninja. Dependencies come from `FetchContent`, pinned to release tags in `cmake/Dependencies.cmake`.
@@ -67,6 +67,19 @@ ctest --preset debug             # run unit tests
 build\debug\haganav.exe          # open the game window
 build\debug\haganav.exe --headless --frames 600   # run 600 sim frames, no window
 ```
+
+On macOS, use the `mac-` presets in any shell (see README.md for the setup):
+
+```
+cmake --preset mac-debug
+cmake --build --preset mac-debug
+ctest --preset mac-debug         # about 100 s; mac-release takes about 10 s
+build/mac-debug/haganav --headless --frames 600
+```
+
+The same run ends a little differently on Windows and on a Mac. The likely cause is rounding in their math libraries.
+A debug and a release build on a Mac also differ. So compare "before" and "after" runs only on one machine and one preset.
+A bug that shows at frame N on Windows may come at another frame on a Mac, or not at all.
 
 Game controls (keep this list in step with `src/game/window_app.cpp` and the README):
 
@@ -112,6 +125,7 @@ Presets (see `CMakePresets.json`):
 - `debug` — normal development build. Also writes `compile_commands.json` for clang-tidy.
 - `release` — optimized build. CI uses it.
 - `asan` — tests only, built with AddressSanitizer (`/fsanitize=address`).
+- `mac-debug`, `mac-release`, `mac-asan` — the same three for macOS, with Apple clang.
 
 Lint commands:
 
@@ -120,6 +134,9 @@ python tools/check_format.py          # check formatting (CI runs this)
 python tools/check_format.py --fix    # fix formatting
 python tools/run_clang_tidy.py --build-dir build/debug   # clang-tidy on src/ (CI runs this)
 ```
+
+On a Mac, run them with `.venv/bin/python` and `--build-dir build/mac-debug`. clang-tidy reports 21 problems
+there that CI does not, because it reads Apple's standard library. Do not add new ones.
 
 A Claude Code hook (`.claude/settings.json`) runs clang-format on every C/C++ file an agent edits.
 CI still checks format, so run the check before you push.
