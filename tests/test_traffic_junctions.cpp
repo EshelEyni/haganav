@@ -2029,12 +2029,34 @@ struct SmallCorner {
     float degrees = 0.0F;
 };
 
-// loopCity() with small corners in the top street. A car from C drives west
-// along it, turns at each small corner, and comes to the sharp corner far in
-// the west. The first small corner lies `corners[0].after` meters from C.
-CityMap windingCity(const std::vector<SmallCorner>& corners) {
+// Half the length of the top street of longCity().
+constexpr float kLongHalf = 150.0F;
+
+// A loop like loopCity(), but with a long top street from C, in the east,
+// over `corners` to A.
+CityMap longCity(const std::vector<Vec2>& corners) {
+    return loopCity(
+        kNarrowWidth, corners, false,
+        {Vec2{-kLongHalf, -kLoopHalf}, {kLongHalf, -kLoopHalf}, {kLongHalf, kLoopHalf}});
+}
+
+// Adds a narrow two-way street between two nodes.
+void addNarrowStreet(CityMap& map, std::size_t from, std::size_t to, std::vector<Vec2> points) {
+    float length = 0.0F;
+    for (std::size_t k = 0; k + 1 < points.size(); ++k) {
+        length += lengthOf(sub(points[k + 1], points[k]));
+    }
+    const std::size_t road = map.roads.size();
+    map.graph.edges.push_back({from, to, length, road});
+    map.graph.edges.push_back({to, from, length, road});
+    map.roads.push_back(makeRoad(std::move(points), false));
+    map.roads.back().width = kNarrowWidth;
+}
+
+// The corners of a street that runs west from `at` to x = `end`. The last one
+// is where it ends.
+std::vector<Vec2> windingStreet(Vec2 at, const std::vector<SmallCorner>& corners, float end) {
     std::vector<Vec2> points;
-    Vec2 at{kLoopHalf, kLoopHalf};
     float heading = 180.0F; // degrees, west
     for (const SmallCorner& corner : corners) {
         const float angle = heading * std::numbers::pi_v<float> / 180.0F;
@@ -2042,10 +2064,16 @@ CityMap windingCity(const std::vector<SmallCorner>& corners) {
         heading += corner.degrees;
         points.push_back(at);
     }
-    // On to the west side of the loop, in the direction after the last corner.
     const float rise = std::tan(heading * std::numbers::pi_v<float> / 180.0F);
-    points.push_back({-kLoopHalf, at.y + (rise * (-kLoopHalf - at.x))});
-    return loopCity(kNarrowWidth, points);
+    points.push_back({end, at.y + (rise * (end - at.x))});
+    return points;
+}
+
+// loopCity() with small corners in the top street. A car from C drives west
+// along it, turns at each small corner, and comes to the sharp corner far in
+// the west. The first small corner lies `corners[0].after` meters from C.
+CityMap windingCity(const std::vector<SmallCorner>& corners) {
+    return loopCity(kNarrowWidth, windingStreet({kLoopHalf, kLoopHalf}, corners, -kLoopHalf));
 }
 
 // The first zone inside the top street that a car from C comes to.
@@ -2091,6 +2119,10 @@ TEST_CASE("a bend of many small corners gets one bend zone") {
         const std::size_t back = edgeOf(map, kLoopA, kLoopC);
         CHECK(&zones.zones()[zones.bendsOf(back).back()] == &zone);
     }
+    SUBCASE("one corner of 17 degrees is a bend, and one of 14 degrees is not") {
+        CHECK(zoneCount({{40.0F, -17.0F}}) == 2);
+        CHECK(zoneCount({{40.0F, -14.0F}}) == 1);
+    }
     SUBCASE("one or two small corners are not enough") {
         CHECK(zoneCount({{40.0F, -12.0F}}) == 1);
         CHECK(zoneCount({{40.0F, -9.0F}, {3.0F, -9.0F}}) == 1);
@@ -2109,6 +2141,16 @@ TEST_CASE("a bend of many small corners gets one bend zone") {
         const JunctionZones zones(map, routesOf(map));
         CHECK(firstBend(zones, map).line.size() == 3);
     }
+    SUBCASE("the zone leaves out a slight corner that turns the same way") {
+        const CityMap map = windingCity({{15.0F, 14.0F},
+                                         {20.0F, -3.0F},
+                                         {5.0F, -12.0F},
+                                         {3.0F, -12.0F},
+                                         {3.0F, -12.0F},
+                                         {20.0F, 14.0F}});
+        const JunctionZones zones(map, routesOf(map));
+        CHECK(firstBend(zones, map).line.size() == 3);
+    }
     SUBCASE("the two halves of an S-bend share a zone") {
         const CityMap map = windingCity(kSBend);
         const JunctionZones zones(map, routesOf(map));
@@ -2117,6 +2159,39 @@ TEST_CASE("a bend of many small corners gets one bend zone") {
         const Vec2 between = scaled(add(points[4], points[5]), 0.5F);
         CHECK(zones.contains(between));
     }
+}
+
+TEST_CASE("a long bend between two tight stretches joins both into one zone") {
+    // Four corners, 6 m apart. A building reaches into the street 18 m before
+    // the first one, and another one 18 m after the last one. They lie too
+    // far apart to share a zone (kTightMerge) without the bend.
+    CityMap map = longCity(windingStreet(
+        {kLongHalf, kLoopHalf}, {{140.0F, -20.0F}, {6.0F, -20.0F}, {6.0F, 20.0F}, {6.0F, 20.0F}},
+        -kLongHalf));
+    const std::vector<Vec2>& points = map.roads.back().points; // C, then the corners
+    const auto wallAt = [&map](Vec2 at, Vec2 along) {
+        const Vec2 way = scaled(along, 1.0F / lengthOf(along)); // the way west
+        const Vec2 south{-way.y, way.x};
+        const auto corner = [&](float ahead, float side) {
+            return add(at, add(scaled(way, ahead), scaled(south, side)));
+        };
+        const float curb = kNarrowWidth / 2.0F;
+        MapBuilding building;
+        building.height = 9.0F;
+        building.footprint = {corner(-0.5F, curb - kPoke), corner(-0.5F, curb + 5.0F),
+                              corner(0.5F, curb + 5.0F), corner(0.5F, curb - kPoke)};
+        map.buildings.push_back(std::move(building));
+    };
+    const auto wallNear = [&](std::size_t corner, std::size_t toward) {
+        const Vec2 way = sub(points[toward], points[corner]);
+        const Vec2 at = add(points[corner], scaled(way, 18.0F / lengthOf(way)));
+        wallAt(at, toward > corner ? way : scaled(way, -1.0F));
+    };
+    wallNear(1, 0);
+    wallNear(4, 5);
+    const JunctionZones zones(map, solidRoutesOf(map));
+    CHECK(zones.bendsOf(edgeOf(map, kLoopC, kLoopA)).size() == 2); // this one, and the west corner
+    CHECK(firstBend(zones, map).tight);
 }
 
 TEST_CASE("a bend that runs through a node with two arms gets one zone at the node") {
@@ -2129,19 +2204,16 @@ TEST_CASE("a bend that runs through a node with two arms gets one zone at the no
     map.roads.pop_back();
     const std::size_t middle = map.graph.nodes.size();
     map.graph.nodes.push_back(points[2]); // the second small corner
-    const auto join = [&](std::size_t from, std::size_t to, std::vector<Vec2> line) {
-        float length = 0.0F;
-        for (std::size_t k = 0; k + 1 < line.size(); ++k) {
-            length += lengthOf(sub(line[k + 1], line[k]));
-        }
-        edges.push_back({from, to, length, map.roads.size()});
-        edges.push_back({to, from, length, map.roads.size()});
-        map.roads.push_back(makeRoad(std::move(line), false));
-        map.roads.back().width = kNarrowWidth;
-    };
-    join(kLoopC, middle, {points.begin(), points.begin() + 3});
-    join(middle, kLoopA, {points.begin() + 2, points.end()});
+    addNarrowStreet(map, kLoopC, middle, {points.begin(), points.begin() + 3});
+    addNarrowStreet(map, middle, kLoopA, {points.begin() + 2, points.end()});
 
+    SUBCASE("cars have room to pass at the corner of a wide street, so the zone leaves it out") {
+        map.roads.back().width = 9.0F;
+        const JunctionZones zones(map, routesOf(map));
+        REQUIRE(zones.zoneOf(middle));
+        CHECK(zones.zones()[*zones.zoneOf(middle)].line.size() == 2);
+        return;
+    }
     const JunctionZones zones(map, routesOf(map));
     REQUIRE(zones.zoneOf(middle));
     const JunctionZone& zone = zones.zones()[*zones.zoneOf(middle)];
@@ -2280,6 +2352,213 @@ TEST_CASE("a committed car counts at a bend zone before it is near") {
                         .pastX = 50.0F},
                        {.edge = east, .station = line - later, .seed = 1, .pastX = 15.0F});
     }
+}
+
+// --- Room to wait between two zones -----------------------------------------------------
+
+namespace {
+
+// What lies on the street after its first bend.
+enum class Second : std::uint8_t { Bend, Tight, Junction };
+
+// The city of longCity(). Its top street bends by `degrees` in the middle. `apart` meters farther
+// west comes a second narrow spot: a bend back, a wall that reaches into the street, or a junction
+// with a side street.
+CityMap pairCity(float degrees, float apart, Second second) {
+    const float angle = degrees * std::numbers::pi_v<float> / 180.0F;
+    const Vec2 onward{-std::cos(angle), std::sin(angle)};
+    const Vec2 bend{apart / 2.0F, kLoopHalf};
+    const Vec2 spot = add(bend, scaled(onward, apart));
+    // The street always turns back west, so that its last corner is no
+    // sharper than 90 degrees. After a wall or a junction, that is far away.
+    const Vec2 back = second == Second::Bend ? spot : add(bend, scaled(onward, 110.0F));
+    const std::vector<Vec2> corners{bend, back, {-kLongHalf, back.y}};
+    CityMap map = longCity(corners);
+    if (second == Second::Tight) {
+        // A building on the south side. It reaches kPoke into the street.
+        const Vec2 south{-onward.y, onward.x};
+        const auto corner = [&](float along, float side) {
+            return add(spot, add(scaled(onward, along), scaled(south, side)));
+        };
+        const float curb = kNarrowWidth / 2.0F;
+        MapBuilding building;
+        building.height = 9.0F;
+        building.footprint = {corner(-1.0F, curb - kPoke), corner(-1.0F, curb + 5.0F),
+                              corner(1.0F, curb + 5.0F), corner(1.0F, curb - kPoke)};
+        map.buildings.push_back(std::move(building));
+    }
+    if (second == Second::Junction) {
+        // The top street gets a node at `spot`, and a side street runs from
+        // there to B.
+        map.roads.pop_back();
+        map.graph.edges.resize(map.graph.edges.size() - 2);
+        const std::size_t node = map.graph.nodes.size();
+        map.graph.nodes.push_back(spot);
+        const std::vector<Vec2>& at = map.graph.nodes;
+        addNarrowStreet(map, kLoopC, node, {at[kLoopC], bend, spot});
+        addNarrowStreet(map, node, kLoopA, {spot, back, corners.back(), at[kLoopA]});
+        addNarrowStreet(map, node, kLoopB, {spot, {spot.x, 10.0F}, at[kLoopB]});
+    }
+    return map;
+}
+
+// Sends `count` cars from each side along the top street of pairCity(). The
+// cars from the east start `later` meters farther back. All of them must get
+// through, and none may ever stand where the oncoming cars cannot pass it.
+void checkPairFlows(const CityMap& map, float apart, int count, float later) {
+    const Routes routes = solidRoutesOf(map);
+    const JunctionZones zones(map, routes);
+    const auto lane = [&map](std::size_t from) {
+        const auto edge = std::ranges::find_if(map.graph.edges, [from](const RoadEdge& e) {
+            return e.from == from && e.to != kLoopB; // not on the way to B
+        });
+        REQUIRE(edge != map.graph.edges.end());
+        return static_cast<std::size_t>(edge - map.graph.edges.begin());
+    };
+    const std::size_t west = lane(kLoopC);
+    const std::size_t east = lane(kLoopA);
+    // The station of the lane where it is `x` meters east of the middle.
+    const auto stationAt = [&routes](std::size_t edge, float x) {
+        const std::vector<PathPoint> path = lanePath(routes, edge);
+        const auto closest = std::ranges::min_element(path, {}, [x](const PathPoint& p) {
+            return p.point.y < 0.0F ? std::numeric_limits<float>::infinity()
+                                    : std::abs(p.point.x - x);
+        });
+        return pathStations(path)[static_cast<std::size_t>(closest - path.begin())] +
+               routes.trim(edge)->start;
+    };
+    constexpr float kBefore = 28.0F; // from the first car to the first narrow spot
+    constexpr float kSpacing = 9.0F;
+
+    World world(map);
+    quiet(world);
+    struct Driven {
+        std::size_t car = 0;
+        bool west = false;
+        bool past = false;
+    };
+    std::vector<Driven> cars;
+    for (int k = 0; k < count; ++k) {
+        const float behind = kSpacing * static_cast<float>(k);
+        const auto a = world.startTrafficCar(
+            west, stationAt(west, (apart / 2.0F) + kBefore) - later - behind, 1);
+        const auto b =
+            world.startTrafficCar(east, stationAt(east, -(apart / 2.0F) - kBefore) - behind, 1);
+        REQUIRE(a);
+        REQUIRE(b);
+        cars.push_back({.car = *a, .west = true});
+        cars.push_back({.car = *b, .west = false});
+    }
+    const float reach = (apart / 2.0F) + 20.0F;
+    for (int step = 0; step < 90 * kSimHz && !std::ranges::all_of(cars, &Driven::past); ++step) {
+        CAPTURE(step);
+        stepChecked(world);
+        for (Driven& driven : cars) {
+            const Vec2 at = world.carPosition(driven.car);
+            driven.past = driven.past || (driven.west ? at.x < -reach : at.x > reach) ||
+                          at.y < kLoopHalf - 20.0F; // it took the side street
+            const bool stands = speedOf(world, driven.car) <= kCarStopSpeed && step > kSimHz;
+            CAPTURE(driven.car);
+            REQUIRE_FALSE((stands && std::ranges::any_of(zones.zonesAt(at), [&](std::size_t z) {
+                               return zones.zones()[z].noPassing();
+                           })));
+        }
+    }
+    CHECK(std::ranges::all_of(cars, &Driven::past));
+}
+
+} // namespace
+
+TEST_CASE("each car that has to wait needs a queue space more") {
+    CHECK(roomToWait(0) == kChainRoom); // with less room, the zones are one group
+    CHECK(roomToWait(1) - roomToWait(0) == doctest::Approx(kQueueSpace));
+    CHECK(roomToWait(4) - roomToWait(3) == doctest::Approx(kQueueSpace));
+    // A car's own length and the gap that it keeps fit in one space.
+    CHECK(kQueueSpace > (2.0F * kCarHalfSize.x) + kStandstillGap);
+}
+
+TEST_CASE("cars from both sides never lock up between two narrow spots") {
+    float degrees = 17.0F;
+    Second second = Second::Bend;
+    float extra = 0.0F; // a tight zone reaches farther than a bend's
+    SUBCASE("two gentle bends") {
+    }
+    SUBCASE("two sharp bends") {
+        degrees = 25.0F;
+    }
+    SUBCASE("a bend and a tight stretch") {
+        second = Second::Tight;
+        extra = 8.0F;
+    }
+    SUBCASE("a bend and a junction") {
+        second = Second::Junction;
+    }
+    struct Queue {
+        float apart = 0.0F;
+        int count = 0;
+    };
+    // The first gap has room for one car, the second one for two. The last
+    // one has room for more cars than come.
+    for (const auto& [apart, count] : {Queue{28.0F, 3}, Queue{36.0F, 3}, Queue{64.0F, 5}}) {
+        CAPTURE(apart);
+        CAPTURE(count);
+        checkPairFlows(pairCity(degrees, apart + extra, second), apart + extra, count, 3.0F);
+    }
+}
+
+TEST_CASE("a car counts the room up to a zone that its path did not reach yet") {
+    // Three bends, 20 m apart, make one long group. The next bend comes 32 m
+    // later. A lane ends between them, at a node with two arms, so the path
+    // of a car that asks at the first bend can end there.
+    const float slope = std::tan(17.0F * std::numbers::pi_v<float> / 180.0F);
+    const std::array<Vec2, 4> bends{Vec2{70.0F, 50.0F},
+                                    {50.0F, 50.0F + (20.0F * slope)},
+                                    {30.0F, 50.0F + (20.0F * slope)},
+                                    {-1.0F, 50.0F + (51.0F * slope)}};
+    const Vec2 middle{10.0F, 50.0F + (40.0F * slope)}; // the node
+    const Vec2 west{-kLongHalf, bends[3].y};
+    CityMap map = longCity({});
+    map.roads.pop_back();
+    map.graph.edges.resize(map.graph.edges.size() - 2);
+    const std::size_t node = map.graph.nodes.size();
+    map.graph.nodes.push_back(middle);
+    const Vec2 c = map.graph.nodes[kLoopC];
+    addNarrowStreet(map, kLoopC, node, {c, bends[0], bends[1], bends[2], middle});
+    addNarrowStreet(map, node, kLoopA, {middle, bends[3], west, map.graph.nodes[kLoopA]});
+    const Routes routes = routesOf(map);
+    const JunctionZones zones(map, routes);
+    const std::size_t street = edgeOf(map, kLoopC, node);
+    REQUIRE(zones.bendsOf(street).size() == 3);
+
+    // The player stands in the last bend, so every car has to wait there.
+    World world(map);
+    quiet(world);
+    world.placePlayer(bends[3]);
+    std::vector<std::size_t> cars;
+    for (int k = 0; k < 5; ++k) {
+        const auto car = world.startTrafficCar(street, 50.0F - (9.0F * static_cast<float>(k)), 1);
+        REQUIRE(car);
+        cars.push_back(*car);
+    }
+    for (int step = 0; step < 40 * kSimHz; ++step) {
+        stepChecked(world);
+    }
+    // The first cars wait in the gap. The others wait before the long group,
+    // and no car reaches back into it.
+    int inGap = 0;
+    for (const std::size_t car : cars) {
+        CAPTURE(car);
+        const Vec2 at = world.carPosition(car);
+        const float heading = world.carHeading(car);
+        const Vec2 rear =
+            sub(at, scaled(Vec2{std::cos(heading), std::sin(heading)}, kCarHalfSize.x));
+        CHECK(speedOf(world, car) <= kCarStopSpeed);
+        CHECK(zones.zonesAt(at).empty());
+        CHECK(zones.zonesAt(rear).empty());
+        inGap += at.x < bends[2].x ? 1 : 0;
+    }
+    CHECK(inGap >= 1);
+    CHECK(inGap < 5);
 }
 
 // --- Still cars near a zone (#246) ----------------------------------------------------

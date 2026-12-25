@@ -517,9 +517,12 @@ JunctionZones::JunctionZones(const CityMap& map, const Routes& routes)
                 .along = lineLength(in)};
             const std::size_t place = corners.size();
             corners.push_back(atNode);
-            for (StreetCorner corner : laneCorners(next)) {
-                corner.along += atNode.along;
-                corners.push_back(corner);
+            // On a wide street, cars have room to pass at its corners.
+            if (narrow(next)) {
+                for (StreetCorner corner : laneCorners(next)) {
+                    corner.along += atNode.along;
+                    corners.push_back(corner);
+                }
             }
             const std::vector<Vec2> bend = bendThrough(corners, place);
             if (bend.empty()) {
