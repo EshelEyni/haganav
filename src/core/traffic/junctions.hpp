@@ -273,13 +273,14 @@ inline constexpr float kBendZoneRadius = 8.0F; // meters
 // - A tight spot inside a junction zone needs nothing: the cars take turns
 //   there already.
 //
-// One rule is stricter at a tight zone. At any other zone, a car that has
-// committed to its group counts for rule 1 only once it is near (see
-// "Groups" above). A car that waits at a later zone may then go in first,
-// and the committed car follows it. That works at a junction, but not here:
-// a car that comes the other way would meet the committed car head-on, with
-// no room to pass and nowhere to go. So a committed car counts at every
-// tight zone of its group from the moment it commits (see ZoneCar::near).
+// One rule is stricter at a tight zone and at a bend zone. At a junction, a
+// car that has committed to its group counts for rule 1 only once it is near
+// (see "Groups" above). A car that waits at a later zone may then go in
+// first, and the committed car follows it. That does not work on a street
+// with no room to pass: a car that comes the other way would meet the
+// committed car head-on, with nowhere to go. So a committed car counts at
+// every tight zone and bend zone of its group from the moment it commits
+// (see JunctionZone::noPassing() and ZoneCar::near).
 inline constexpr float kTightLaneGap = 2.2F; // meters
 // A car waits kStopLineGap before the zone. So its front bumper is 9 m from
 // the tight stretch, on a part of its lane that keeps the usual gap. A lane
@@ -296,12 +297,16 @@ struct JunctionZone {
     // The rank (streetStyle()) of the biggest road whose lane leads into the
     // zone. A car that comes in on a lower rank is on a minor arm.
     int topRank = 0;
-    // True where two cars that meet have no room to pass (kTightLaneGap).
-    bool tight = false;
+    bool tight = false; // the zone of a tight stretch (kTightLaneGap)
+    bool bend = false;  // the zone of a narrow bend (kBendZoneDegrees)
     // The zone of a tight stretch, or of a bend with more than one corner,
     // reaches `radius` around this line. Empty for every other zone: a
     // circle around the center.
     std::vector<Vec2> line;
+
+    // True where two cars that come from the two ends have no room to pass
+    // each other.
+    [[nodiscard]] bool noPassing() const { return tight || bend; }
 };
 
 // The junction zones of a city, its bend zones and its tight zones.
@@ -545,7 +550,8 @@ struct ZoneCar {
     bool asking = false;    // it asks to enter (see above)
     bool committed = false; // it never stops for these rules (see above)
     // It is near this zone (see "Groups" above). Always true at the first
-    // zone of its group, and at a tight zone (see kTightLaneGap). A
+    // zone of its group, and where cars have no room to pass (see
+    // JunctionZone::noPassing()). A
     // committed car is in the zone for rule 1 only while it is near.
     bool near = true;
     // Its center is in the zone, so its track starts at its rear bumper.

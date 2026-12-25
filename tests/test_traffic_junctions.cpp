@@ -1614,14 +1614,35 @@ struct Start {
     float pastX = 0.0F; // it is through once its center is past this x
 };
 
+// A seed that takes a car from lane `from` on into lane `to`. The seed alone
+// decides the first turn. So the search may start its agent at any station
+// where it sees the turn.
+std::uint32_t seedFor(const Routes& routes, std::size_t from, std::size_t to) {
+    const std::optional<LaneTrim> trim = routes.trim(from);
+    REQUIRE(trim);
+    std::uint32_t seed = 1;
+    const auto next = [&] {
+        const TrafficAgent agent = startAgent(routes, from, trim->end - 1.0F, seed);
+        REQUIRE_FALSE(agent.lanesAhead.empty());
+        return agent.lanesAhead.front().edge;
+    };
+    while (next() != to) {
+        ++seed;
+        REQUIRE(seed < 1000);
+    }
+    return seed;
+}
+
 // Drives two cars at each other, one east and one west. They must never
-// touch, and never be in a tight zone at the same time. Both must get
-// through within `seconds`.
+// touch, and never be in the same tight zone or bend zone at the same time.
+// Both must get through within `seconds`.
 void checkTakeTurns(const CityMap& map, const Start& east, const Start& west, int seconds = 30) {
     const JunctionZones zones(map, solidRoutesOf(map));
-    const auto inTightZone = [&zones](Vec2 p) {
-        return std::ranges::any_of(zones.zonesAt(p),
-                                   [&](std::size_t z) { return zones.zones()[z].tight; });
+    const auto shareNarrowZone = [&zones](Vec2 a, Vec2 b) {
+        const std::vector<std::size_t> atB = zones.zonesAt(b);
+        return std::ranges::any_of(zones.zonesAt(a), [&](std::size_t z) {
+            return zones.zones()[z].noPassing() && std::ranges::find(atB, z) != atB.end();
+        });
     };
     World world(map);
     quiet(world);
@@ -1637,8 +1658,7 @@ void checkTakeTurns(const CityMap& map, const Start& east, const Start& west, in
         CAPTURE(step);
         stepChecked(world);
         REQUIRE_FALSE(boxTouchesBox(carBox(world, *first), carBox(world, *second)));
-        REQUIRE_FALSE(
-            (inTightZone(world.carPosition(*first)) && inTightZone(world.carPosition(*second))));
+        REQUIRE_FALSE(shareNarrowZone(world.carPosition(*first), world.carPosition(*second)));
         firstPast = firstPast || world.carPosition(*first).x > east.pastX;
         secondPast = secondPast || world.carPosition(*second).x < west.pastX;
     }
@@ -1937,30 +1957,14 @@ TEST_CASE("two cars that meet where a wall leaves room for one take turns, and n
             edge += 0.1F;
         }
         const float second = kArm - edge - kStopLineGap - kCarHalfSize.x - 1.0F;
-        // A seed that takes a car from lane `from` straight on into lane
-        // `to`. The seed alone decides the first turn. So the search may
-        // start its agent halfway along the lane, where it sees the turn.
-        const auto seedFor = [&routes](std::size_t from, std::size_t to) {
-            std::uint32_t seed = 1;
-            const auto next = [&] {
-                const TrafficAgent agent = startAgent(routes, from, kArm / 2.0F, seed);
-                REQUIRE_FALSE(agent.lanesAhead.empty());
-                return agent.lanesAhead.front().edge;
-            };
-            while (next() != to) {
-                ++seed;
-                REQUIRE(seed < 1000);
-            }
-            return seed;
-        };
         checkTakeTurns(map,
                        {.edge = west,
                         .station = first,
-                        .seed = seedFor(west, edgeOf(map, kCenter, kEast)),
+                        .seed = seedFor(routes, west, edgeOf(map, kCenter, kEast)),
                         .pastX = edge},
                        {.edge = east,
                         .station = second,
-                        .seed = seedFor(east, edgeOf(map, kCenter, kWest)),
+                        .seed = seedFor(routes, east, edgeOf(map, kCenter, kWest)),
                         .pastX = 0.0F});
     }
 }
@@ -2223,6 +2227,59 @@ TEST_CASE("a car that appears near a narrow bend never touches the oncoming car"
         }
     }
     CHECK(tried > 0);
+}
+
+TEST_CASE("a committed car counts at a bend zone before it is near") {
+    // The east arm of the junction starts 6 m wide. After 20 m it gets
+    // narrow and bends. The junction and the bend lie close together, so a
+    // car from the west asks for both at once. It is then still far from the
+    // bend. A second car stands at the other end of the bend. In the junction, the
+    // two lanes lie 3 m apart, so the two cars do not conflict there. But the
+    // second car must not drive in now: they would meet in the bend.
+    CityMap map = crossCity(false, true);
+    const std::size_t narrow = map.graph.nodes.size(); // where the street gets narrow
+    const Vec2 start{20.0F, 0.0F};
+    map.graph.nodes.push_back(start);
+    map.roads[0].points = {map.graph.nodes[kWest], map.graph.nodes[kCenter], start};
+    for (RoadEdge& edge : map.graph.edges) {
+        if (edge.road == 0 && (edge.from == kEast || edge.to == kEast)) {
+            (edge.from == kEast ? edge.from : edge.to) = narrow;
+            edge.length = start.x;
+        }
+    }
+    const std::vector<Vec2> bend{{26.0F, 0.0F}, {34.0F, 6.0F}};
+    const std::size_t road = map.roads.size();
+    map.roads.push_back(makeRoad({start, bend[0], bend[1], map.graph.nodes[kEast]}, false));
+    map.roads.back().width = kNarrowWidth;
+    const float length = lengthOf(sub(bend[0], start)) + lengthOf(sub(bend[1], bend[0])) +
+                         lengthOf(sub(map.graph.nodes[kEast], bend[1]));
+    map.graph.edges.push_back({narrow, kEast, length, road});
+    map.graph.edges.push_back({kEast, narrow, length, road});
+
+    const Routes routes = solidRoutesOf(map);
+    const JunctionZones zones(map, routes);
+    const std::size_t west = edgeOf(map, kWest, kCenter);
+    const std::size_t east = edgeOf(map, kEast, narrow);
+    REQUIRE(zones.bendsOf(east).size() == 1);
+    REQUIRE(zones.zones()[zones.bendsOf(east)[0]].bend);
+
+    // The first car stands just before its stop line. The second one stands
+    // a little before its own line, so it goes a moment later.
+    const float first =
+        stationBeforeLine(routes, zones.zones()[*zones.zoneOf(kCenter)], west, 0.2F);
+    const std::optional<PathProjection> corner = closestOnPath(lanePath(routes, east), bend[1]);
+    REQUIRE(corner);
+    const float line = corner->distance + routes.trim(east)->start - kBendZoneRadius -
+                       kStopLineGap - kCarHalfSize.x;
+    for (const float later : {1.0F, 3.0F, 5.0F}) {
+        CAPTURE(later);
+        checkTakeTurns(map,
+                       {.edge = west,
+                        .station = first,
+                        .seed = seedFor(routes, west, edgeOf(map, kCenter, narrow)),
+                        .pastX = 50.0F},
+                       {.edge = east, .station = line - later, .seed = 1, .pastX = 15.0F});
+    }
 }
 
 // --- Still cars near a zone (#246) ----------------------------------------------------

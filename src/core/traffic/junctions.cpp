@@ -323,6 +323,7 @@ JunctionZone bendZone(const std::vector<Vec2>& bend, Vec2 center, int rank) {
     return {.center = center,
             .radius = kBendZoneRadius,
             .topRank = rank,
+            .bend = true,
             .line = bend.size() > 1 ? bend : std::vector<Vec2>{}};
 }
 
