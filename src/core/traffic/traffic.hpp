@@ -300,6 +300,32 @@ inline constexpr float kMaxDetourSwing = 1.1F;   // meters
 // car. It starts back only once it has kDetourStartGap all around it now.
 inline constexpr float kDetourStartGap = 0.2F; // meters
 
+// --- A car that stands on its detour (#242) --------------------------------------
+//
+// Something can hold a car on its detour for good:
+// - A person who waits to cross stands in its way, and it stands on the
+//   crossing. The person goes only once no car touches the crossing.
+// - Its next few meters come a centimeter too close to a parked car. The
+//   check before the start (fitsWholeWay()) saw just enough room there, but
+//   the car never drives exactly as the forecast.
+// - Another car stands in its way, and waits for it in turn.
+// All that time, the car keeps its region and its turn at the junction, so
+// other cars wait too. In a run, one car stood like this for 420 s.
+//
+// So a car that has stood on its detour for kDetourGiveUpSteps gives it up:
+// 1. It backs up straight, by as much as it has room for, but at most
+//    kMaxBackUp. That takes it off a crossing, and it gives it room to
+//    steer. It must not back up too far off its path (see kYieldLaneError).
+// 2. It is stranded there (StrandCause::GaveUp). It drops its region and
+//    its turn, and other cars drive around it, as around any stranded car.
+// 3. Like any stranded car, it looks for a way back onto its lane twice a
+//    second (planRejoin()). It judges the way from where it stands now. So
+//    a car whose still car has left just drives back onto its lane.
+//
+// Ten seconds is longer than a person needs to walk across a street, so a
+// car does not give up for someone who is only passing.
+inline constexpr int kDetourGiveUpSteps = 10 * kSimHz;
+
 // --- A car off its line, and knots (#238) -----------------------------------------
 
 // The gap keeping watches a corridor along the car's path (gap.hpp). A car
@@ -529,6 +555,11 @@ private:
         // took the detour's path. A car that gives up the wait goes back to
         // it (see dropWait()).
         std::optional<TrafficAgent> before;
+        // How many steps in a row the car has stood on its way.
+        int stoodSteps = 0;
+        // Once the car gives the detour up: the station where its center
+        // stops backing up (see kDetourGiveUpSteps).
+        std::optional<float> retreatTo;
 
         [[nodiscard]] bool backingUp() const { return !path.empty(); }
     };
@@ -687,9 +718,9 @@ private:
     void forgetTouches(std::size_t car);
     // The nearest thing in the corridor ahead of the car in `slot`, which
     // has an agent. `position` and `now` are the car's.
-    [[nodiscard]] std::optional<Obstacle> nearestAhead(const Slot& slot, const Cars& cars,
-                                                       const TrafficSurroundings& around,
-                                                       Vec2 position, const CarMotion& now);
+    [[nodiscard]] std::optional<Obstacle>
+    nearestAhead(const Slot& slot, const PhysicsWorld& physics, const Cars& cars,
+                 const TrafficSurroundings& around, Vec2 position, const CarMotion& now);
 
     // --- Detours (detour.hpp) ---
 
@@ -707,9 +738,21 @@ private:
     bool planPass(Slot& slot, const PhysicsWorld& physics, const Cars& cars,
                   const TrafficSurroundings& around, const SolidTest& touchesSolid,
                   std::size_t still);
-    // The same for a stranded car: a way back onto its lane.
+    // The same for a stranded car: a way back onto its lane (planRejoin()).
+    // A car that gave up its detour may find none, because the still car is
+    // still in its lane. Then it looks for a new way around that car.
+    bool planWayBack(Slot& slot, const PhysicsWorld& physics, const Cars& cars,
+                     const TrafficSurroundings& around, const SolidTest& touchesSolid);
+    // A way for a stranded car back onto its lane.
     bool planRejoin(Slot& slot, const PhysicsWorld& physics, const Cars& cars,
                     const TrafficSurroundings& around, const SolidTest& touchesSolid);
+    // The still cars in the lane of the car in `slot` that it must pass in
+    // one go: the one with extent `first` on its path, and every one that
+    // stands closer than kDetourMergeGap after another one of them. It gives
+    // the extent that covers them all.
+    [[nodiscard]] PathExtent passedAtOnce(const Slot& slot, const PhysicsWorld& physics,
+                                          const Cars& cars, const TrafficSurroundings& around,
+                                          PathExtent first);
     // The detour along `moved` for the car in `slot`, for its center from
     // station `from` to `to`, if its way is clear: no solid, no car or
     // person, no other detour, and no AI car on its way into it. `group` is
@@ -737,6 +780,17 @@ private:
     // One step of a car that backs up to the start of its detour.
     DriveInput backUp(Slot& slot, const PhysicsWorld& physics, const Cars& cars,
                       const TrafficSurroundings& around, const SolidTest& touchesSolid);
+    // The station on its path where the center of the car in `slot` would be
+    // after it backed up `distance` meters straight. std::nullopt if it has
+    // no room behind it, or would end too far off its path (see
+    // kYieldLaneError).
+    [[nodiscard]] static std::optional<float>
+    spotBehind(const Slot& slot, const Cars& cars, const TrafficSurroundings& around,
+               const SolidTest& touchesSolid, float distance);
+    // One step of a car that gives up its detour (see kDetourGiveUpSteps).
+    static DriveInput giveUpDetour(Slot& slot, const PhysicsWorld& physics, const Cars& cars,
+                                   const TrafficSurroundings& around,
+                                   const SolidTest& touchesSolid);
     // A car's sweep (sweptBoxes()) to check: from `position` and `heading`,
     // along `path` for `distance` meters. `along` is near the car's spot
     // on the path. The boxes after the first must keep `gap`. The first box
