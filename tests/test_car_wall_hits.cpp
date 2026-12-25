@@ -8,6 +8,7 @@
 #include "core/map/parked_cars.hpp"
 #include "core/math.hpp"
 #include "core/physics_world.hpp"
+#include "core/player.hpp"
 #include "core/world.hpp"
 
 #include <doctest/doctest.h>
@@ -360,4 +361,99 @@ TEST_CASE("a car jammed between two walls stands still, and backs out as in plai
         }
         CHECK(game.position().y > plain.position().y - 0.5F);
     }
+}
+
+TEST_CASE("a car between a building's corner and the player sinks into neither") {
+    // Two moves come after each physics step. The first puts the car back out
+    // of the corner, and that can put it into the player on its other side.
+    // The second then stops it at the player. This test fails if either one
+    // is missing, and also if they run in the wrong order.
+    constexpr std::size_t kCar = 1; // a parked car of the test scene
+    // The north-west corner of block 5 of the test scene. The block spans
+    // x -36..-9 and y -32..-13.
+    constexpr Vec2 kAt{-36.0F, -13.0F};
+    const Walls block{{.center = {-22.5F, -22.5F}, .halfSize = {13.5F, 9.5F}}};
+    constexpr Vec2 kFarAway{0.0F, 45.9F};
+    constexpr int kSteps = 40;
+    // Where the player stands beside the car, in meters: how far ahead of its
+    // center (x), and the gap to its side (y).
+    constexpr std::array<Vec2, 6> kSpots{
+        {{1.8F, 0.0F}, {1.8F, 0.01F}, {1.8F, 0.02F}, {2.1F, 0.0F}, {2.1F, 0.01F}, {2.1F, 0.02F}}};
+    // A little more than Box2D and the two moves leave: 2.3 cm at most. In
+    // the wrong order, the car gets up to 3.7 cm into the player.
+    constexpr float kPersonLimit = kPersonRestDepth + 0.008F;
+
+    int runs = 0;
+    int nearBoth = 0;
+    int inWall = 0;
+    int inPlayer = 0;
+    int broken = 0;
+    for (int way = -95; way <= -55; way += 5) {
+        for (const float aim : {-1.0F, -0.7F, -0.4F, -0.1F, 0.2F}) {
+            // Thrown at the corner at top speed, with the tail out by 30 degrees.
+            const float angle = radians(static_cast<float>(way));
+            const Vec2 velocity{kCarTopSpeed * std::cos(angle), kCarTopSpeed * std::sin(angle)};
+            const Vec2 from{kAt.x + aim - (0.15F * velocity.x),
+                            kAt.y + 2.5F - (0.15F * velocity.y)};
+            const float heading = angle - radians(30.0F);
+            const auto startCar = [&](World& world) {
+                world.placeCar(kCar, from, heading, velocity);
+            };
+            // First a run with the player far away. Where is the car when it
+            // is at the corner?
+            std::vector<TurnedBox> atCorner;
+            {
+                World world;
+                world.placePlayer(kFarAway);
+                startCar(world);
+                for (int i = 0; i < kSteps && atCorner.size() < 4; ++i) {
+                    world.update({});
+                    const Vec2 at = world.carPosition(kCar);
+                    const float turned = world.carHeading(kCar);
+                    if (insideWall(block, at, turned, -0.01F)) {
+                        atCorner.push_back({at, kCarHalfSize, turned});
+                    }
+                }
+            }
+            // Then the same throws, with the player beside the car's front at
+            // each of those places, on the side away from the corner.
+            for (std::size_t n = 0; n < atCorner.size() * kSpots.size(); ++n) {
+                const TurnedBox& car = atCorner[n / kSpots.size()];
+                const Vec2 spot = kSpots.at(n % kSpots.size());
+                const Vec2 forward{std::cos(car.heading), std::sin(car.heading)};
+                const Vec2 right{forward.y, -forward.x};
+                const float out = kCarHalfSize.y + kPlayerRadius + spot.y;
+                const Vec2 beside{car.center.x + (forward.x * spot.x) + (right.x * out),
+                                  car.center.y + (forward.y * spot.x) + (right.y * out)};
+                World world;
+                world.placePlayer(beside);
+                startCar(world);
+                if (!world.checkInvariants().empty()) {
+                    continue; // the player would start in the block or in the car
+                }
+                ++runs;
+                bool touchedWall = false;
+                bool touchedPlayer = false;
+                for (int i = 0; i < kSteps; ++i) {
+                    world.update({});
+                    const TurnedBox box{world.carPosition(kCar), kCarHalfSize,
+                                        world.carHeading(kCar)};
+                    const float depth =
+                        kPlayerRadius - signedDistanceToBox(world.playerPosition(), box);
+                    touchedPlayer = touchedPlayer || depth > 0.0F;
+                    touchedWall = touchedWall || insideWall(block, box.center, box.heading, 0.0F);
+                    inPlayer += depth > kPersonLimit ? 1 : 0;
+                    inWall +=
+                        insideWall(block, box.center, box.heading, kCarMaxSink + 0.005F) ? 1 : 0;
+                    broken += world.checkInvariants().empty() ? 0 : 1;
+                }
+                nearBoth += touchedWall && touchedPlayer ? 1 : 0;
+            }
+        }
+    }
+    MESSAGE(runs << " runs, and in " << nearBoth << " the car touched the wall and the player");
+    CHECK(nearBoth > 20);
+    CHECK(inWall == 0);
+    CHECK(inPlayer == 0);
+    CHECK(broken == 0);
 }
