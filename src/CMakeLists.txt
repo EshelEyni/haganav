@@ -44,6 +44,7 @@ add_library(haganav_core STATIC
     core/file_io.cpp
     core/player.cpp
     core/player_figure.cpp
+    core/seek_route.cpp
     core/spawn.cpp
     core/spawn_ring.cpp
     core/text/bidi.cpp
