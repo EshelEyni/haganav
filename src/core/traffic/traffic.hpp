@@ -121,6 +121,8 @@ inline constexpr float kTrafficTouchMargin = 0.01F; // meters
 // steps it has left. So every excuse in a pile-up ends at most this long
 // after the player's last touch. Two excused cars that keep touching do
 // not renew each other (#253). If they still touch then, it is a crash.
+// A touch that starts or passes on an excuse counts even if Box2D parts the
+// two cars again inside the same step (#283).
 //
 // But a touch that an excuse covers keeps its excuse while both cars stand
 // still (#256). The touch counts down from the excuse the cars had, and only
@@ -732,7 +734,8 @@ private:
     // touches now, and lets the older marks run out (see
     // kPlayerPushExcuseSteps). Call it before noteCrashes(), which reads
     // the marks.
-    void notePushes(const Cars& cars, const TrafficSurroundings& around);
+    void notePushes(const PhysicsWorld& physics, const Cars& cars,
+                    const TrafficSurroundings& around);
     // A touch between two AI cars that a crash excuse covers (see
     // kCrashExcuseSteps). The cars are indices in Cars, with first < second.
     struct ExcusedTouch {
@@ -746,7 +749,8 @@ private:
     };
     // Finds the AI cars that touch, spreads the crash excuses, and lists
     // the crashes (see afterStep()).
-    void noteCrashes(const Cars& cars, const TrafficSurroundings& around);
+    void noteCrashes(const PhysicsWorld& physics, const Cars& cars,
+                     const TrafficSurroundings& around);
     // Drops the excused touches of car `car`. A car that starts anew on the
     // streets brings none of its old touches along.
     void forgetTouches(std::size_t car);

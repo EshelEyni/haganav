@@ -475,6 +475,65 @@ TEST_CASE("touchesAnything is true for two bodies that touch, and false apart or
     CHECK_FALSE(physics.touchesAnything(b2BodyId{}));
 }
 
+TEST_CASE("pushedInLastStep sees a hit that ends inside the step, and no near miss") {
+    PhysicsWorld physics;
+    const b2BodyId still = physics.addCarBody({0.0F, 0.0F}, 0.0F, kCarHalfSize, kCarDensity, true);
+    const float length = 2.0F * kCarHalfSize.x;
+    const float width = 2.0F * kCarHalfSize.y;
+
+    SUBCASE("a fast hit, and the cars part in the same step (#283)") {
+        // A car 11 mm behind the still one, and 1.5 m to the side, at 29 m/s.
+        const b2BodyId fast =
+            physics.addCarBody({-length - 0.011F, 1.5F}, 0.0F, kCarHalfSize, kCarDensity, true);
+        physics.setVelocity(fast, {29.0F, 0.0F});
+        CHECK_FALSE(physics.pushedInLastStep(fast, still)); // no step yet
+        physics.step(kStep);
+        // The boxes, grown by 6 mm on every side, do not touch. So the cars
+        // are more than 12 mm apart, but the still car got a hard push.
+        const Vec2 grown{kCarHalfSize.x + 0.006F, kCarHalfSize.y + 0.006F};
+        REQUIRE_FALSE(boxTouchesBox({physics.position(fast), grown, physics.heading(fast)},
+                                    {physics.position(still), grown, physics.heading(still)}));
+        REQUIRE(physics.velocity(still).x > 5.0F);
+        CHECK(physics.pushedInLastStep(fast, still));
+        CHECK(physics.pushedInLastStep(still, fast));
+        // A body moved after the step does not change what happened in it.
+        physics.moveKeepingSpeed(fast, {-50.0F, 0.0F}, 0.0F);
+        CHECK(physics.pushedInLastStep(fast, still));
+        physics.step(kStep);
+        CHECK_FALSE(physics.pushedInLastStep(fast, still));
+    }
+    SUBCASE("a car that passes 12 mm from the still one") {
+        const b2BodyId fast =
+            physics.addCarBody({-1.0F, width + 0.012F}, 0.0F, kCarHalfSize, kCarDensity, true);
+        physics.setVelocity(fast, {23.0F, 0.0F});
+        physics.step(kStep);
+        // Box2D already has a contact for the two, but nothing pushed.
+        REQUIRE(physics.touchesAnything(fast));
+        CHECK_FALSE(physics.pushedInLastStep(fast, still));
+        CHECK_FALSE(physics.pushedInLastStep(still, fast));
+    }
+    SUBCASE("a body that sleeps, is off, or is not in this world pushes nobody") {
+        const b2BodyId other =
+            physics.addCarBody({length, 0.0F}, 0.0F, kCarHalfSize, kCarDensity, true);
+        physics.setVelocity(other, {-1.0F, 0.0F});
+        physics.step(kStep);
+        REQUIRE(physics.pushedInLastStep(still, other));
+        CHECK_FALSE(physics.pushedInLastStep(still, still));
+        CHECK_FALSE(physics.pushedInLastStep(still, b2_nullBodyId));
+        CHECK_FALSE(physics.pushedInLastStep(b2_nullBodyId, still));
+        // Both cars rest and fall asleep, still pressed together.
+        for (int i = 0; i < 120 && physics.awake(still); ++i) {
+            physics.setVelocity(still, {0.0F, 0.0F});
+            physics.setVelocity(other, {0.0F, 0.0F});
+            physics.step(kStep);
+        }
+        REQUIRE_FALSE(physics.awake(still));
+        CHECK_FALSE(physics.pushedInLastStep(still, other));
+        physics.setEnabled(other, false);
+        CHECK_FALSE(physics.pushedInLastStep(still, other));
+    }
+}
+
 TEST_CASE("solidsNear finds static shapes next to a circle, and skips bodies that move") {
     PhysicsWorld physics;
     // A wall whose west face is at x = 5, and a static body with one trunk.

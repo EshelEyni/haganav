@@ -183,15 +183,17 @@ void Pedestrians::afterStep(const PhysicsWorld& physics, std::span<const CarView
     }
 }
 
-void Pedestrians::notePlayerCar(const std::optional<TurnedBox>& playerCar) {
+void Pedestrians::notePlayerCar(const PhysicsWorld& physics,
+                                const std::optional<PlayerCar>& playerCar) {
     for (Slot& slot : slots_) {
         if (!slot.active) {
             continue;
         }
         // The same margin as for a knock. A car that just pushed a person
         // rests a few millimeters off them, so an exact touch could miss.
-        if (playerCar &&
-            circleTouchesBox(slot.position, kPedestrianRadius + kKnockTouchMargin, *playerCar)) {
+        if (playerCar && (circleTouchesBox(slot.position, kPedestrianRadius + kKnockTouchMargin,
+                                           playerCar->box) ||
+                          physics.pushedInLastStep(slot.body, playerCar->body))) {
             slot.playerHitStepsLeft = kPlayerHitExcuseSteps;
         } else if (slot.playerHitStepsLeft > 0) {
             --slot.playerHitStepsLeft;
