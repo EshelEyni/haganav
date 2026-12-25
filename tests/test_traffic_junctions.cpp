@@ -363,6 +363,14 @@ TEST_CASE("each node with 3 or more arms gets a zone, and the biggest road ranks
     CHECK_FALSE(zones.contains(outside));
     CHECK(zones.contains(outside, 2.0F));
     CHECK_FALSE(zones.contains({kArm / 2.0F, 0.0F}, 2.0F));
+
+    // zonesAt() names the zones around a point, in index order.
+    const std::size_t centerZone = *zones.zoneOf(kCenter);
+    CHECK(zones.zonesAt({0.0F, 0.0F}) == std::vector<std::size_t>{centerZone});
+    CHECK(zones.zonesAt(outside).empty());
+    CHECK(zones.zonesAt(outside, 2.0F) == std::vector<std::size_t>{centerZone});
+    // With a margin wider than the city, every zone is around the point.
+    CHECK(zones.zonesAt({0.0F, 0.0F}, 4.0F * kCityHalf) == std::vector<std::size_t>{0, 1, 2, 3});
 }
 
 TEST_CASE("crossZone finds where a straight path enters and leaves a zone") {
@@ -1687,6 +1695,219 @@ TEST_CASE("a car that waits for its turn to pass gives the pass up when its way 
     CHECK(pass.seconds);
     CHECK_FALSE(pass.touched);
     CHECK(world.trafficContactSteps() == 0);
+}
+
+TEST_CASE("a car right at the far edge of a zone does not plan the same detour again and again") {
+    // A still car stands just past a zone. The car behind it stands with its
+    // rear bumper right at the zone's far edge. Its detour begins in the
+    // zone by a hair. On the moved path, the car is already past the zone.
+    // It used to drop the detour then, and to plan the same one again half
+    // a second later, for good. (Three scenes from a scan in the review of
+    // #246.) The car starts on its lane and passes the still car once. Then
+    // it drives round the block. It is at the critical spot on lap two.
+    struct Scene {
+        std::string name;
+        CityMap map;
+        std::size_t from;
+        std::size_t to;
+        float station; // of the still car. The other car starts 14 m behind it.
+        Vec2 stillAt;
+        float stillHeading; // it faces back up the lane, so it is stranded for good
+        std::uint32_t seed;
+    };
+    const std::vector<Scene> scenes{
+        {"cross",
+         crossCity(false, true),
+         kNorth,
+         kNe,
+         21.8263F,
+         {21.8263F, 78.5918F},
+         -3.0783F,
+         977755151},
+        {"loop, A to C",
+         loopCity(kNarrowWidth),
+         kLoopA,
+         kLoopC,
+         19.8004F,
+         {-48.4983F, -30.1996F},
+         -1.9996F,
+         81401886},
+        {"loop, A to B",
+         loopCity(kNarrowWidth),
+         kLoopA,
+         kLoopB,
+         19.6226F,
+         {-30.3774F, -50.6285F},
+         -2.7565F,
+         670319557},
+    };
+    for (const Scene& scene : scenes) {
+        CAPTURE(scene.name);
+        World world(scene.map);
+        quiet(world);
+        const std::size_t edge = edgeOf(scene.map, scene.from, scene.to);
+        const std::optional<std::size_t> still = world.startTrafficCar(edge, scene.station, 5);
+        REQUIRE(still);
+        world.placeCar(*still, scene.stillAt, scene.stillHeading);
+        const std::optional<std::size_t> car =
+            world.startTrafficCar(edge, scene.station - 14.0F, scene.seed);
+        REQUIRE(car);
+
+        int detours = 0;
+        bool was = false;
+        int stood = 0;
+        int longest = 0; // the longest stand, in steps
+        for (int step = 0; step < 80 * kSimHz; ++step) {
+            stepChecked(world);
+            const bool on = world.trafficOnDetour(*car);
+            detours += on && !was ? 1 : 0;
+            was = on;
+            stood = speedOf(world, *car) <= kCarStopSpeed ? stood + 1 : 0;
+            longest = std::max(longest, stood);
+        }
+        MESSAGE(scene.name << ": " << detours << " detours, and the longest stand was "
+                           << static_cast<float>(longest) / kSimHz << " s");
+        CHECK(detours == 2); // one for each lap
+        CHECK_FALSE(was);    // it finished the second one
+        CHECK(longest < 5 * kSimHz);
+        CHECK(world.trafficContactSteps() == 0);
+    }
+}
+
+TEST_CASE("a car that backs up for a detour through a zone stops again before it goes") {
+    // A still car stands across the stop line of a minor arm. The car stands
+    // close behind it. It has stood at its line for a second, so it may go. But it must back up
+    // first, and then its way leads through the zone on another track. So
+    // the junction rules judge it anew: it stands for a second again. It
+    // used to take the old stop with it, and drove off at once.
+    const CityMap map = crossCity(true, true);
+    const Routes routes = routesOf(map);
+    const JunctionZones zones(map, routes);
+    const JunctionZone& center = zones.zones()[*zones.zoneOf(kCenter)];
+    World world(map);
+    quiet(world);
+    const std::size_t still = parkedCars(world, 1).front();
+    const Vec2 stillAt = northOfZone(routes, map, center, -1.5F);
+    world.placeCar(still, stillAt, kHeadSouth);
+    const std::size_t edge = edgeOf(map, kNorth, kCenter);
+    // The gap between the two cars is 1 m. A detour needs more room.
+    const float startY = stillAt.y + (2.0F * kCarHalfSize.x) + 1.0F;
+    const float station = routes.lanes()[edge].points.front().y - startY;
+    const std::optional<std::size_t> car = world.startTrafficCar(edge, station, 1);
+    REQUIRE(car);
+
+    float highest = world.carPosition(*car).y; // as far back as it got
+    int stoodThere = 0;                        // steps at rest since then
+    bool drove = false;
+    for (int step = 0; step < 20 * kSimHz && !drove; ++step) {
+        stepChecked(world);
+        const float y = world.carPosition(*car).y;
+        if (y > highest + 0.001F) {
+            highest = y;
+            stoodThere = 0;
+        }
+        const bool backedUp = highest > startY + 0.5F;
+        stoodThere += backedUp && speedOf(world, *car) <= kCarStopSpeed ? 1 : 0;
+        drove = backedUp && y < highest - 0.5F;
+    }
+    REQUIRE(drove);
+    MESSAGE("backed up " << highest - startY << " m, then stood for "
+                         << static_cast<float>(stoodThere) / kSimHz << " s");
+    CHECK(world.trafficOnDetour(*car));
+    CHECK(stoodThere >= kSimHz * 9 / 10);
+    const StillPass pass =
+        passWithin(world, *car, still, 15.0F, [&] { return pastNorthCar(world, *car, stillAt); });
+    CHECK(pass.seconds);
+    CHECK_FALSE(pass.touched);
+}
+
+TEST_CASE("a stranded car beside a junction takes its turn to drive back onto its lane") {
+    // A knock moves a car 2.5 m to the left of its lane, a few meters
+    // before the junction. Its way back onto the lane ends in the zone. So
+    // it waits for its turn there first. On a minor arm, that is a second.
+    const CityMap map = crossCity(true, true);
+    const Routes routes = routesOf(map);
+    const JunctionZones zones(map, routes);
+    const JunctionZone& center = zones.zones()[*zones.zoneOf(kCenter)];
+    const std::size_t edge = edgeOf(map, kNorth, kCenter);
+    // The car faces south, so its left is east.
+    const Vec2 knocked = add(northOfZone(routes, map, center, 3.0F), {2.5F, 0.0F});
+
+    // Steps the world until the car waits with a detour in hand.
+    const auto knock = [&](World& world) {
+        quiet(world);
+        const std::optional<std::size_t> car =
+            world.startTrafficCar(edge, stationBeforeLine(routes, center, edge, 15.0F), 1);
+        REQUIRE(car);
+        stepChecked(world);
+        world.placeCar(*car, knocked, kHeadSouth - 0.2F);
+        stepChecked(world);
+        REQUIRE(world.trafficStranded(*car));
+        for (int step = 0; step < 3 * kSimHz && !world.trafficOnDetour(*car); ++step) {
+            stepChecked(world);
+        }
+        REQUIRE(world.trafficOnDetour(*car));
+        CHECK_FALSE(world.trafficStranded(*car));
+        CHECK(lengthOf(sub(world.carPosition(*car), knocked)) < 0.1F);
+        return *car;
+    };
+
+    SUBCASE("it takes its turn, and drives on") {
+        World world(map);
+        const std::size_t car = knock(world);
+        int waited = 0;
+        while (waited < 5 * kSimHz && lengthOf(sub(world.carPosition(car), knocked)) < 0.1F) {
+            stepChecked(world);
+            ++waited;
+        }
+        MESSAGE("waited " << static_cast<float>(waited) / kSimHz << " s for its turn");
+        CHECK(waited >= kSimHz * 9 / 10);
+        CHECK(waited < 5 * kSimHz);
+        // It leaves the junction on one of the ways out.
+        bool out = false;
+        for (int step = 0; step < 15 * kSimHz && !out; ++step) {
+            stepChecked(world);
+            const Vec2 at = world.carPosition(car);
+            out = !world.trafficOnDetour(car) && at.y < center.radius &&
+                  lengthOf(at) > center.radius + kCarHalfSize.x;
+        }
+        CHECK(out);
+        CHECK_FALSE(world.trafficStranded(car));
+    }
+    SUBCASE("it is stranded again when its way out fills") {
+        World world(map);
+        const std::vector<std::size_t> parked = parkedCars(world, 3);
+        const std::size_t car = knock(world);
+        const float past = center.radius + kCarHalfSize.x + 2.0F;
+        const std::array<Node, 3> exits{kWest, kEast, kSouth};
+        std::vector<std::pair<Vec2, float>> homes;
+        for (std::size_t k = 0; k < exits.size(); ++k) {
+            const Vec2 out = armDirection(map, exits[k]);
+            const Vec2 laneStart = routes.lanes()[edgeOf(map, kCenter, exits[k])].points.front();
+            const Vec2 side = sub(laneStart, scaled(out, dot(laneStart, out)));
+            homes.emplace_back(world.carPosition(parked[k]), world.carHeading(parked[k]));
+            world.placeCar(parked[k], add(side, scaled(out, past)), std::atan2(out.y, out.x));
+        }
+        stepChecked(world);
+        CHECK_FALSE(world.trafficOnDetour(car));
+        CHECK(world.trafficStranded(car));
+        // It stays there while the way out is full.
+        for (int step = 0; step < 5 * kSimHz; ++step) {
+            stepChecked(world);
+        }
+        CHECK(lengthOf(sub(world.carPosition(car), knocked)) < 0.1F);
+        // Once the way out is free again, it drives back onto its lane.
+        for (std::size_t k = 0; k < homes.size(); ++k) {
+            world.placeCar(parked[k], homes[k].first, homes[k].second);
+        }
+        bool back = false;
+        for (int step = 0; step < 15 * kSimHz && !back; ++step) {
+            stepChecked(world);
+            back = !world.trafficStranded(car) && !world.trafficOnDetour(car) &&
+                   world.carPosition(car).y < knocked.y - 5.0F;
+        }
+        CHECK(back);
+    }
 }
 
 TEST_CASE("a main-road car drives through while a car waits for its turn to pass a still car") {
