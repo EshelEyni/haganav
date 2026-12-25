@@ -215,7 +215,7 @@ inline constexpr float kMinChainRadius = 4.0F; // meters
 //
 // Now Routes works out one shift for each end of a lane (LaneTrim), from what
 // the lane path and all the turns there need. The lane path and the turns
-// all use the moved end, so they still meet. In Rosh HaAyin, 69 of the ends
+// all use the moved end, so they still meet. In Rosh HaAyin, 67 of the ends
 // move, by up to 3 m, and no path that a car drives touches a solid.
 inline constexpr float kSolidClearance = 0.3F;                  // meters, on every side of the car
 inline constexpr float kSolidChordReach = kMinLookAhead / 2.0F; // meters
