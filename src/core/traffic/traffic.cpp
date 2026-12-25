@@ -1316,8 +1316,8 @@ bool Traffic::planRejoin(Slot& slot, const PhysicsWorld& physics, const Cars& ca
                          const TrafficSurroundings& around, const SolidTest& touchesSolid) {
     TrafficAgent& agent = *slot.agent;
     // Only a car that something knocked off its lane, or one that gave up
-    // its detour (see kDetourGiveUpSteps). A car at a dead end has nowhere to go, and one with bad
-    // input has nothing to follow.
+    // its detour (see kDetourGiveUpSteps). A car at a dead end has nowhere
+    // to go, and one with bad input has nothing to follow.
     if (agent.strandCause != StrandCause::OffPath && agent.strandCause != StrandCause::TurnedAway &&
         agent.strandCause != StrandCause::GaveUp) {
         return false;
