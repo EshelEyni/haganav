@@ -727,8 +727,9 @@ private:
     // detour: it has not committed to its group (`car`), and its detour
     // runs into it (see kDetourTurnLine).
     [[nodiscard]] static bool waitsForTurn(const Slot& slot, const CarStep& car);
-    // True if the car in `slot` is on a detour, and none of the detour's
-    // zones is ahead of it or under it any more (`car`).
+    // True if the car in `slot` is on a detour, and has left all of the
+    // detour's zones: none of them (`car`) is under it, or ahead of it
+    // before the detour ends.
     [[nodiscard]] static bool pastDetourZones(const Slot& slot, const CarStep& car);
     // The car in `slot` gives up its wait for a turn: its agent goes back
     // to how it was before the detour, and it drops the detour and its pass.
