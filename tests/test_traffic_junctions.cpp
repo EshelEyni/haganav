@@ -2014,6 +2014,163 @@ TEST_CASE("list the city's lanes that come too close to the oncoming lane" * doc
     CHECK(bare == 0);
 }
 
+// --- Bends of many small corners (#274) -------------------------------------------------
+
+namespace {
+
+// One corner of a street, `after` meters past the corner before it. It turns
+// by `degrees`: above zero to the left, below zero to the right.
+struct SmallCorner {
+    float after = 0.0F;
+    float degrees = 0.0F;
+};
+
+// loopCity() with small corners in the top street. A car from C drives west
+// along it, turns at each small corner, and comes to the sharp corner far in
+// the west. The first small corner lies `corners[0].after` meters from C.
+CityMap windingCity(const std::vector<SmallCorner>& corners) {
+    std::vector<Vec2> points;
+    Vec2 at{kLoopHalf, kLoopHalf};
+    float heading = 180.0F; // degrees, west
+    for (const SmallCorner& corner : corners) {
+        const float angle = heading * std::numbers::pi_v<float> / 180.0F;
+        at = add(at, scaled(Vec2{std::cos(angle), std::sin(angle)}, corner.after));
+        heading += corner.degrees;
+        points.push_back(at);
+    }
+    // On to the west side of the loop, in the direction after the last corner.
+    const float rise = std::tan(heading * std::numbers::pi_v<float> / 180.0F);
+    points.push_back({-kLoopHalf, at.y + (rise * (-kLoopHalf - at.x))});
+    return loopCity(kNarrowWidth, points);
+}
+
+// The first zone inside the top street that a car from C comes to.
+const JunctionZone& firstBend(const JunctionZones& zones, const CityMap& map) {
+    const std::span<const std::size_t> bends = zones.bendsOf(edgeOf(map, kLoopC, kLoopA));
+    REQUIRE_FALSE(bends.empty());
+    return zones.zones()[bends.front()];
+}
+
+// A street that turns 60 degrees to the right in four small corners, and then
+// back to the left. No corner alone passes kBendZoneDegrees. It is like the
+// street in the north-east of Rosh HaAyin where two cars crashed.
+const std::vector<SmallCorner> kSBend{{35.0F, -15.0F}, {4.0F, -15.0F}, {4.0F, -15.0F},
+                                      {4.0F, -15.0F},  {6.0F, 15.0F},  {4.0F, 15.0F},
+                                      {4.0F, 15.0F},   {4.0F, 15.0F}};
+
+} // namespace
+
+TEST_CASE("a bend of many small corners gets one bend zone") {
+    // The sharp corner in the west always has a zone. So a street with no
+    // other bend has one zone.
+    const auto zoneCount = [](const std::vector<SmallCorner>& corners) {
+        const CityMap map = windingCity(corners);
+        const JunctionZones zones(map, routesOf(map));
+        return zones.bendsOf(edgeOf(map, kLoopC, kLoopA)).size();
+    };
+
+    SUBCASE("small corners close together make a bend") {
+        const std::vector<SmallCorner> corners{{40.0F, -12.0F}, {3.0F, -12.0F}, {3.0F, -12.0F}};
+        const CityMap map = windingCity(corners);
+        const Routes routes = routesOf(map);
+        const JunctionZones zones(map, routes);
+        CHECK(zoneCount(corners) == 2);
+        const JunctionZone& zone = firstBend(zones, map);
+        CHECK(zone.radius == kBendZoneRadius);
+        CHECK_FALSE(zone.line.empty());
+        // The zone covers every corner of the bend, and the lane the other
+        // way has the same one.
+        const std::vector<Vec2>& points = map.roads.back().points;
+        for (std::size_t k = 1; k <= corners.size(); ++k) {
+            CHECK(zones.contains(points[k]));
+        }
+        const std::size_t back = edgeOf(map, kLoopA, kLoopC);
+        CHECK(&zones.zones()[zones.bendsOf(back).back()] == &zone);
+    }
+    SUBCASE("one or two small corners are not enough") {
+        CHECK(zoneCount({{40.0F, -12.0F}}) == 1);
+        CHECK(zoneCount({{40.0F, -9.0F}, {3.0F, -9.0F}}) == 1);
+    }
+    SUBCASE("the same corners far apart make a wide curve, and no bend") {
+        CHECK(zoneCount({{30.0F, -12.0F}, {10.0F, -12.0F}, {10.0F, -12.0F}}) == 1);
+    }
+    SUBCASE("a line that wobbles makes no bend") {
+        CHECK(zoneCount({{40.0F, -12.0F}, {3.0F, 12.0F}, {3.0F, -12.0F}, {3.0F, 12.0F}}) == 1);
+    }
+    SUBCASE("the zone leaves out corners before and after the bend") {
+        // The first and last corners turn the street back, so that the corner
+        // in the west does not get so sharp that the lanes pinch there.
+        const CityMap map = windingCity(
+            {{15.0F, 14.0F}, {20.0F, -12.0F}, {3.0F, -12.0F}, {3.0F, -12.0F}, {20.0F, 14.0F}});
+        const JunctionZones zones(map, routesOf(map));
+        CHECK(firstBend(zones, map).line.size() == 3);
+    }
+    SUBCASE("the two halves of an S-bend share a zone") {
+        const CityMap map = windingCity(kSBend);
+        const JunctionZones zones(map, routesOf(map));
+        CHECK(zoneCount(kSBend) == 2);
+        const std::vector<Vec2>& points = map.roads.back().points;
+        const Vec2 between = scaled(add(points[4], points[5]), 0.5F);
+        CHECK(zones.contains(between));
+    }
+}
+
+TEST_CASE("a bend that runs through a node with two arms gets one zone at the node") {
+    // The top street comes from C and ends at a new node, in the middle of a
+    // bend. The next street goes on from there. No corner alone is sharp.
+    CityMap map = windingCity({{40.0F, -12.0F}, {4.0F, -12.0F}, {4.0F, -12.0F}});
+    const std::vector<Vec2> points = map.roads.back().points; // C, the corners, the west, A
+    std::vector<RoadEdge>& edges = map.graph.edges;
+    edges.resize(edges.size() - 2); // the street from C to A, both ways
+    map.roads.pop_back();
+    const std::size_t middle = map.graph.nodes.size();
+    map.graph.nodes.push_back(points[2]); // the second small corner
+    const auto join = [&](std::size_t from, std::size_t to, std::vector<Vec2> line) {
+        float length = 0.0F;
+        for (std::size_t k = 0; k + 1 < line.size(); ++k) {
+            length += lengthOf(sub(line[k + 1], line[k]));
+        }
+        edges.push_back({from, to, length, map.roads.size()});
+        edges.push_back({to, from, length, map.roads.size()});
+        map.roads.push_back(makeRoad(std::move(line), false));
+        map.roads.back().width = kNarrowWidth;
+    };
+    join(kLoopC, middle, {points.begin(), points.begin() + 3});
+    join(middle, kLoopA, {points.begin() + 2, points.end()});
+
+    const JunctionZones zones(map, routesOf(map));
+    REQUIRE(zones.zoneOf(middle));
+    const JunctionZone& zone = zones.zones()[*zones.zoneOf(middle)];
+    CHECK(zone.radius == kBendZoneRadius);
+    REQUIRE(zone.line.size() == 3);
+    // It reaches along both streets. So the corners there need no other zone.
+    CHECK(lengthOf(sub(zone.line.front(), points[1])) < 1.5F);
+    CHECK(lengthOf(sub(zone.line.back(), points[3])) < 1.5F);
+    CHECK(zones.bendsOf(edgeOf(map, kLoopC, middle)).empty());
+    CHECK(zones.bendsOf(edgeOf(map, middle, kLoopA)).size() == 1); // the sharp corner
+}
+
+TEST_CASE("two cars that meet in an S-bend of small corners take turns, and never touch") {
+    const CityMap map = windingCity(kSBend);
+    const Routes routes = routesOf(map);
+    const std::size_t west = edgeOf(map, kLoopC, kLoopA);
+    const std::size_t east = edgeOf(map, kLoopA, kLoopC);
+    // How far each lane runs to the middle of the S-bend.
+    const std::vector<Vec2>& points = map.roads.back().points;
+    const Vec2 middle = scaled(add(points[4], points[5]), 0.5F);
+    const auto stationOf = [&](std::size_t edge) {
+        const std::vector<PathPoint> path = lanePath(routes, edge);
+        const std::optional<PathProjection> spot = closestOnPath(path, middle);
+        REQUIRE(spot);
+        return spot->distance + routes.trim(edge)->start;
+    };
+    for (const float later : {-6.0F, -4.0F, -2.0F, 0.0F, 2.0F, 4.0F, 6.0F}) {
+        CAPTURE(later);
+        checkTakeTurns(map, {east, stationOf(east) - 35.0F, 1, middle.x + 25.0F},
+                       {west, stationOf(west) - 35.0F - later, 2, middle.x - 25.0F});
+    }
+}
+
 // --- Still cars near a zone (#246) ----------------------------------------------------
 
 namespace {

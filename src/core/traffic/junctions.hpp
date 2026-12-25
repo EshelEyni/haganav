@@ -166,23 +166,42 @@ inline constexpr float kStopLineGap = 4.0F; // meters
 // car on the outer lane cuts the corner toward the inner lane. On a winding
 // street in Rosh HaAyin, two cars that met at a bend touched (#255).
 //
-// So a bend that turns more than kBendZoneDegrees gets a bend zone, if its
-// lane and the lane the other way lie closer than kConflictGap. A bend can
-// be a corner of a lane's line (Lane::points). Its zone is a circle of
-// kBendZoneRadius around the point halfway between the two lanes. A bend
-// can also be a node with only two arms, where one edge ends and the next
-// one begins. Its zone is the same circle around the node. A car's track there
+// So a bend gets a bend zone, if its lane and the lane the other way lie
+// closer than kConflictGap. Its zone reaches kBendZoneRadius around the
+// corners of the bend, halfway between the two lanes. A car's track there
 // conflicts with the track the other way, so the rules let only one way
 // through at a time. A car waits at its stop line while a car comes through
 // the bend the other way, as a driver does at a bend of a narrow street.
 // Cars on the same lane follow each other through, as at a junction.
 //
+// What is a bend? One sharp corner of a lane's line (Lane::points) is one.
+// But a map often draws a bend as many small corners, a few meters apart.
+// No single corner is sharp, and yet four of them turn the street 60 degrees.
+// Two cars crashed at a bend like that (#274). So a bend is a run of corners.
+// - Add up the turns of the run. The turns have a sign: a turn to the left
+//   takes back a turn to the right. A line that only wobbles is no bend.
+// - Take off kBendEasyTurn for each meter from the first corner of the run
+//   to the last one. A car can follow a wide curve closely all the way
+//   round, and two cars pass each other there without trouble.
+// - It is a bend if more than kBendZoneDegrees are left. For one corner
+//   alone, nothing is taken off.
+// Two bends whose zones would overlap get one zone. That matters where a
+// street turns one way and then the other, an S-bend. Between its two halves,
+// a car swings wide from the first one and is not back on its line yet. If
+// each half had its own zone, a car would wait right there. So the zone of a
+// long bend is not a circle. It runs along a line, JunctionZone::line, as the
+// zone of a tight stretch does (see below).
+//
+// A bend can also run through a node with only two arms, where one edge ends
+// and the next one begins. The node is then one more corner of the run. The
+// zone belongs to that node, and it reaches into both lanes.
+//
 // A bend zone sits in the same list as the junction zones. So everything
 // that keeps away from a junction zone keeps away from a bend zone too:
 // - No new AI car appears within kStopLineGap plus half a car of the zone,
-//   14.2 m from a bend's center (see Traffic::spawn()).
-// - A detour that runs within half a car of the zone, 10.2 m from a bend's
-//   center, must take its turn there (#246). That holds for a detour round
+//   14.2 m from the bend's corners (see Traffic::spawn()).
+// - A detour that runs within half a car of the zone, 10.2 m from the bend's
+//   corners, must take its turn there (#246). That holds for a detour round
 //   a still car, and for one that brings a stranded car back to its lane.
 //   The car waits where it stands, asks with the track of its detour, and
 //   drives only once the rules let it in (see kDetourTurnLine in
@@ -198,14 +217,21 @@ inline constexpr float kStopLineGap = 4.0F; // meters
 // A corner inside a junction zone, or inside the zone of a bend at a node,
 // gets no bend zone of its own: that zone already makes the cars take turns.
 //
-// Why 20 degrees: a car that steers round a bend is a few degrees off its
+// Why 15 degrees: a car that steers round a bend is a few degrees off its
 // line for a moment. At 6 degrees, the front corner of a 4.4 m car sits
 // 2.2 m * sin(6 degrees), about 0.23 m, to the side. That is half the
-// 0.45 m of room, so two such cars touch. In headless runs of Rosh HaAyin,
-// a 30 degree limit still let cars touch at milder bends. 20 degrees did
-// not, and it adds about half as many zones as 15 degrees.
+// 0.45 m of room, so two such cars touch.
+//
+// Both numbers were measured in Rosh HaAyin (#274): 326 runs, and how far
+// the cars reached past the middle of the narrow streets. Where a street
+// turned 15 to 30 degrees over 12 m in a smooth curve, two cars lost all of
+// their room in less than 1% of the cases. At one corner of 15 to 20
+// degrees, it was 5 to 7%. So the length of a bend must count, too. These
+// two numbers catch nearly every spot where cars usually lose their room,
+// and the zones cover 12% of the lanes. With 15 degrees over any 12 m, it
+// was 14%, and one smooth curve got a zone of 120 m.
 inline constexpr float kBendZoneDegrees = 15.0F;
-inline constexpr float kBendEasyTurn = 2.0F; // degrees per meter
+inline constexpr float kBendEasyTurn = 2.0F; // degrees per meter of the bend
 // A car that leaves a sharp bend is still off its line for a while. It
 // cannot turn as tightly as a 90 degree corner of its path asks, so it runs
 // wide and then swings back. In a test, a car that turned right at such a
@@ -272,8 +298,9 @@ struct JunctionZone {
     int topRank = 0;
     // True where two cars that meet have no room to pass (kTightLaneGap).
     bool tight = false;
-    // The zone of a tight stretch reaches `radius` around this line. Empty
-    // for every other zone: a circle around the center.
+    // The zone of a tight stretch, or of a bend with more than one corner,
+    // reaches `radius` around this line. Empty for every other zone: a
+    // circle around the center.
     std::vector<Vec2> line;
 };
 
@@ -322,8 +349,9 @@ private:
     // Gives a zone to each node without one where a turn is tight.
     void addTightTurns(const CityMap& map, const Routes& routes);
     // Gives the lane of edge `e` and the lane the other way their tight
-    // zones and their bend zones. `corners` are the middles of the lane's
-    // narrow bends, in driving order.
+    // zones and their bend zones. `bends` are the lane's narrow bends, in
+    // driving order. Each one holds the points halfway between the two lanes
+    // at its corners.
     void addLaneZones(const Routes& routes, std::size_t e,
                       std::span<const std::vector<Vec2>> bends);
 
