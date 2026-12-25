@@ -749,6 +749,9 @@ void Traffic::judgeJunctions(const PhysicsWorld& physics, const Cars& cars,
              .committed = isCommitted(pass),
              .near = at.place == 0 || zones_.zones()[at.zone].noPassing() ||
                      nearZone(toZoneLine, car.speed),
+             // As of the last step. See "Queues" in junctions.hpp.
+             .waitsFor = zones_.zones()[at.zone].noPassing() ? std::nullopt : slot.waitCar,
+             .later = car.groupZones().subspan(at.place + 1),
              .inside = car.rear >= trackFrom,
              .askedAt = pass.askedAt,
              .stoodAtLine = pass.stoodAtLine,
