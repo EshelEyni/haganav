@@ -818,7 +818,9 @@ Traffic::GroupAhead Traffic::groupAhead(const TrafficAgent& agent, std::span<con
 }
 
 bool Traffic::waitsForTurn(const Slot& slot, const CarStep& car) {
-    if (!slot.detour || slot.detour->backingUp() || slot.detour->zones.empty() || car.group == 0) {
+    // `before` is only there while the car waits. A car that drives its
+    // detour may see one of the zones again later, on a small block.
+    if (!slot.detour || !slot.detour->before || slot.detour->backingUp() || car.group == 0) {
         return false;
     }
     // A car that committed to its group has its turn already. notePass()
@@ -833,12 +835,14 @@ bool Traffic::waitsForTurn(const Slot& slot, const CarStep& car) {
 }
 
 bool Traffic::pastDetourZones(const Slot& slot, const CarStep& car) {
-    if (!slot.detour || !slot.agent || !slot.agent->detourEnd) {
+    if (!slot.detour || !slot.agent || !slot.agent->detourEnd || waitsForTurn(slot, car)) {
         return false;
     }
     // The route may come back to the same zone later, round a small block.
-    // That visit is no part of the detour, so it does not count.
-    const float end = *slot.agent->detourEnd;
+    // That visit is no part of the detour, so it does not count. A detour
+    // can end just before a zone and still run into it: the car's front
+    // reaches half a car farther than its center (see clearDetour()).
+    const float end = *slot.agent->detourEnd + kCarHalfSize.x;
     return std::ranges::none_of(car.zones, [&slot, end](const ZonePass& pass) {
         return pass.crossing.in < end &&
                std::ranges::find(slot.detour->zones, pass.zone) != slot.detour->zones.end();
