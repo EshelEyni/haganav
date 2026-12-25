@@ -205,7 +205,6 @@ const Vec2 kLoopCorner{-kLoopHalf, kLoopHalf};
 
 enum LoopNode : std::size_t { kLoopA, kLoopB, kLoopC };
 
-//
 // `places` are the spots of kLoopA, kLoopB and kLoopC.
 CityMap loopCity(float width, const std::vector<Vec2>& corners = {kLoopCorner}, bool walls = false,
                  const std::array<Vec2, 3>& places = {Vec2{-kLoopHalf, -kLoopHalf},
@@ -1693,12 +1692,24 @@ TEST_CASE("a car parked just past a junction exit does not hold the queue for go
 }
 
 TEST_CASE("a car that waits for its turn to pass gives the pass up when its way out fills") {
-    // As in the first test, a still car stands 5 m before the junction.
+    // As in the first test, a still car stands before the junction.
     // The car behind it plans its way around, and waits for its turn in
     // the zone. A car from the north is minor, so it stands 1 s first.
     // In that second, still cars fill every way out of the junction. The
     // car can no longer take its turn, so it gives the detour up, and frees
     // the other lane. Once the way out is free again, it passes.
+    //
+    // With the still car 12.5 m before the junction, the detour ends just
+    // before the zone. The car's front still reaches into the zone there. So
+    // the car needs its turn too, and it must give the detour up as well.
+    float gap = 0.0F;
+    SUBCASE("the detour ends in the zone") {
+        gap = 5.0F;
+    }
+    SUBCASE("the detour ends just before the zone") {
+        gap = 12.5F;
+    }
+    CAPTURE(gap);
     const CityMap map = crossCity(true, true);
     const Routes routes = routesOf(map);
     const JunctionZones zones(map, routes);
@@ -1707,12 +1718,12 @@ TEST_CASE("a car that waits for its turn to pass gives the pass up when its way 
     quiet(world);
     const std::vector<std::size_t> parked = parkedCars(world, 4);
     const std::size_t still = parked[0];
-    const Vec2 stillAt = northOfZone(routes, map, center, 5.0F);
+    const Vec2 stillAt = northOfZone(routes, map, center, gap);
     world.placeCar(still, stillAt, kHeadSouth);
 
     const std::size_t edge = edgeOf(map, kNorth, kCenter);
     const std::optional<std::size_t> car =
-        world.startTrafficCar(edge, stationBeforeLine(routes, center, edge, 30.0F), 1);
+        world.startTrafficCar(edge, stationBeforeLine(routes, center, edge, 32.0F), 1);
     REQUIRE(car);
     bool waiting = false;
     for (int step = 0; step < 15 * kSimHz && !waiting; ++step) {
