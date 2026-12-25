@@ -653,7 +653,8 @@ std::vector<ZoneVerdict> judgeZone(std::span<const ZoneCar> cars) {
         const auto blocksK = [&](std::size_t other) {
             const ZoneCar& o = cars[other];
             // A committed car that is still far gets there later. The gap
-            // rule keeps it behind a car that went in clearly before it.
+            // rule keeps it behind a car that went in clearly before it. If
+            // it stands, it still counts as if it drove off now.
             if (o.committed && !o.near && clearlyFirst(car, o)) {
                 return false;
             }
@@ -709,17 +710,29 @@ std::vector<ZoneVerdict> judgeZone(std::span<const ZoneCar> cars) {
 
 // --- One car's pass through a group -----------------------------------------------
 
+namespace {
+
+// True if a committed car gives its commit up: it has stood for a moment,
+// and it stands in nobody's way (see "The rules" in the header).
+bool givesCommitUp(const JunctionPass& pass, const PassView& view) {
+    return pass.standSteps > kStartOffSteps && !pass.pastFirst && !view.detour &&
+           view.toLine > -kStopLineGap;
+}
+
+} // namespace
+
 void notePass(JunctionPass& pass, const PassView& view, std::uint64_t step) {
     if (view.group.empty()) {
         pass = {};
         return;
     }
     const std::size_t first = view.group.front().zone;
-    if (isCommitted(pass) && !view.detour && view.toLine > 0.0F && view.speed <= kCarStopSpeed) {
-        // It stands before its stop line, so it can still wait there. The
-        // rules judge it again (see "The rules" in the header).
-        pass.committedTo.clear();
-        pass.zone = first;
+    if (isCommitted(pass)) {
+        pass.pastFirst = pass.pastFirst || pass.zone != first;
+        pass.standSteps = view.speed <= kCarStopSpeed ? pass.standSteps + 1 : 0;
+        if (givesCommitUp(pass, view)) {
+            pass.committedTo.clear(); // it still asks, so the rules judge it again
+        }
     }
     if (isCommitted(pass) && std::ranges::find(pass.committedTo, first) != pass.committedTo.end()) {
         // Still on its way through the zones it committed to. Its group may
@@ -768,6 +781,7 @@ bool takeVerdict(JunctionPass& pass, std::span<const ZonePass> group, bool mayEn
     for (const ZonePass& p : group) {
         pass.committedTo.push_back(p.zone);
     }
+    pass.standSteps = 0;
     if (byWatchdog && !pass.timedOut) {
         pass.timedOut = true;
         return true;

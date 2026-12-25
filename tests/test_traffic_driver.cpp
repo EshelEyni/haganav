@@ -570,7 +570,7 @@ TEST_CASE("secondsAlongPath counts with the engine, the speed caps and the brake
     // A car that comes to it too fast brakes first. So it is there sooner
     // than one that drives at the cap, but it does not slow down at once.
     const float tooFast = secondsAlongPath(ring, pathStations(ring), stretch, kCitySpeed);
-    CHECK(tooFast < 6.0F);
+    CHECK(tooFast < 4.5F);
     CHECK(tooFast > cruising);
 
     // A lower cap at the end of the stretch slows the car down before it.
