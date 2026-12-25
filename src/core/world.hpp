@@ -397,6 +397,10 @@ private:
     //    a car knocked one of them down.
     void stepMovers(Vec2 walk, bool run, DriveInput drive);
 
+    // Right after the physics step: stops each car at the pedestrians and at
+    // the player on foot, where Box2D missed them (see Cars::stopAtPeople()).
+    void stopCarsAtPeople();
+
     // The AI traffic, before the physics step: AI cars leave and appear
     // around the camera focus, and each one's agent adds its input to
     // `drivers`. Does nothing in the test scene.

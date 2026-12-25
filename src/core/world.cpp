@@ -416,7 +416,12 @@ void World::stepMovers(Vec2 walk, bool run, DriveInput drive) {
     physics_.step(kStep);
 
     // --- After the physics step: each mover reads where it went. ---
+    // The order of these two matters. afterStep() moves a car out of a wall
+    // it sank into, and that can move it into a person on its other side.
+    // stopCarsAtPeople() then stops it at them. The other way around, nothing
+    // would look at the people after the car was moved out of the wall.
     cars_.afterStep(physics_);
+    stopCarsAtPeople();
     if (pedestrians_) {
         // Where each car went, but with the velocity it had in the step. It
         // hit anyone at that speed. Box2D may have slowed it in the hit.
@@ -442,6 +447,20 @@ void World::stepMovers(Vec2 walk, bool run, DriveInput drive) {
     } else {
         walkPlayer(pushBefore);
     }
+}
+
+void World::stopCarsAtPeople() {
+    std::vector<Cars::Person> people;
+    if (pedestrians_) {
+        for (const Vec2 at : pedestrians_->bodyPlaces(physics_)) {
+            people.push_back({.center = at, .radius = kPedestrianRadius});
+        }
+    }
+    // The player in a car is that car, so only the player on foot counts.
+    if (!playerCar_) {
+        people.push_back({.center = physics_.position(player_), .radius = kPlayerRadius});
+    }
+    cars_.stopAtPeople(physics_, people);
 }
 
 void World::driveTraffic(std::vector<Cars::Driver>& drivers) {

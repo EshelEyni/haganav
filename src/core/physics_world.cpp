@@ -410,6 +410,14 @@ float PhysicsWorld::pushOutOfSolids(b2BodyId body, float allowedSink, float maxM
     return moved;
 }
 
+// Not const, for the same reason as setVelocity() above.
+// NOLINTNEXTLINE(readability-make-member-function-const)
+void PhysicsWorld::moveKeepingSpeed(b2BodyId body, Vec2 position, float heading) {
+    if (owns(body) && isFinite(position) && std::isfinite(heading)) {
+        b2Body_SetTransform(body, toB2(position), rotationFrom(heading));
+    }
+}
+
 bool PhysicsWorld::owns(b2BodyId body) const {
     if (!b2Body_IsValid(body)) {
         return false;

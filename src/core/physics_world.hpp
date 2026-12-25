@@ -211,6 +211,10 @@ public:
     // Not const, for the same reason as setVelocity().
     float pushOutOfSolids(b2BodyId body, float allowedSink, float maxMove);
 
+    // Moves a body like teleport(), but it keeps its speed and its turning.
+    // Cars::stopAtPeople() uses it to end a car's step a little earlier.
+    void moveKeepingSpeed(b2BodyId body, Vec2 position, float heading);
+
     // Position and velocity of a body. A body that is not in this world
     // gives NaN values, which the world invariants report.
     [[nodiscard]] Vec2 position(b2BodyId body) const;
