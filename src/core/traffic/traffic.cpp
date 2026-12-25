@@ -1563,6 +1563,18 @@ std::optional<Obstacle> Traffic::sweepBlocker(const Slot& slot, const PhysicsWor
 bool Traffic::fitsWholeWay(const Slot& slot, const PhysicsWorld& physics, const Cars& cars,
                            const TrafficSurroundings& around, const SolidTest& touchesSolid,
                            Sweep whole) {
+    whole.distance += kDetourEndSweep;
+    // The same boxes as in sweepBlocker(): does the car keep to its path?
+    PathRange search{.from = whole.along - kSearchBehind, .to = whole.along + kSearchAhead};
+    for (const TurnedBox& box :
+         sweptBoxes(whole.path, whole.position, whole.heading, search, whole.distance)) {
+        const std::optional<PathProjection> here = closestOnPath(whole.path, box.center, search);
+        // "Not within" on purpose: a NaN counts as too far.
+        if (!here || !(std::abs(here->lateralError) <= kMaxDetourSwing)) {
+            return false;
+        }
+        search = {.from = here->distance - kSweepStep, .to = here->distance + (2.0F * kSweepStep)};
+    }
     whole.gap = kDetourSweepGap;
     whole.skip = kDetourStartSweep; // the start has its own check
     whole.onlyStill = true;

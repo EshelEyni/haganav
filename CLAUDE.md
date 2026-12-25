@@ -278,6 +278,8 @@ A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` ru
     It drives only once the rules let it in, so no other car is in the zone with it.
     A held car may plan a detour too. A car that rule 2 holds because a still car stands on its way out drives around that car.
     A detour into a zone needs room on its way out (rule 2). If its way out fills while it waits, the car gives the detour up.
+    Before a car starts a detour, a forecast of its whole way must fit past everything that stands still for good.
+    The forecast may also stray at most `kMaxDetourSwing` (0.9 m) from the path. The real car swings wider (#277).
   From the default start, a run of a full cycle must touch a wall on foot and drive a car.
   Otherwise it fails with "the player never touched a solid in a full script cycle"
   or "the player never drove in a full script cycle". In a city with AI lanes, it must also see an AI car,

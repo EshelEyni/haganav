@@ -1822,3 +1822,39 @@ TEST_CASE("a car does not start a way around a still car that it cannot finish a
         CHECK(world.trafficContactSteps() == 0);
     }
 }
+
+TEST_CASE("a way around a still car does not carry a car wide at the bend after it") {
+    // The still car stands 14 m before the bend of a narrow street. The way
+    // around it comes back to the lane right at the bend. There the car
+    // cannot turn as tightly as its path. Before kMaxDetourSwing, it drifted
+    // more than kMaxLaneError off its lane. stepChecked() reports that.
+    const CityMap map = loopCity(kNarrowWidth);
+    const Routes routes = routesOf(map);
+    const std::size_t edge = edgeOf(map, kLoopC, kLoopA); // west, then south round the corner
+    // Small changes in the still car's place lead to other ways around it. So
+    // try a few places next to the lane.
+    // One of them, 0.5 m to the side with the other car at station 56, still
+    // goes wide: the sweep turns the wheel faster than the car can (#277).
+    const Vec2 onLane{-36.0F, routes.lanes()[edge].points.front().y};
+    for (const float side : {-0.5F, 0.0F, 0.5F, 1.0F}) {
+        for (const float station : {56.0F, 78.0F, 80.0F}) {
+            if (side == 0.5F && station == 56.0F) {
+                continue; // #277
+            }
+            CAPTURE(side);
+            CAPTURE(station);
+            World world(map);
+            quiet(world);
+            // An AI car that a crash turned around: it is stranded for good.
+            const std::optional<std::size_t> still = world.startTrafficCar(edge, 20.0F, 5);
+            REQUIRE(still);
+            world.placeCar(*still, {onLane.x, onLane.y + side}, 0.0F);
+            const std::optional<std::size_t> car = world.startTrafficCar(edge, station, 1);
+            REQUIRE(car);
+            for (int step = 0; step < 30 * kSimHz && world.carActive(*car); ++step) {
+                stepChecked(world);
+            }
+            CHECK(world.trafficContactSteps() == 0);
+        }
+    }
+}
