@@ -517,6 +517,68 @@ TEST_CASE("solidsNear finds static shapes next to a circle, and skips bodies tha
     CHECK(physics.solidsNear({4.52F, 0.0F}, kRadius, kNaN).empty());
 }
 
+TEST_CASE("pushOutOfSolids moves a sunk car out the short way, and nothing else") {
+    // A wall whose west face is at x = 5, and a trunk on the open ground.
+    PhysicsWorld physics;
+    const b2BodyId solids = physics.addStaticBody();
+    REQUIRE(physics.addBoxShape(solids, {10.0F, 0.0F}, {5.0F, 20.0F}));
+    REQUIRE(physics.addCircleShape(solids, {-20.0F, 0.0F}, 0.3F, kPropCategory));
+    // A car whose nose is `sink` meters inside the wall. It gets no speed,
+    // so the step only makes the contact and pushes a little by itself.
+    const auto carInWall = [&physics](float sink) {
+        const b2BodyId car = physics.addCarBody({5.0F - kCarHalfSize.x + sink, 0.0F}, 0.0F,
+                                                kCarHalfSize, kCarDensity, true);
+        physics.step(kStep);
+        return car;
+    };
+    // How deep the car's deepest corner is. The step also turns the car a
+    // little, because Box2D pushes at one corner and then at the other.
+    const auto sinkOf = [&physics](b2BodyId car) {
+        const float heading = physics.heading(car);
+        return physics.position(car).x + (kCarHalfSize.x * std::cos(heading)) +
+               (kCarHalfSize.y * std::abs(std::sin(heading))) - 5.0F;
+    };
+
+    const b2BodyId car = carInWall(0.2F);
+    const float before = sinkOf(car);
+    REQUIRE(before > 0.1F);
+    const Vec2 velocity = physics.velocity(car);
+    const float heading = physics.heading(car);
+    // At most maxMove at a time.
+    CHECK(physics.pushOutOfSolids(car, 0.01F, 0.05F) == doctest::Approx(0.05F));
+    CHECK(sinkOf(car) == doctest::Approx(before - 0.05F).epsilon(0.001));
+    // Then all the way to the allowed sink, straight out of the wall.
+    CHECK(physics.pushOutOfSolids(car, 0.01F, 1.0F) ==
+          doctest::Approx(before - 0.06F).epsilon(0.001));
+    CHECK(sinkOf(car) == doctest::Approx(0.01F).epsilon(0.01));
+    CHECK(std::abs(physics.position(car).y) < 0.001F);
+    // It changes the place, and nothing else.
+    CHECK(physics.velocity(car).x == velocity.x);
+    CHECK(physics.velocity(car).y == velocity.y);
+    CHECK(physics.heading(car) == heading);
+    // Now there is nothing left to do.
+    CHECK(physics.pushOutOfSolids(car, 0.02F, 1.0F) == 0.0F);
+
+    // A car over a trunk, and a car that touches another car, stay put.
+    const b2BodyId overTrunk =
+        physics.addCarBody({-20.0F, 0.0F}, 0.0F, kCarHalfSize, kCarDensity, true);
+    const b2BodyId touching =
+        physics.addCarBody({-20.0F, 1.7F}, 0.0F, kCarHalfSize, kCarDensity, true);
+    physics.step(kStep);
+    REQUIRE(physics.touchesAnything(overTrunk));
+    CHECK(physics.pushOutOfSolids(overTrunk, 0.0F, 1.0F) == 0.0F);
+    CHECK(physics.pushOutOfSolids(touching, 0.0F, 1.0F) == 0.0F);
+
+    // Bad numbers, a round body and a body from nowhere do nothing.
+    CHECK(physics.pushOutOfSolids(car, kNaN, 1.0F) == 0.0F);
+    CHECK(physics.pushOutOfSolids(car, 0.0F, kNaN) == 0.0F);
+    CHECK(physics.pushOutOfSolids(b2_nullBodyId, 0.0F, 1.0F) == 0.0F);
+    const b2BodyId person = physics.addDynamicCircle({4.6F, 10.0F}, 0.45F);
+    physics.step(kStep);
+    REQUIRE(physics.touchesAnything(person));
+    CHECK(physics.pushOutOfSolids(person, 0.0F, 1.0F) == 0.0F);
+}
+
 TEST_CASE("kSolidLookout reaches past the distance where Box2D makes a contact") {
     // Box2D's contact distance is a macro that reads a global, so it is not
     // known while the code compiles. A static_assert cannot check this.

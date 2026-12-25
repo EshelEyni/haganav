@@ -515,7 +515,7 @@ void Cars::beforeStep(PhysicsWorld& physics, float dt, std::span<const Driver> d
     }
 }
 
-void Cars::afterStep(const PhysicsWorld& physics) {
+void Cars::afterStep(PhysicsWorld& physics) {
     awake_.clear();
     for (const BodyMove& move : physics.movedBodies()) {
         const std::optional<std::size_t> i = indexOf(move.body);
@@ -530,6 +530,11 @@ void Cars::afterStep(const PhysicsWorld& physics) {
         }
         car.position = move.position;
         car.heading = move.heading;
+        // Box2D made its list of moves inside the step, so the list does not
+        // know about this push. Ask the body where it is now.
+        if (physics.pushOutOfSolids(car.body, kCarMaxSink, kCarMaxPushOut) > 0.0F) {
+            car.position = physics.position(car.body);
+        }
         if (!move.fellAsleep) {
             awake_.push_back(*i);
         }

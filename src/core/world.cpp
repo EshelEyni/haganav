@@ -416,6 +416,10 @@ void World::stepMovers(Vec2 walk, bool run, DriveInput drive) {
     physics_.step(kStep);
 
     // --- After the physics step: each mover reads where it went. ---
+    // The order of these two matters. afterStep() moves a car out of a wall
+    // it sank into, and that can move it into a person on its other side.
+    // stopCarsAtPeople() then stops it at them. The other way around, nothing
+    // would look at the people after the car was moved out of the wall.
     cars_.afterStep(physics_);
     stopCarsAtPeople();
     if (pedestrians_) {
