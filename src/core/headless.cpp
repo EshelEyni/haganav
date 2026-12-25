@@ -3,6 +3,7 @@
 #include "core/cars.hpp"
 #include "core/fixed_timestep.hpp"
 #include "core/player.hpp"
+#include "core/seek_route.hpp"
 
 #include <algorithm>
 #include <array>
@@ -91,16 +92,29 @@ std::optional<std::size_t> nearestCar(const World& world, Vec2 point) {
     return best;
 }
 
-// The seek: run straight at the nearest parked car's center. The car's side stops
-// the player, and there the car is in range. Press E as soon as any car is
-// within kEnterRange. The game then puts the player in the closest car,
-// which may be another one than the target.
+// Where the seek runs to: along the shortest free way to a parked car. If
+// no car has one, run straight at the nearest car anyway. That may end at a
+// wall, but it may also reach a spot with a free way.
+// std::nullopt if the world has no parked car.
+std::optional<Vec2> seekPoint(const World& world, Vec2 from) {
+    if (const std::optional<Vec2> point = nextSeekPoint(world, from)) {
+        return point;
+    }
+    if (const std::optional<std::size_t> car = nearestCar(world, from)) {
+        return world.carPosition(*car);
+    }
+    return std::nullopt;
+}
+
+// The seek: run to a parked car. The car's side stops the player, and there
+// the car is in range. Press E as soon as any car is within kEnterRange.
+// The game then puts the player in the closest car, which may be another
+// one than the target.
 InputState seekInput(const World& world) {
     InputState input;
     const Vec2 at = world.playerPosition();
-    if (const std::optional<std::size_t> car = nearestCar(world, at)) {
-        const Vec2 target = world.carPosition(*car);
-        const Vec2 toward{target.x - at.x, target.y - at.y};
+    if (const std::optional<Vec2> target = seekPoint(world, at)) {
+        const Vec2 toward{target->x - at.x, target->y - at.y};
         const float length = std::hypot(toward.x, toward.y);
         // "Greater than zero" is false for zero and for NaN. Then the player
         // stands still instead of dividing by zero.

@@ -70,9 +70,12 @@ inline constexpr std::uint64_t kScriptCycleFrames =
 //    - run one way for 3 s, then back for 3 s. The way turns each cycle:
 //      north, west, south, then east. In most places one of them pushes the
 //      player into a building or the city edge for a while.
-// 2. Seek, 6 s: run straight toward the nearest parked car. Press E (get
-//    in) once a car is within kEnterRange. E never takes a car with an AI
-//    driver, so the seek ignores the AI cars. A player who gets in early
+// 2. Seek, 6 s: run to a parked car by the shortest free way, around
+//    buildings, walls, trees and AI cars that stand still (see
+//    nextSeekPoint() in seek_route.hpp). If no car has a free way within
+//    kSeekReach, run straight at the nearest parked car. Press E (get in)
+//    once a car is within kEnterRange. E never takes a car with an AI
+//    driver, so the seek never runs to one. A player who gets in early
 //    waits in the car, with no pedal down, until the drive starts.
 // 3. Drive, 10 s: full throttle, then a hard right turn at speed (the car
 //    slides), then 1 s more of that turn with the handbrake (the car
@@ -84,9 +87,10 @@ inline constexpr std::uint64_t kScriptCycleFrames =
 //    car is faster than kMaxExitSpeed, so the player gets out as soon as the
 //    car is slow enough. Once out, the player stands still.
 // It also zooms in or out once every few seconds.
-// The script reads the world: is the player in a car, and where are the
-// cars? It never changes the world. The world itself is deterministic, so
-// the same run always gives the same input.
+// The script reads the world: is the player in a car, where are the cars,
+// and what is in the way? It never changes the world, and it remembers
+// nothing between two frames. The world itself is deterministic, so the
+// same run always gives the same input.
 [[nodiscard]] InputState scriptedInput(std::uint64_t frame, const World& world);
 
 // How close the player must come to a solid for a frame to count as a wall
