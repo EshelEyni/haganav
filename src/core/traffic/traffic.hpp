@@ -642,6 +642,8 @@ private:
         [[nodiscard]] std::span<const ZonePass> groupZones() const {
             return std::span(zones).first(group);
         }
+        // Where the car leaves its group, meters along its path.
+        [[nodiscard]] float groupOut() const { return zones[group - 1].crossing.out; }
     };
 
     // The lines where cars may appear: the lane of each edge of
@@ -698,6 +700,18 @@ private:
                                                      const TrafficSurroundings& around,
                                                      std::span<const PathPoint> path,
                                                      const WayThrough& way);
+    // True if the group of `car` holds a zone where cars have no room to
+    // pass. False if it has no group.
+    [[nodiscard]] bool noPassingIn(const CarStep& car) const;
+    // The AI cars ahead of the car in `slot` on its way, up to `limit`
+    // meters along its path, the nearest first: their places in slots_.
+    [[nodiscard]] std::vector<std::size_t> aheadOnWay(const Slot& slot, const Cars& cars,
+                                                      const CarStep& car, float limit) const;
+    // The nearest car ahead, if the cars ahead leave no room to wait between
+    // the group of the car in `slot` and the next zone (see "Room to wait" in
+    // junctions.hpp). std::nullopt if there is room.
+    [[nodiscard]] std::optional<Obstacle> queueBlocker(const Slot& slot, const Cars& cars,
+                                                       const CarStep& car) const;
     // The first group of zones (groupSize()) of a car on `agent`'s route
     // that drives `path`, with its center `along` meters along it. A detour
     // looks at the group along its moved path. The zones are empty if there

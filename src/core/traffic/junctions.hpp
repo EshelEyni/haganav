@@ -77,6 +77,8 @@
 //    walks across will be gone by the time the car gets there. The way
 //    starts at the zone's edge. A car that a push left past that edge has
 //    only the way ahead of its front bumper left (#265).
+//    Where cars have no room to pass, it also needs room to wait past its
+//    group (see "Room to wait" below).
 // 3. Main roads first. A car on a minor arm (its road ranks below the
 //    zone's biggest road, as for the painted stop lines in
 //    street_details.hpp) must first stand still at its stop line for
@@ -93,6 +95,24 @@
 // kComfortBrake "commits". A committed car never stops for these rules
 // again until it has left its group. Only the gap rule can stop it there.
 //
+// --- Room to wait ---
+// Take two narrow bends on one street, with room for one car between them.
+// Two cars follow each other through the first bend. The first one has to
+// wait at the second bend, for a car that comes the other way. The second
+// one stops behind it, still in the first bend. If the same happens from
+// the other side, the four cars wait for each other for good.
+//
+// So a car goes into a bend zone or a tight zone only if it can come out of
+// it again. Every car ahead of it may have to wait at the next zone. Behind
+// them all, there must be room for this car between its group and the next
+// zone (see roomToWait()). Otherwise it waits at its own stop line, as if a
+// car stood on its way out (rule 2). A car ahead that has committed to the
+// next zone drives on, so it needs no room.
+//
+// This counts the cars. So it holds for a long gap as well as a short one,
+// and for any number of cars. A gap with no room for one car makes a group
+// instead. A car looks for the next zone up to about kMaxGroupAhead ahead.
+//
 // --- The watchdog ---
 // Main roads first could keep a minor car waiting forever on a busy road.
 // So a minor car that has asked for kJunctionWatchdogSteps stops giving way
@@ -108,6 +128,10 @@
 // waits away. Rule 3 waits for a main-road car that is coming. It soon
 // asks, and it is then ahead of every minor car in the line. What is left
 // is rule 2, a full exit, which only clears when the cars ahead drive on.
+// Where cars have no room to pass, those cars wait past the zone, so a car
+// that comes the other way can still get out ("Room to wait" above). That
+// does not hold for two plain junctions close together on a narrow street.
+// Cars can still lock up there (#300).
 // A car that stands still for good never drives on. So a car that rule 2
 // holds for such a car drives around it, in its turn (#246, see
 // kDetourTurnLine in traffic.hpp).
@@ -126,6 +150,7 @@
 #include "core/map/prop_geometry.hpp"
 #include "core/math.hpp"
 #include "core/traffic/agent.hpp"
+#include "core/traffic/gap.hpp"
 #include "core/traffic/path.hpp"
 #include "core/traffic/routes.hpp"
 
@@ -166,23 +191,46 @@ inline constexpr float kStopLineGap = 4.0F; // meters
 // car on the outer lane cuts the corner toward the inner lane. On a winding
 // street in Rosh HaAyin, two cars that met at a bend touched (#255).
 //
-// So a bend that turns more than kBendZoneDegrees gets a bend zone, if its
-// lane and the lane the other way lie closer than kConflictGap. A bend can
-// be a corner of a lane's line (Lane::points). Its zone is a circle of
-// kBendZoneRadius around the point halfway between the two lanes. A bend
-// can also be a node with only two arms, where one edge ends and the next
-// one begins. Its zone is the same circle around the node. A car's track there
+// So a bend gets a bend zone, if its lane and the lane the other way lie
+// closer than kConflictGap. Its zone reaches kBendZoneRadius around the
+// corners of the bend, halfway between the two lanes. A car's track there
 // conflicts with the track the other way, so the rules let only one way
 // through at a time. A car waits at its stop line while a car comes through
 // the bend the other way, as a driver does at a bend of a narrow street.
 // Cars on the same lane follow each other through, as at a junction.
 //
+// What is a bend? One sharp corner of a lane's line (Lane::points) is one.
+// But a map often draws a bend as many small corners, a few meters apart.
+// No single corner is sharp, and yet four of them turn the street 60 degrees.
+// Two cars crashed at a bend like that (#274). So a bend is a run of corners.
+// - Add up the turns of the run. The turns have a sign: a turn to the left
+//   takes back a turn to the right. A line that only wobbles is no bend.
+// - Take off kBendEasyTurn for each meter from the first corner of the run
+//   to the last one. A car can follow a wide curve closely all the way
+//   round, and two cars pass each other there without trouble.
+// - It is a bend if more than kBendZoneDegrees are left. For one corner
+//   alone, nothing is taken off.
+// Two bends of one street whose zones would overlap get one zone. That
+// matters where a street turns one way and then the other, an S-bend.
+// Between its two halves, a car swings wide from the first one and is not
+// back on its line yet. If each half had its own zone, a car would wait
+// right there. So the zone of a long bend is not a circle. It runs along a
+// line, JunctionZone::line, as the zone of a tight stretch does (see below).
+// A bend at a node can still overlap a bend farther along the street. Those
+// two zones make one group, so no car waits between them either.
+//
+// A bend can also run through a node with only two arms, where one edge ends
+// and the next one begins. The node is then one more corner of the run. The
+// zone belongs to that node, and it reaches into both lanes. It leaves out
+// the corners of a street that is wide enough to pass. A bend that runs
+// through two such nodes can still be missed.
+//
 // A bend zone sits in the same list as the junction zones. So everything
 // that keeps away from a junction zone keeps away from a bend zone too:
 // - No new AI car appears within kStopLineGap plus half a car of the zone,
-//   14.2 m from a bend's center (see Traffic::spawn()).
-// - A detour that runs within half a car of the zone, 10.2 m from a bend's
-//   center, must take its turn there (#246). That holds for a detour round
+//   14.2 m from the bend's corners (see Traffic::spawn()).
+// - A detour that runs within half a car of the zone, 10.2 m from the bend's
+//   corners, must take its turn there (#246). That holds for a detour round
 //   a still car, and for one that brings a stranded car back to its lane.
 //   The car waits where it stands, asks with the track of its detour, and
 //   drives only once the rules let it in (see kDetourTurnLine in
@@ -198,13 +246,21 @@ inline constexpr float kStopLineGap = 4.0F; // meters
 // A corner inside a junction zone, or inside the zone of a bend at a node,
 // gets no bend zone of its own: that zone already makes the cars take turns.
 //
-// Why 20 degrees: a car that steers round a bend is a few degrees off its
+// Why 15 degrees: a car that steers round a bend is a few degrees off its
 // line for a moment. At 6 degrees, the front corner of a 4.4 m car sits
 // 2.2 m * sin(6 degrees), about 0.23 m, to the side. That is half the
-// 0.45 m of room, so two such cars touch. In headless runs of Rosh HaAyin,
-// a 30 degree limit still let cars touch at milder bends. 20 degrees did
-// not, and it adds about half as many zones as 15 degrees.
-inline constexpr float kBendZoneDegrees = 20.0F;
+// 0.45 m of room, so two such cars touch.
+//
+// Both numbers were measured in Rosh HaAyin (#274): 326 runs, and how far
+// the cars reached past the middle of the narrow streets. Where a street
+// turned 15 to 30 degrees over 12 m in a smooth curve, two cars lost all of
+// their room in less than 1% of the cases. At one corner of 15 to 20
+// degrees, it was 5 to 7%. So the length of a bend must count, too. These
+// two numbers catch nearly every spot where cars usually lose their room,
+// and the zones cover 12% of the lanes. With 15 degrees over any 12 m, it
+// was 14%, and one smooth curve got a zone of 120 m.
+inline constexpr float kBendZoneDegrees = 15.0F;
+inline constexpr float kBendEasyTurn = 2.0F; // degrees per meter of the bend
 // A car that leaves a sharp bend is still off its line for a while. It
 // cannot turn as tightly as a 90 degree corner of its path asks, so it runs
 // wide and then swings back. In a test, a car that turned right at such a
@@ -246,13 +302,14 @@ inline constexpr float kBendZoneRadius = 8.0F; // meters
 // - A tight spot inside a junction zone needs nothing: the cars take turns
 //   there already.
 //
-// One rule is stricter at a tight zone. At any other zone, a car that has
-// committed to its group counts for rule 1 only once it is near (see
-// "Groups" above). A car that waits at a later zone may then go in first,
-// and the committed car follows it. That works at a junction, but not here:
-// a car that comes the other way would meet the committed car head-on, with
-// no room to pass and nowhere to go. So a committed car counts at every
-// tight zone of its group from the moment it commits (see ZoneCar::near).
+// One rule is stricter at a tight zone and at a bend zone. At a junction, a
+// car that has committed to its group counts for rule 1 only once it is near
+// (see "Groups" above). A car that waits at a later zone may then go in
+// first, and the committed car follows it. That does not work on a street
+// with no room to pass: a car that comes the other way would meet the
+// committed car head-on, with nowhere to go. So a committed car counts at
+// every tight zone and bend zone of its group from the moment it commits
+// (see JunctionZone::noPassing() and ZoneCar::near).
 inline constexpr float kTightLaneGap = 2.2F; // meters
 // A car waits kStopLineGap before the zone. So its front bumper is 9 m from
 // the tight stretch, on a part of its lane that keeps the usual gap. A lane
@@ -269,11 +326,16 @@ struct JunctionZone {
     // The rank (streetStyle()) of the biggest road whose lane leads into the
     // zone. A car that comes in on a lower rank is on a minor arm.
     int topRank = 0;
-    // True where two cars that meet have no room to pass (kTightLaneGap).
-    bool tight = false;
-    // The zone of a tight stretch reaches `radius` around this line. Empty
-    // for every other zone: a circle around the center.
+    bool tight = false; // the zone of a tight stretch (kTightLaneGap)
+    bool bend = false;  // the zone of a narrow bend (kBendZoneDegrees)
+    // The zone of a tight stretch, or of a bend with more than one corner,
+    // reaches `radius` around this line. Empty for every other zone: a
+    // circle around the center.
     std::vector<Vec2> line;
+
+    // True where two cars that come from the two ends have no room to pass
+    // each other.
+    [[nodiscard]] bool noPassing() const { return tight || bend; }
 };
 
 // The junction zones of a city, its bend zones and its tight zones.
@@ -321,9 +383,11 @@ private:
     // Gives a zone to each node without one where a turn is tight.
     void addTightTurns(const CityMap& map, const Routes& routes);
     // Gives the lane of edge `e` and the lane the other way their tight
-    // zones and their bend zones. `corners` are the middles of the lane's
-    // narrow bends, in driving order.
-    void addLaneZones(const Routes& routes, std::size_t e, std::span<const Vec2> corners);
+    // zones and their bend zones. `bends` are the lane's narrow bends, in
+    // driving order. Each one holds the points halfway between the two lanes
+    // at its corners.
+    void addLaneZones(const Routes& routes, std::size_t e,
+                      std::span<const std::vector<Vec2>> bends);
 
     std::vector<JunctionZone> zones_;
     std::vector<std::size_t> zoneOfNode_;               // one per node, kNoZone if none
@@ -388,6 +452,17 @@ inline constexpr float kTightMerge = (2.0F * kTightZoneRadius) + kChainRoom; // 
 // edge lies less than kChainRoom past the far edge of the zone before it.
 // 0 for no passes, and at least 1 otherwise.
 [[nodiscard]] std::size_t groupSize(std::span<const ZonePass> passes);
+
+// The room each waiting car takes in a queue: its length, and the longest
+// gap to the car ahead of it that still counts as waiting behind it.
+inline constexpr float kQueueSpace = (2.0F * kCarHalfSize.x) + kWaitGap; // meters
+
+// How much room must lie between a group and the next zone, for a car that
+// comes out of the group behind `carsAhead` others, if they all have to wait
+// at that zone (see "Room to wait" above).
+[[nodiscard]] constexpr float roomToWait(std::size_t carsAhead) {
+    return kChainRoom + (static_cast<float>(carsAhead) * kQueueSpace);
+}
 
 // True if the first group of the passes surely ends where groupSize() says.
 // The path is known up to `pathEnd` meters along it. A zone that lies less
@@ -515,8 +590,9 @@ struct ZoneCar {
     bool asking = false;    // it asks to enter (see above)
     bool committed = false; // it never stops for these rules (see above)
     // It is near this zone (see "Groups" above). Always true at the first
-    // zone of its group, and at a tight zone (see kTightLaneGap). A
-    // committed car is in the zone for rule 1 only while it is near.
+    // zone of its group, and where cars have no room to pass (see
+    // JunctionZone::noPassing()). A committed car is in the zone for rule 1
+    // only while it is near.
     bool near = true;
     // Its center is in the zone, so its track starts at its rear bumper.
     // Only then does the start of its track show where the car really is
