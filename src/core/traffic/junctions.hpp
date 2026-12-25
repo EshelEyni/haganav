@@ -30,7 +30,9 @@
 // nodes of a small roundabout. So a car asks for the next zone together
 // with every zone that follows it closely (see kChainRoom). That is its
 // "group". It stops at the first zone's stop line, and it goes only when
-// every zone of the group lets it in.
+// every zone of the group lets it in. A group can be longer than the car's
+// path window (agent.hpp). So a car that is about to ask first grows its
+// window until it sees where its group ends (see kMaxGroupAhead).
 //
 // A car is "near" a later zone of its group once it would ask there if that
 // zone came first, or once it is kMainRoadSeconds from that zone's line
@@ -304,13 +306,13 @@ public:
     // The rank of the edge's road (streetStyle()), or 0 for a bad index.
     [[nodiscard]] int rankOf(std::size_t edge) const;
 
-    // True if `p` is inside a zone's circle grown by `margin` meters. New
-    // AI cars never appear near a zone (see Traffic::spawn()).
+    // True if `p` is inside a zone, or less than `margin` meters from its
+    // edge. New AI cars never appear near a zone (see Traffic::spawn()).
     [[nodiscard]] bool contains(Vec2 p, float margin = 0.0F) const;
 
-    // Every zone whose circle, grown by `margin` meters, has `p` inside it.
-    // Each zone comes once, in index order. A detour checks which zones its
-    // way runs into (see Traffic::clearDetour()).
+    // Every zone that has `p` inside it, or less than `margin` meters from
+    // its edge. Each zone comes once, in index order. A detour checks which
+    // zones its way runs into (see Traffic::clearDetour()).
     [[nodiscard]] std::vector<std::size_t> zonesAt(Vec2 p, float margin = 0.0F) const;
 
 private:
@@ -330,7 +332,7 @@ private:
     std::vector<int> edgeRanks_;                        // one per edge
     std::vector<std::vector<std::size_t>> bendsOfEdge_; // one list per edge
     // Every zone, filed in grid cells for contains(). Each cell lists every
-    // zone whose circle reaches into it.
+    // zone whose box reaches into it.
     GridIndex<std::vector<std::size_t>> zoneGrid_;
 };
 
@@ -351,12 +353,12 @@ struct ZoneCrossing {
                                                     std::span<const PathPoint> path,
                                                     std::span<const float> stations, float from);
 
-// One junction zone or bend zone on a car's way.
+// One zone on a car's way: a junction zone, a bend zone or a tight zone.
 struct ZonePass {
     std::size_t zone = 0;
     ZoneCrossing crossing;
     // The lane the car comes in on: the last edge before the zone's node on
-    // the car's route, or the edge whose lane has the bend. std::nullopt
+    // the car's route, or the edge whose lane has the zone. std::nullopt
     // when that edge is behind the car's window, as for a car that is
     // already in a junction zone.
     std::optional<std::size_t> fromEdge;
@@ -365,11 +367,12 @@ struct ZonePass {
 // The zones on the agent's route, in driving order, from the first one that
 // the car has not left yet: its rear bumper, `rear` meters along the agent's
 // path, is not past that zone's far edge. It walks the route in the window:
-// the zone of agent.edge's first node, the bends of its lane
-// (JunctionZones::bendsOf()) and the zone of its end node, then the bends
-// and the end node's zone of each lane ahead. So a zone the path only passes
-// near does not count. A bend counts only where the window runs along its
-// lane. It stops where the window ends. `stations` are the path's stations.
+// the zone of agent.edge's first node, the zones inside its lane (the bend
+// zones and tight zones, see JunctionZones::bendsOf()) and the zone of its
+// end node, then the same for each lane ahead. So a zone the path only
+// passes near does not count. A zone inside a lane counts only where the
+// window runs along that lane. It stops where the window ends. `stations`
+// are the path's stations.
 [[nodiscard]] std::vector<ZonePass> zonesAhead(const JunctionZones& zones, const Routes& routes,
                                                const TrafficAgent& agent,
                                                std::span<const float> stations, float rear);
@@ -387,6 +390,18 @@ inline constexpr float kTightMerge = (2.0F * kTightZoneRadius) + kChainRoom; // 
 // edge lies less than kChainRoom past the far edge of the zone before it.
 // 0 for no passes, and at least 1 otherwise.
 [[nodiscard]] std::size_t groupSize(std::span<const ZonePass> passes);
+
+// True if the first group of the passes surely ends where groupSize() says.
+// The path is known up to `pathEnd` meters along it. A zone that lies less
+// than kChainRoom past the group could still hide beyond that. True when
+// there is no group.
+[[nodiscard]] bool groupEnds(std::span<const ZonePass> passes, float pathEnd);
+
+// A car that is about to ask grows its path window until its group ends
+// (groupEnds()), but not past this. In Rosh HaAyin, 99.9% of the groups are
+// shorter than 200 m. The limit is there for a small block where the zones
+// all touch. A group could go round such a block without an end.
+inline constexpr float kMaxGroupAhead = 300.0F; // meters
 
 // The points of the path from `from` to `to` meters along it, both ends
 // included. The path goes on straight past its ends (pointAlongPath()).
@@ -473,6 +488,10 @@ inline constexpr float kCommitMargin = 0.5F; // meters
 // How far a car at `speed` meters per second rolls while it brakes to a stop
 // at kComfortBrake. A speed below zero counts as zero.
 [[nodiscard]] float comfortStop(float speed);
+
+// True if a car at `speed` asks to enter, `toLine` meters before its stop
+// line (see kAskMargin).
+[[nodiscard]] bool asksAt(float toLine, float speed);
 
 // True if a car is near a later zone of its group (see "Groups" above).
 // `toLine` is from its front bumper to that zone's line: kStopLineGap
