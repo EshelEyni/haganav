@@ -668,8 +668,13 @@ private:
     void drive(const PhysicsWorld& physics, const Cars& cars, const TrafficSurroundings& around,
                const SolidTest& touchesSolid, std::vector<Cars::Driver>& drivers);
     // Fills in carSteps_[s] for each slot s with an agent that is not
-    // stranded, and moves its junction pass on.
+    // stranded, and moves its junction pass on. It grows the path window of
+    // a car that is about to ask, until the car sees its whole group.
     void seeJunctions(const PhysicsWorld& physics, const Cars& cars);
+    // Fills in the zones on the way of the car in `slot`, its group and its
+    // stop line, from the path of its `agent` as it is now. `front` is the
+    // car's front bumper, meters along the path. car.rear must be set.
+    void seeGroup(const Slot& slot, const TrafficAgent& agent, CarStep& car, float front) const;
     // Judges each zone with the junction rules. It sets CarStep::held, and
     // commits the cars that go. A car goes only if every zone of its group
     // lets it in.

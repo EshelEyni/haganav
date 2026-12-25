@@ -188,6 +188,12 @@ TrafficAgent startAgent(const Routes& routes, std::size_t edge, float station, s
     return agent;
 }
 
+void growWindow(TrafficAgent& agent, const Routes& routes, float ahead) {
+    if (!agent.stranded) {
+        extendWindow(agent, routes, agent.along, ahead);
+    }
+}
+
 DriveInput stepAgent(TrafficAgent& agent, const Routes& routes, const CarMotion& now, Vec2 position,
                      float stopDistance) {
     if (agent.stranded) {
