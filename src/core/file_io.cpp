@@ -3,10 +3,12 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <filesystem>
 #include <fstream>
 #include <ios>
 #include <ranges>
 #include <string_view>
+#include <system_error>
 
 namespace haganav::core {
 
@@ -22,6 +24,13 @@ namespace {
 // second full copy of the file.
 template <typename Bytes>
 std::optional<Bytes> readAll(const std::filesystem::path& path) {
+    // Windows refuses to open a folder as a file. macOS and Linux open it,
+    // and only the reading fails. So check for a folder first. With an
+    // error_code, is_directory() reports trouble there and does not throw.
+    std::error_code error;
+    if (std::filesystem::is_directory(path, error)) {
+        return std::nullopt;
+    }
     // Binary mode: read the bytes exactly as they are on disk. Text mode on
     // Windows would turn "\r\n" into "\n".
     std::ifstream file(path, std::ios::binary);
