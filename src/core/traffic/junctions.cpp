@@ -130,6 +130,65 @@ struct LaneStretch {
 // follows the street closely.
 constexpr float kZoneLineStep = 5.0F;
 
+// The tight stretches of a lane path, in driving order. `other` is the line
+// of the lane the other way. A point where `covered` is true has a zone
+// already, so it does not count. Stretches closer than kTightMerge are one.
+template <typename Covered>
+std::vector<LaneStretch> tightStretches(std::span<const PathPoint> path,
+                                        std::span<const Vec2> other, Covered covered) {
+    const std::vector<float> stations = pathStations(path);
+    std::vector<LaneStretch> stretches;
+    for (std::size_t i = 0; i < path.size(); ++i) {
+        if (!tightAgainst(path[i].point, other) || covered(path[i].point)) {
+            continue;
+        }
+        if (!stretches.empty() && stations[i] - stretches.back().to < kTightMerge) {
+            stretches.back().to = stations[i];
+        } else {
+            stretches.push_back({.from = stations[i], .to = stations[i]});
+        }
+    }
+    return stretches;
+}
+
+// Looks for a stretch whose zone would overlap the zone of a bend `at`
+// meters along the path. That stretch grows until its zone covers all of the
+// bend's. False if there is none.
+bool joinBend(std::span<LaneStretch> stretches, float at, float pathEnd) {
+    constexpr float kReach = kTightZoneRadius + kBendZoneRadius;
+    const auto beside = std::ranges::find_if(stretches, [at](const LaneStretch& s) {
+        return at > s.from - kReach && at < s.to + kReach;
+    });
+    if (beside == stretches.end()) {
+        return false;
+    }
+    constexpr float kGrow = kBendZoneRadius - kTightZoneRadius;
+    beside->from = std::max(std::min(beside->from, at - kGrow), 0.0F);
+    beside->to = std::min(std::max(beside->to, at + kGrow), pathEnd);
+    return true;
+}
+
+// The zone of a tight stretch. Its line runs halfway between the two lanes.
+JunctionZone stretchZone(const LaneStretch& stretch, std::span<const PathPoint> path,
+                         std::span<const Vec2> other, int rank) {
+    const auto middle = [&](float station) {
+        const Vec2 p = pointAlongPath(path, station);
+        return scaled(add(p, closestOnLine(p, other)), 0.5F);
+    };
+    const float length = stretch.to - stretch.from;
+    const int pieces = std::max(1, static_cast<int>(std::ceil(length / kZoneLineStep)));
+    std::vector<Vec2> line;
+    for (int k = 0; k <= pieces; ++k) {
+        const float part = static_cast<float>(k) / static_cast<float>(pieces);
+        line.push_back(middle(stretch.from + (length * part)));
+    }
+    return {.center = middle(stretch.from + (length / 2.0F)),
+            .radius = kTightZoneRadius,
+            .topRank = rank,
+            .tight = true,
+            .line = std::move(line)};
+}
+
 // How far a road turns from the way `in` to the way `out`, in radians: 0
 // on a straight, pi for a full U-turn. Either side counts the same. A way
 // of length 0 gives 0, so it never counts as a bend.
@@ -424,36 +483,23 @@ void JunctionZones::addLaneZones(const Routes& routes, std::size_t e,
     if (!back) {
         return;
     }
-    // 1. The tight stretches of the lane path, where cars drive both ways.
-    // They are filed by where they start and end along the path.
+    // 1. The tight stretches, where cars drive both ways. A spot inside the
+    // zone of one of the lane's end nodes needs no other zone.
     std::vector<LaneStretch> stretches;
     std::vector<PathPoint> path;
-    std::vector<float> stations;
     std::vector<Vec2> other;
     if (routes.usable(e) && routes.usable(*back)) {
         path = lanePath(routes, e);
-        stations = pathStations(path);
         other = pointsOf(lanePath(routes, *back));
+        const std::array ends{zoneOf(routes.edges()[e].from), zoneOf(routes.edges()[e].to)};
+        stretches = tightStretches(path, other, [&](Vec2 p) {
+            return std::ranges::any_of(ends, [&](std::optional<std::size_t> z) {
+                return z && depthIn(zones_[*z], p) < 0.0F;
+            });
+        });
     }
-    const auto atNode = [&](Vec2 p) {
-        return std::ranges::any_of(
-            std::array{zoneOf(routes.edges()[e].from), zoneOf(routes.edges()[e].to)},
-            [&](std::optional<std::size_t> z) { return z && depthIn(zones_[*z], p) < 0.0F; });
-    };
-    for (std::size_t i = 0; i < path.size(); ++i) {
-        if (!tightAgainst(path[i].point, other) || atNode(path[i].point)) {
-            continue;
-        }
-        if (!stretches.empty() && stations[i] - stretches.back().to < kTightMerge) {
-            stretches.back().to = stations[i];
-        } else {
-            stretches.push_back({.from = stations[i], .to = stations[i]});
-        }
-    }
-    // 2. Each narrow bend. If its zone would overlap a stretch's zone, the
-    // bend joins that stretch: the stretch grows until its zone covers all of
-    // the bend's. Any other bend gets its own zone. `at` is where the zone
-    // lies along the lane, for the driving order.
+    // 2. A narrow bend beside a stretch joins it. Any other bend gets its own
+    // zone. `at` is where a zone lies along the lane, for the driving order.
     struct LaneZone {
         float at = 0.0F;
         std::size_t zone = 0;
@@ -462,42 +508,19 @@ void JunctionZones::addLaneZones(const Routes& routes, std::size_t e,
     for (std::size_t c = 0; c < corners.size(); ++c) {
         const std::optional<PathProjection> spot =
             stretches.empty() ? std::nullopt : closestOnPath(path, corners[c]);
-        // With no stretch, the corners are in driving order as they come.
-        const float at = spot ? spot->distance : static_cast<float>(c);
-        const auto beside = std::ranges::find_if(stretches, [at](const LaneStretch& s) {
-            constexpr float kReach = kTightZoneRadius + kBendZoneRadius;
-            return at > s.from - kReach && at < s.to + kReach;
-        });
-        if (beside != stretches.end()) {
-            constexpr float kGrow = kBendZoneRadius - kTightZoneRadius;
-            beside->from = std::max(std::min(beside->from, at - kGrow), 0.0F);
-            beside->to = std::min(std::max(beside->to, at + kGrow), stations.back());
+        if (spot && joinBend(stretches, spot->distance, pathLength(path))) {
             continue;
         }
-        order.push_back({.at = at, .zone = zones_.size()});
+        // With no stretch, the corners are in driving order as they come.
+        order.push_back(
+            {.at = spot ? spot->distance : static_cast<float>(c), .zone = zones_.size()});
         zones_.push_back(
             {.center = corners[c], .radius = kBendZoneRadius, .topRank = edgeRanks_[e]});
     }
-    // 3. The zone of each stretch: its line runs halfway between the lanes.
+    // 3. The zone of each stretch.
     for (const LaneStretch& stretch : stretches) {
-        const auto middle = [&](float station) {
-            const Vec2 p = pointAlongPath(path, station);
-            return scaled(add(p, closestOnLine(p, other)), 0.5F);
-        };
-        const float length = stretch.to - stretch.from;
-        const int pieces = std::max(1, static_cast<int>(std::ceil(length / kZoneLineStep)));
-        std::vector<Vec2> line;
-        for (int k = 0; k <= pieces; ++k) {
-            const float part = static_cast<float>(k) / static_cast<float>(pieces);
-            line.push_back(middle(stretch.from + (length * part)));
-        }
-        const float halfway = stretch.from + (length / 2.0F);
-        order.push_back({.at = halfway, .zone = zones_.size()});
-        zones_.push_back({.center = middle(halfway),
-                          .radius = kTightZoneRadius,
-                          .topRank = edgeRanks_[e],
-                          .tight = true,
-                          .line = std::move(line)});
+        order.push_back({.at = (stretch.from + stretch.to) / 2.0F, .zone = zones_.size()});
+        zones_.push_back(stretchZone(stretch, path, other, edgeRanks_[e]));
     }
     // 4. The lane the other way meets the same zones in the other order.
     std::ranges::stable_sort(order, {}, &LaneZone::at);
@@ -678,6 +701,12 @@ std::size_t groupSize(std::span<const ZonePass> passes) {
     return size;
 }
 
+bool groupEnds(std::span<const ZonePass> passes, float pathEnd) {
+    const std::size_t size = groupSize(passes);
+    return size < passes.size() || size == 0 ||
+           pathEnd - passes[size - 1].crossing.out >= kChainRoom;
+}
+
 std::vector<Vec2> pathStretch(std::span<const PathPoint> path, std::span<const float> stations,
                               float from, float to) {
     std::vector<Vec2> points;
@@ -754,6 +783,10 @@ float trackGap(std::span<const Vec2> a, std::span<const Vec2> b) {
 float comfortStop(float speed) {
     const float v = std::max(speed, 0.0F);
     return v * v / (2.0F * kComfortBrake);
+}
+
+bool asksAt(float toLine, float speed) {
+    return toLine <= comfortStop(speed) + kAskMargin;
 }
 
 bool nearZone(float toLine, float speed) {
@@ -897,17 +930,14 @@ void notePass(JunctionPass& pass, const PassView& view, std::uint64_t step) {
     }
     const std::size_t first = view.group.front().zone;
     if (isCommitted(pass) && std::ranges::find(pass.committedTo, first) != pass.committedTo.end()) {
-        // Still on its way through the zones it committed to. Its group may
-        // reach one zone more now. That zone lies less than kChainRoom past
-        // a zone the car is in, so the car has no room to stop before it
-        // either. It commits to it with no check by the rules. That is safe
-        // enough, for three reasons:
-        // - It is rare. The path window reaches at least kMinWindowAhead
-        //   (60 m) ahead, so a close zone is nearly always in the group
-        //   before the car commits.
-        // - From now on, the car counts as committed in that zone too. So
-        //   no other car goes in there across its track (rule 1).
-        // - The gap rule (gap.hpp) still stops it behind a car in its way.
+        // Still on its way through the zones it committed to. Its group
+        // hardly ever grows now: before a car asks, it sees its group up to
+        // the end (kMaxGroupAhead). A zone can still join if the group is
+        // longer than that, or if a detour moves the car's path a little.
+        // The car commits to that zone too, with no check by the rules. The
+        // zone lies less than kChainRoom past one the car is in, so the car
+        // has no room to stop before it. From now on, the car counts as
+        // committed there, so no other car goes in across its track (rule 1).
         std::vector<std::size_t> zones;
         zones.reserve(view.group.size());
         for (const ZonePass& p : view.group) {
@@ -920,7 +950,7 @@ void notePass(JunctionPass& pass, const PassView& view, std::uint64_t step) {
     if (pass.zone != first || isCommitted(pass)) {
         pass = JunctionPass{.zone = first};
     }
-    if (!pass.asking && view.toLine <= comfortStop(view.speed) + kAskMargin) {
+    if (!pass.asking && asksAt(view.toLine, view.speed)) {
         pass.asking = true;
         pass.askedAt = step;
     }

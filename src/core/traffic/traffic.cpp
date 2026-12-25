@@ -628,7 +628,7 @@ void Traffic::seeJunctions(const PhysicsWorld& physics, const Cars& cars) {
             slot.pass = {};
             continue;
         }
-        const TrafficAgent& agent = *slot.agent;
+        TrafficAgent& agent = *slot.agent;
         car.speed =
             std::max(forwardSpeed(cars.velocity(physics, slot.car), cars.heading(slot.car)), 0.0F);
         // The car's spot on its path, found near its last spot, as the agent
@@ -640,20 +640,40 @@ void Traffic::seeJunctions(const PhysicsWorld& physics, const Cars& cars) {
             slot.pass = {}; // the agent strands this car in this step
             continue;
         }
-        car.stations = pathStations(agent.path);
         const float front = spot->distance + kCarHalfSize.x;
         car.rear = spot->distance - kCarHalfSize.x;
-        car.zones = zonesAhead(zones_, routes_, agent, car.stations, car.rear);
-        car.group = groupSize(car.zones);
-        car.toLine = car.group > 0 ? car.zones.front().crossing.in - kStopLineGap - front : 0.0F;
-        // A car that waits for its turn to drive a detour into its group
-        // stands where it is. Its stop line is right there (#246).
-        if (waitsForTurn(slot, car)) {
-            car.toLine = std::min(car.toLine, kDetourTurnLine);
+        seeGroup(slot, agent, car, front);
+        // A car that is about to ask must see its whole group. Otherwise it
+        // would commit to the front part of it, and the rest would join
+        // later, with no check by the rules. A car can leave one group and
+        // commit to the next one in the same step, so this does not skip a
+        // committed car. The path grows in whole lanes, so one or two more
+        // lanes are nearly always enough.
+        while (car.group > 0 && asksAt(car.toLine, car.speed) &&
+               !groupEnds(car.zones, pathLength(agent.path))) {
+            const float ahead = pathLength(agent.path) - agent.along;
+            if (agent.pathEnds || ahead >= kMaxGroupAhead) {
+                break;
+            }
+            growWindow(agent, routes_, ahead + kChainRoom);
+            seeGroup(slot, agent, car, front);
         }
         notePass(slot.pass,
                  PassView{.group = car.groupZones(), .toLine = car.toLine, .speed = car.speed},
                  step_);
+    }
+}
+
+void Traffic::seeGroup(const Slot& slot, const TrafficAgent& agent, CarStep& car,
+                       float front) const {
+    car.stations = pathStations(agent.path);
+    car.zones = zonesAhead(zones_, routes_, agent, car.stations, car.rear);
+    car.group = groupSize(car.zones);
+    car.toLine = car.group > 0 ? car.zones.front().crossing.in - kStopLineGap - front : 0.0F;
+    // A car that waits for its turn to drive a detour into its group
+    // stands where it is. Its stop line is right there (#246).
+    if (waitsForTurn(slot, car)) {
+        car.toLine = std::min(car.toLine, kDetourTurnLine);
     }
 }
 
