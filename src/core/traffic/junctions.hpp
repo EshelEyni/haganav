@@ -437,7 +437,9 @@ struct ZoneCar {
     // How long it has asked so far, in steps (the watchdog).
     int waited = 0;
     bool wayClear = true; // rule 2 holds
-    // It drives a detour, so it needs more room (see kDetourConflictGap).
+    // It drives a detour, or backs up to start one, so it needs more room
+    // (see kDetourConflictGap). While it backs up, its track is still the
+    // one of its lane. The extra room does no harm then.
     bool detour = false;
 };
 

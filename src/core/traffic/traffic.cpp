@@ -465,8 +465,12 @@ void Traffic::drive(const PhysicsWorld& physics, const Cars& cars,
         // it drives the detour. It gives the detour up if its way through
         // the zones fills up first (rule 2), or if the zones are no longer
         // its group. Then it waits a moment, and looks for a new way.
+        // A car that stood right at the far edge of the zones may turn out
+        // to be past them already: the moved path has slightly other
+        // stations. Then it has no turn to wait for, and it drives too.
+        // Giving up would only lead to the same detour again, for good.
         if (slot.detour && slot.detour->before) {
-            if (isCommitted(slot.pass)) {
+            if (isCommitted(slot.pass) || pastDetourZones(slot, car)) {
                 slot.detour->before.reset();
                 slot.detour->stoodSteps = 0;
             } else if (!waitsForTurn(slot, car) || (car.held && car.wayBlocker) ||
@@ -855,6 +859,12 @@ bool Traffic::waitsForTurn(const Slot& slot, const CarStep& car) {
     return std::ranges::any_of(car.groupZones(), [&slot](const ZonePass& pass) {
         return std::ranges::find(slot.detour->zones, pass.zone) != slot.detour->zones.end();
     });
+}
+
+bool Traffic::pastDetourZones(const Slot& slot, const CarStep& car) {
+    return slot.detour && std::ranges::none_of(car.zones, [&slot](const ZonePass& pass) {
+               return std::ranges::find(slot.detour->zones, pass.zone) != slot.detour->zones.end();
+           });
 }
 
 void Traffic::dropWait(Slot& slot) {
@@ -1547,6 +1557,10 @@ DriveInput Traffic::backUp(Slot& slot, const PhysicsWorld& physics, const Cars& 
             }
             if (!detour.zones.empty()) {
                 detour.before = agent; // it waits for its turn first
+                // While the car backed up, the rules still saw its old path,
+                // and may have let it in for that. They must judge the track
+                // of the detour now.
+                slot.pass = {};
             }
             takeDetour(agent, std::move(detour.path), detour.end);
             unstrand(agent);

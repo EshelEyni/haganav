@@ -222,7 +222,9 @@ inline constexpr float kDetourClearAhead = kStandstillGap + (2.0F * kCarHalfSize
 // - The detour also needs room on its way through the group (rule 2),
 //   along the moved path. A car whose way fills up while it waits gives up
 //   the detour. Its agent goes back to how it was, and it tries again later.
-//   So it never holds its region while it cannot go.
+//   So it never holds its region while its way out is full. But while it
+//   waits for another car (rules 1, 3 and 4), it does hold its region, and
+//   that wait has no time limit.
 // - A car that has committed to its group already gives that up when it
 //   plans such a detour: the rules must judge its new track first.
 //
@@ -768,6 +770,9 @@ private:
     // detour: it has not committed to its group (`car`), and its detour
     // runs into it (see kDetourTurnLine).
     [[nodiscard]] static bool waitsForTurn(const Slot& slot, const CarStep& car);
+    // True if the car in `slot` is on a detour, and none of the detour's
+    // zones is ahead of it or under it any more (`car`).
+    [[nodiscard]] static bool pastDetourZones(const Slot& slot, const CarStep& car);
     // The car in `slot` gives up its wait for a turn: its agent goes back
     // to how it was before the detour, and it drops the detour and its pass.
     static void dropWait(Slot& slot);
