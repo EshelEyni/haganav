@@ -19,13 +19,20 @@
 // (see kBendZoneDegrees). Two cars that meet there cannot pass each other.
 // The same rules make them take turns, as at a junction.
 //
+// --- Tight stretches (#275) ---
+// Where a lane moved away from a wall, it can run so close to the oncoming
+// lane that two cars cannot pass. That stretch gets a zone too, a "tight
+// zone" (see kTightLaneGap).
+//
 // --- Groups ---
 // Two junctions can lie so close that a car has no room to wait between
 // them, such as the two halves of a junction on a divided road, or two
 // nodes of a small roundabout. So a car asks for the next zone together
 // with every zone that follows it closely (see kChainRoom). That is its
 // "group". It stops at the first zone's stop line, and it goes only when
-// every zone of the group lets it in.
+// every zone of the group lets it in. A group can be longer than the car's
+// path window (agent.hpp). So a car that is about to ask first grows its
+// window until it sees where its group ends (see kMaxGroupAhead).
 //
 // A car is "near" a later zone of its group once it would ask there if that
 // zone came first, or once it is kMainRoadSeconds from that zone's line
@@ -237,61 +244,124 @@ inline constexpr float kBendZoneDegrees = 20.0F;
 // the bend, where the car that comes out is back on its line.
 inline constexpr float kBendZoneRadius = 8.0F; // meters
 
-// The area around one junction node, or around a narrow bend.
+// --- Tight stretches (#275) -------------------------------------------------------
+// A lane path moves away from a building or a wall (clearOfSolids() in
+// routes.hpp), and that can take it toward the oncoming lane. In Rosh
+// HaAyin, 34 pairs of lanes come closer than 1.8 m to each other that way,
+// and the worst pair comes within 0.25 m. A car is 1.8 m wide, so two cars
+// that meet there touch. The lane cannot move back: the wall is there. So
+// the cars must take turns, as drivers do where a street is only wide enough
+// for one.
+//
+// A lane path is "tight" at each point that lies closer than kTightLaneGap
+// to the path of the lane the other way. buildLanes() keeps the two lanes of
+// a street of Rosh HaAyin at least 2.25 m apart. So only a lane that moved
+// is tight, or a turn that cuts a corner.
+//
+// Each tight stretch gets one zone, a "tight zone". A stretch can be long:
+// a wall may run along a street for 60 m. A circle that big would reach
+// over the streets next to it. So a tight zone is not a circle: it reaches
+// kTightZoneRadius around a line, JunctionZone::line, that runs along the
+// middle of the two lanes. It sits in the same list as the other zones, so
+// the same rules hold there, and the same things keep away from it (see
+// "Narrow bends" above), with the line in the place of the bend's center.
+//
+// - Two stretches closer than kTightMerge get one zone. A car has no room to
+//   wait between them.
+// - A narrow bend beside a tight stretch, or inside one, gets no zone of its
+//   own. The stretch's line reaches on past the bend, so that one zone covers
+//   both.
+// - A turn at a node with only two arms can be tight, too. Then the node
+//   gets a zone, a circle of at least kBendZoneRadius around it. So does
+//   every node that the turn drives past on its way through one-point lanes.
+// - A tight spot inside a junction zone needs nothing: the cars take turns
+//   there already.
+//
+// One rule is stricter at a tight zone. At any other zone, a committed car
+// that is still far does not hold a car that gets there clearly first (see
+// "Groups" above). That car goes in first, and the committed car follows
+// it. That works at a junction, but not here: a car that comes the other way
+// would meet the committed car head-on, with no room to pass and nowhere to
+// go. So a committed car counts at every tight zone of its group from the
+// moment it commits, and clearlyFirst() is never asked (see ZoneCar::near).
+inline constexpr float kTightLaneGap = 2.2F; // meters
+// A car waits kStopLineGap before the zone. So its front bumper is 9 m from
+// the tight stretch, on a part of its lane that keeps the usual gap. A lane
+// slides over to the side gently (kSolidPushSlope in routes.hpp), so the car
+// that comes out is not far off its line, as it is after a sharp bend. That
+// is why this can be less than kBendZoneRadius. It should be short: while
+// one car is in the zone, every car that comes the other way waits.
+inline constexpr float kTightZoneRadius = 5.0F; // meters
+
+// The area around one junction node, a narrow bend or a tight stretch.
 struct JunctionZone {
-    Vec2 center;         // the node, or the middle of the bend
+    Vec2 center;         // the node, or the middle of the bend or the stretch
     float radius = 0.0F; // meters
     // The rank (streetStyle()) of the biggest road whose lane leads into the
     // zone. A car that comes in on a lower rank is on a minor arm.
     int topRank = 0;
+    // True where two cars that meet have no room to pass (kTightLaneGap).
+    bool tight = false;
+    // The zone of a tight stretch reaches `radius` around this line. Empty
+    // for every other zone: a circle around the center.
+    std::vector<Vec2> line;
 };
 
-// The junction zones of a city, and its bend zones.
+// The junction zones of a city, its bend zones and its tight zones.
 class JunctionZones {
 public:
     // Finds the junction nodes from the lanes in `routes`: an arm counts if
     // its lane is fit to drive (Routes::trim()) and open to AI cars. The
     // zebra crossings come from layoutCrossings(), the same code that paints
     // them. Then it finds the narrow bends of the lanes that AI cars drive
-    // both ways (see kBendZoneDegrees). It copies what it needs, so the map
-    // may go away afterward.
+    // both ways (see kBendZoneDegrees), and the stretches where their paths
+    // come too close (see kTightLaneGap). It copies what it needs, so the
+    // map may go away afterward.
     JunctionZones(const CityMap& map, const Routes& routes);
 
-    // Every zone: first the junction zones, then the bend zones.
+    // Every zone: first the ones at nodes, then the ones inside lanes.
     [[nodiscard]] std::span<const JunctionZone> zones() const { return zones_; }
 
     // The zone of a junction node, or of a node where a narrow street bends
-    // (see kBendZoneDegrees). std::nullopt for any other node, and for a bad
-    // index.
+    // (see kBendZoneDegrees) or a turn is tight (see kTightLaneGap).
+    // std::nullopt for any other node, and for a bad index.
     [[nodiscard]] std::optional<std::size_t> zoneOf(std::size_t node) const;
 
-    // The bend zones inside an edge's lane, in driving order. The edge the
-    // other way has the same zones, in the other order. A bend at the lane's
-    // end node is not here: zoneOf() gives it. Empty for a bad index.
+    // The bend zones and tight zones inside an edge's lane, in driving
+    // order. The edge the other way has the same zones, in the other order.
+    // A zone at the lane's end node is not here: zoneOf() gives it. Empty
+    // for a bad index.
     [[nodiscard]] std::span<const std::size_t> bendsOf(std::size_t edge) const;
 
     // The rank of the edge's road (streetStyle()), or 0 for a bad index.
     [[nodiscard]] int rankOf(std::size_t edge) const;
 
-    // True if `p` is inside a zone's circle grown by `margin` meters. New
-    // AI cars never appear near a zone (see Traffic::spawn()).
+    // True if `p` is inside a zone, or less than `margin` meters from its
+    // edge. New AI cars never appear near a zone (see Traffic::spawn()).
     [[nodiscard]] bool contains(Vec2 p, float margin = 0.0F) const;
 
-    // Every zone whose circle, grown by `margin` meters, has `p` inside it.
-    // Each zone comes once, in index order. A detour checks which zones its
-    // way runs into (see Traffic::clearDetour()).
+    // Every zone that has `p` inside it, or less than `margin` meters from
+    // its edge. Each zone comes once, in index order. A detour checks which
+    // zones its way runs into (see Traffic::clearDetour()).
     [[nodiscard]] std::vector<std::size_t> zonesAt(Vec2 p, float margin = 0.0F) const;
 
 private:
     // Marks a node that has no zone.
     static constexpr std::size_t kNoZone = std::numeric_limits<std::size_t>::max();
 
+    // Gives a zone to each node without one where a turn is tight.
+    void addTightTurns(const CityMap& map, const Routes& routes);
+    // Gives the lane of edge `e` and the lane the other way their tight
+    // zones and their bend zones. `corners` are the middles of the lane's
+    // narrow bends, in driving order.
+    void addLaneZones(const Routes& routes, std::size_t e, std::span<const Vec2> corners);
+
     std::vector<JunctionZone> zones_;
     std::vector<std::size_t> zoneOfNode_;               // one per node, kNoZone if none
     std::vector<int> edgeRanks_;                        // one per edge
     std::vector<std::vector<std::size_t>> bendsOfEdge_; // one list per edge
     // Every zone, filed in grid cells for contains(). Each cell lists every
-    // zone whose circle reaches into it.
+    // zone whose box reaches into it.
     GridIndex<std::vector<std::size_t>> zoneGrid_;
 };
 
@@ -312,12 +382,12 @@ struct ZoneCrossing {
                                                     std::span<const PathPoint> path,
                                                     std::span<const float> stations, float from);
 
-// One junction zone or bend zone on a car's way.
+// One zone on a car's way: a junction zone, a bend zone or a tight zone.
 struct ZonePass {
     std::size_t zone = 0;
     ZoneCrossing crossing;
     // The lane the car comes in on: the last edge before the zone's node on
-    // the car's route, or the edge whose lane has the bend. std::nullopt
+    // the car's route, or the edge whose lane has the zone. std::nullopt
     // when that edge is behind the car's window, as for a car that is
     // already in a junction zone.
     std::optional<std::size_t> fromEdge;
@@ -326,11 +396,12 @@ struct ZonePass {
 // The zones on the agent's route, in driving order, from the first one that
 // the car has not left yet: its rear bumper, `rear` meters along the agent's
 // path, is not past that zone's far edge. It walks the route in the window:
-// the zone of agent.edge's first node, the bends of its lane
-// (JunctionZones::bendsOf()) and the zone of its end node, then the bends
-// and the end node's zone of each lane ahead. So a zone the path only passes
-// near does not count. A bend counts only where the window runs along its
-// lane. It stops where the window ends. `stations` are the path's stations.
+// the zone of agent.edge's first node, the zones inside its lane (the bend
+// zones and tight zones, see JunctionZones::bendsOf()) and the zone of its
+// end node, then the same for each lane ahead. So a zone the path only
+// passes near does not count. A zone inside a lane counts only where the
+// window runs along that lane. It stops where the window ends. `stations`
+// are the path's stations.
 [[nodiscard]] std::vector<ZonePass> zonesAhead(const JunctionZones& zones, const Routes& routes,
                                                const TrafficAgent& agent,
                                                std::span<const float> stations, float rear);
@@ -339,10 +410,27 @@ struct ZonePass {
 // length, the stop line gap before the second zone, and a meter to spare.
 inline constexpr float kChainRoom = (2.0F * kCarHalfSize.x) + kStopLineGap + 1.0F; // meters
 
+// Two tight stretches of one lane that lie closer than this share one zone
+// (see kTightLaneGap). With a zone each, the zones would lie closer than
+// kChainRoom, and a car would ask for both at once anyway.
+inline constexpr float kTightMerge = (2.0F * kTightZoneRadius) + kChainRoom; // meters
+
 // How many of the passes, from the first, make one group: each next zone's
 // edge lies less than kChainRoom past the far edge of the zone before it.
 // 0 for no passes, and at least 1 otherwise.
 [[nodiscard]] std::size_t groupSize(std::span<const ZonePass> passes);
+
+// True if the first group of the passes surely ends where groupSize() says.
+// The path is known up to `pathEnd` meters along it. A zone that lies less
+// than kChainRoom past the group could still hide beyond that. True when
+// there is no group.
+[[nodiscard]] bool groupEnds(std::span<const ZonePass> passes, float pathEnd);
+
+// A car that is about to ask grows its path window until its group ends
+// (groupEnds()), but not past this. In Rosh HaAyin, 99.9% of the groups are
+// shorter than 200 m. The limit is there for a small block where the zones
+// all touch. A group could go round such a block without an end.
+inline constexpr float kMaxGroupAhead = 300.0F; // meters
 
 // The points of the path from `from` to `to` meters along it, both ends
 // included. The path goes on straight past its ends (pointAlongPath()).
@@ -435,6 +523,10 @@ inline constexpr int kStartOffSteps = kSimHz / 6;
 // at kComfortBrake. A speed below zero counts as zero.
 [[nodiscard]] float comfortStop(float speed);
 
+// True if a car at `speed` asks to enter, `toLine` meters before its stop
+// line (see kAskMargin).
+[[nodiscard]] bool asksAt(float toLine, float speed);
+
 // True if a car is near a later zone of its group (see "Groups" above).
 // `toLine` is from its front bumper to that zone's line: kStopLineGap
 // before the zone's edge, along its path. Below zero once it is past it.
@@ -468,8 +560,9 @@ struct ZoneCar {
     bool asking = false;    // it asks to enter (see above)
     bool committed = false; // it never stops for these rules (see above)
     // It is near this zone (see "Groups" above). Always true at the first
-    // zone of its group. A committed car that is near is in the zone for
-    // rule 1. One that is far is not, if the asking car is clearlyFirst().
+    // zone of its group, and at a tight zone (see kTightLaneGap). A committed
+    // car that is near is in the zone for rule 1. One that is far is not, if
+    // the asking car is clearlyFirst().
     bool near = true;
     // Its center is in the zone, so its track starts at its rear bumper.
     // Only then does the start of its track show where the car really is

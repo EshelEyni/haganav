@@ -38,7 +38,8 @@ inline constexpr float kWindowBehind = 10.0F; // meters
 
 // The window reaches kWindowAheadBase + kWindowAheadPerSpeed * speed ahead of
 // the car, and never less than kMinWindowAhead. A car at 30 m/s needs about
-// 130 m to brake to a stop at kComfortBrake, and this gives it 140 m.
+// 130 m to brake to a stop at kComfortBrake, and this gives it 140 m. The
+// junction rules may ask for more (growWindow()).
 inline constexpr float kMinWindowAhead = 60.0F;     // meters
 inline constexpr float kWindowAheadBase = 20.0F;    // meters
 inline constexpr float kWindowAheadPerSpeed = 4.0F; // meters per (m/s), so seconds
@@ -156,6 +157,11 @@ struct TrafficAgent {
 //   whose position or motion is not a finite number is stranded too.
 [[nodiscard]] DriveInput stepAgent(TrafficAgent& agent, const Routes& routes, const CarMotion& now,
                                    Vec2 position, float stopDistance);
+
+// Grows the window until it reaches `ahead` meters past the car, or the path
+// ends. The agent picks the same roads it would pick later on its own, only
+// sooner. A window that already reaches that far stays as it is.
+void growWindow(TrafficAgent& agent, const Routes& routes, float ahead);
 
 // How far a car's nose, at `heading`, turns away from the path's direction
 // at `along`, in radians: 0 when it points along the path, pi when it

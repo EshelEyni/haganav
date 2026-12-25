@@ -4,6 +4,7 @@
 #include "core/fixed_timestep.hpp"
 #include "core/input.hpp"
 #include "core/map/city_map.hpp"
+#include "core/map/city_props.hpp"
 #include "core/map/mesh_helpers.hpp"
 #include "core/map/parked_cars.hpp"
 #include "core/map/street_details.hpp"
@@ -24,6 +25,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <limits>
 #include <numbers>
 #include <optional>
@@ -516,6 +518,21 @@ TEST_CASE("zones closer than kChainRoom make one group") {
     CHECK(groupSize(close) == 3);
 }
 
+TEST_CASE("a group surely ends only where the path runs kChainRoom past it") {
+    const auto pass = [](std::size_t zone, float in, float out) {
+        return ZonePass{.zone = zone, .crossing = {.in = in, .out = out}, .fromEdge = {}};
+    };
+    const std::vector<ZonePass> passes{pass(0, 10.0F, 25.0F), pass(1, 30.0F, 45.0F)};
+    REQUIRE(groupSize(passes) == 2);
+    CHECK_FALSE(groupEnds(passes, 45.0F));
+    CHECK_FALSE(groupEnds(passes, 45.0F + kChainRoom - 0.1F));
+    CHECK(groupEnds(passes, 45.0F + kChainRoom + 0.1F));
+    // A next zone that is too far away to join ends the group, too.
+    const std::vector<ZonePass> apart{pass(0, 10.0F, 25.0F), pass(1, 40.0F, 55.0F)};
+    CHECK(groupEnds(apart, 55.0F));
+    CHECK(groupEnds({}, 0.0F));
+}
+
 TEST_CASE("tracks that cross conflict, and lanes 3 m apart do not") {
     CHECK(trackGap(kEastbound, kNorthbound) == 0.0F);
     CHECK(trackGap(kEastbound, kWestbound) == doctest::Approx(3.0F));
@@ -973,6 +990,29 @@ TEST_CASE("a committed car that is past the first zone keeps its commit when it 
         notePass(pass, {.group = next, .toLine = 0.4F, .speed = 0.0F}, 4);
     }
     CHECK_FALSE(isCommitted(pass));
+}
+
+TEST_CASE("a committed car whose group grew gives its commit up for the whole group") {
+    // A zone can join the group of a committed car. The car commits to it
+    // with no check by the rules. But if the car then stands before the first
+    // zone, it asks again, and the rules judge every zone of its group.
+    const std::vector<ZonePass> group{
+        ZonePass{.zone = 3, .crossing = {.in = 10.0F, .out = 30.0F}, .fromEdge = 7},
+        ZonePass{.zone = 4, .crossing = {.in = 40.0F, .out = 60.0F}, .fromEdge = 9}};
+    const std::span<const ZonePass> seenFirst = std::span(group).first(1);
+    JunctionPass pass;
+    notePass(pass, {.group = seenFirst, .toLine = 0.4F, .speed = 1.0F}, 1);
+    CHECK_FALSE(takeVerdict(pass, seenFirst, true, false, 0.4F, 1.0F));
+    REQUIRE(pass.committedTo == std::vector<std::size_t>{3});
+    notePass(pass, {.group = group, .toLine = 0.3F, .speed = 1.0F}, 2);
+    CHECK(pass.committedTo == std::vector<std::size_t>{3, 4});
+    for (int step = 0; step <= kStartOffSteps; ++step) {
+        notePass(pass, {.group = group, .toLine = 0.2F, .speed = 0.0F}, 3);
+    }
+    CHECK_FALSE(isCommitted(pass));
+    CHECK(pass.askedAt == 1); // it keeps its place in the line
+    CHECK_FALSE(takeVerdict(pass, group, true, false, 0.2F, 0.0F));
+    CHECK(pass.committedTo == std::vector<std::size_t>{3, 4});
 }
 
 TEST_CASE("takeVerdict counts a car the watchdog lets in once per pass") {
@@ -1815,6 +1855,547 @@ TEST_CASE("two cars that meet at a sharp bend of a narrow street take turns, and
     CHECK(through[0]);
     CHECK(through[1]);
     CHECK(world.trafficContactSteps() == 0);
+}
+
+// --- Tight stretches (#275) -----------------------------------------------------------
+
+namespace {
+
+// How far the test building reaches into the street, past the curb.
+constexpr float kPoke = 1.0F;
+
+// loopCity() with a building at the south street, from A to B. It covers
+// the street from x = `from` to x = `to`, and it reaches kPoke into the lane
+// that runs east. That lane's path has to move toward the other lane there.
+CityMap tightCity(float from, float to) {
+    CityMap map = loopCity(kNarrowWidth);
+    const float curb = -kLoopHalf - (kNarrowWidth / 2.0F);
+    MapBuilding building;
+    building.height = 9.0F;
+    building.footprint = {
+        {from, curb - 5.0F}, {to, curb - 5.0F}, {to, curb + kPoke}, {from, curb + kPoke}};
+    map.buildings.push_back(std::move(building));
+    return map;
+}
+
+// tightCity() with nodes on its south street, at each x in `splits`, from
+// west to east. Each node has two arms, and the street runs straight on
+// there. An OSM way often ends in the middle of a street like that.
+CityMap splitCity(float from, float to, const std::vector<float>& splits) {
+    CityMap map = tightCity(from, to);
+    std::vector<RoadEdge>& edges = map.graph.edges;
+    edges.erase(edges.begin(), edges.begin() + 2); // the street from A to B, both ways
+    std::size_t last = kLoopA;
+    const auto join = [&](std::size_t next) {
+        const float length = lengthOf(sub(map.graph.nodes[next], map.graph.nodes[last]));
+        edges.push_back({last, next, length, 0});
+        edges.push_back({next, last, length, 0});
+        last = next;
+    };
+    for (const float x : splits) {
+        map.graph.nodes.push_back({x, -kLoopHalf});
+        join(map.graph.nodes.size() - 1);
+    }
+    join(kLoopB);
+    return map;
+}
+
+// A row of eight junctions on a 6 m street, with a building in the way right
+// in the middle: four junctions lie west of it, and four east of it. The
+// junctions of one side lie kRowGap apart, but it is `endGap` from the
+// outermost junction to the next one. A one-way street comes into each
+// junction from the south. So every car on the row can only drive straight
+// on. With kRowGap between them, the zones lie so close together that they
+// make one group with the tight stretch in the middle. That stretch is more
+// than kMinWindowAhead from both ends of the group.
+constexpr float kRowGap = 28.0F;
+constexpr float kRowMiddle = 74.0F; // between the two junctions in the middle
+constexpr std::size_t kRowSide = 4;
+constexpr std::size_t kRowCount = 2 * kRowSide;
+enum RowNode : std::size_t { kRowWest = kRowCount, kRowEast, kRowSw, kRowSe, kRowSouth };
+
+CityMap rowCity(float endGap) {
+    CityMap map;
+    map.attribution = "Map data (c) OpenStreetMap contributors, ODbL";
+    map.city.boundsMin = {-kCityHalf, -kCityHalf};
+    map.city.boundsMax = {kCityHalf, kCityHalf};
+    std::vector<Vec2>& nodes = map.graph.nodes;
+    // The middle of the building is at x = 0. `row` holds each junction's x,
+    // from west to east.
+    std::vector<float> row;
+    for (std::size_t k = 0; k < kRowSide; ++k) {
+        const float inner = (kRowMiddle / 2.0F) + (kRowGap * static_cast<float>(k));
+        const float x = k + 1 == kRowSide ? inner - kRowGap + endGap : inner;
+        row.insert(row.begin(), -x);
+        row.push_back(x);
+    }
+    const float end = row.back() + kArm;
+    for (const float x : row) {
+        nodes.push_back({x, 0.0F});
+    }
+    nodes.insert(nodes.end(), {{-end, 0.0F}, {end, 0.0F}, {-end, -kArm}, {end, -kArm}});
+    for (const float x : row) {
+        nodes.push_back({x, -kArm}); // kRowSouth + k
+    }
+    const auto road = [&map](std::size_t from, std::size_t to, bool oneWay) {
+        const Vec2 a = map.graph.nodes[from];
+        const Vec2 b = map.graph.nodes[to];
+        const float length = lengthOf(sub(b, a));
+        const std::size_t index = map.roads.size();
+        map.roads.push_back(makeRoad({a, b}, false));
+        map.roads.back().oneway = oneWay;
+        map.graph.edges.push_back({from, to, length, index});
+        if (!oneWay) {
+            map.graph.edges.push_back({to, from, length, index});
+        }
+    };
+    road(kRowWest, 0, false);
+    for (std::size_t k = 0; k + 1 < kRowCount; ++k) {
+        road(k, k + 1, false);
+        road(kRowSouth + k, kRowSouth + k + 1, false);
+    }
+    road(kRowCount - 1, kRowEast, false);
+    for (std::size_t k = 0; k < kRowCount; ++k) {
+        road(kRowSouth + k, k, true);
+    }
+    road(kRowWest, kRowSw, false);
+    road(kRowSw, kRowSouth, false);
+    road(kRowSouth + kRowCount - 1, kRowSe, false);
+    road(kRowSe, kRowEast, false);
+    MapBuilding building;
+    building.height = 9.0F;
+    building.footprint = {{-5.0F, -8.0F}, {5.0F, -8.0F}, {5.0F, -0.9F}, {-5.0F, -0.9F}};
+    map.buildings.push_back(std::move(building));
+    return map;
+}
+
+// The routes the World builds for the map: as routesOf(), but the paths keep
+// clear of the solids. The test holds its own copy of the solids, so it
+// works for as long as the routes do.
+Routes solidRoutesOf(const CityMap& map) {
+    const CollisionMap solids = makeCollisionMap(map, {});
+    const std::vector<ParkedCar> parked =
+        placeParkedCars(map, solids, kCarHalfSize, kParkedCarSeed);
+    return {map, buildLanes(map, parked, kCarHalfSize), [solids](const TurnedBox& box) {
+                return solids.overlapsBox(box, SolidFilter::CarBlockers);
+            }};
+}
+
+std::vector<Vec2> pointsOf(const std::vector<PathPoint>& path) {
+    std::vector<Vec2> points;
+    points.reserve(path.size());
+    for (const PathPoint& p : path) {
+        points.push_back(p.point);
+    }
+    return points;
+}
+
+// Where a car starts, at rest, and where it has got through.
+struct Start {
+    std::size_t edge = 0;
+    float station = 0.0F; // meters along its lane
+    std::uint32_t seed = 0;
+    float pastX = 0.0F; // it is through once its center is past this x
+};
+
+// Drives two cars at each other, one east and one west. They must never
+// touch, and never be in a tight zone at the same time. Both must get
+// through within `seconds`.
+void checkTakeTurns(const CityMap& map, const Start& east, const Start& west, int seconds = 30) {
+    const JunctionZones zones(map, solidRoutesOf(map));
+    const auto inTightZone = [&zones](Vec2 p) {
+        return std::ranges::any_of(zones.zonesAt(p),
+                                   [&](std::size_t z) { return zones.zones()[z].tight; });
+    };
+    World world(map);
+    quiet(world);
+    const std::optional<std::size_t> first =
+        world.startTrafficCar(east.edge, east.station, east.seed);
+    const std::optional<std::size_t> second =
+        world.startTrafficCar(west.edge, west.station, west.seed);
+    REQUIRE(first);
+    REQUIRE(second);
+    bool firstPast = false;
+    bool secondPast = false;
+    for (int step = 0; step < seconds * kSimHz && !(firstPast && secondPast); ++step) {
+        CAPTURE(step);
+        stepChecked(world);
+        REQUIRE_FALSE(boxTouchesBox(carBox(world, *first), carBox(world, *second)));
+        REQUIRE_FALSE(
+            (inTightZone(world.carPosition(*first)) && inTightZone(world.carPosition(*second))));
+        firstPast = firstPast || world.carPosition(*first).x > east.pastX;
+        secondPast = secondPast || world.carPosition(*second).x < west.pastX;
+    }
+    CHECK(firstPast);
+    CHECK(secondPast);
+    CHECK(world.trafficContactSteps() == 0);
+}
+
+} // namespace
+
+TEST_CASE("a lane that moved too close to the oncoming lane gets one zone along the stretch") {
+    const std::size_t aToB = 0; // loopCity()'s first two edges
+    const std::size_t bToA = 1;
+    const auto tightCount = [](const JunctionZones& zones) {
+        return std::ranges::count_if(zones.zones(), &JunctionZone::tight);
+    };
+
+    SUBCASE("without the building, the street has no zone") {
+        const CityMap map = loopCity(kNarrowWidth);
+        const JunctionZones zones(map, solidRoutesOf(map));
+        CHECK(zones.bendsOf(aToB).empty());
+        CHECK(tightCount(zones) == 0);
+    }
+
+    SUBCASE("a long building: one zone that follows the street") {
+        const CityMap map = tightCity(-15.0F, 15.0F);
+        const Routes routes = solidRoutesOf(map);
+        // A car is 1.8 m wide, so two cars cannot pass here.
+        REQUIRE(trackGap(pointsOf(lanePath(routes, aToB)), pointsOf(lanePath(routes, bToA))) <
+                2.0F * kCarHalfSize.y);
+        const JunctionZones zones(map, routes);
+        CHECK(tightCount(zones) == 1);
+        REQUIRE(zones.bendsOf(aToB).size() == 1);
+        REQUIRE(zones.bendsOf(bToA).size() == 1);
+        CHECK(zones.bendsOf(aToB)[0] == zones.bendsOf(bToA)[0]);
+        const JunctionZone& zone = zones.zones()[zones.bendsOf(aToB)[0]];
+        CHECK(zone.tight);
+        CHECK(std::abs(zone.center.x) < 1.0F);
+
+        // It covers the street beside the whole building, and the stop line
+        // lies well before it. But it does not reach far to the side, as a
+        // circle over the whole stretch would.
+        for (const float x : {-15.0F, 0.0F, 15.0F}) {
+            CHECK(zones.contains({x, -kLoopHalf}));
+        }
+        CHECK_FALSE(zones.contains({0.0F, -kLoopHalf + kBendZoneRadius + 1.0F}));
+        CHECK_FALSE(zones.contains({0.0F, -kLoopHalf - kBendZoneRadius - 1.0F}));
+        CHECK_FALSE(zones.contains({38.0F, -kLoopHalf}));
+        CHECK_FALSE(zones.contains({-38.0F, -kLoopHalf}));
+
+        // Every spot of the two lanes that is too close lies in the zone.
+        const std::vector<Vec2> back = pointsOf(lanePath(routes, bToA));
+        for (const Vec2 p : pointsOf(lanePath(routes, aToB))) {
+            if (trackGap(std::vector<Vec2>{p}, back) < kTightLaneGap) {
+                CHECK(zones.contains(p));
+            }
+        }
+    }
+
+    // Two buildings, and where the lanes lie at their usual gap between them.
+    const auto twoBuildings = [](float firstFrom, float firstTo, float secondFrom, float secondTo) {
+        CityMap map = tightCity(firstFrom, firstTo);
+        map.buildings.push_back(tightCity(secondFrom, secondTo).buildings.back());
+        const Routes routes = solidRoutesOf(map);
+        const std::vector<Vec2> back = pointsOf(lanePath(routes, bToA));
+        const float middle = (firstTo + secondFrom) / 2.0F;
+        const std::vector<Vec2> lane = pointsOf(lanePath(routes, aToB));
+        const auto between = std::ranges::find_if(lane, [&](Vec2 p) { return p.x >= middle; });
+        REQUIRE(between != lane.end());
+        // The lanes are not tight here. So there are two tight stretches.
+        REQUIRE(trackGap(std::vector<Vec2>{*between}, back) > kTightLaneGap);
+        return map;
+    };
+
+    SUBCASE("two buildings with no room to wait between them share a zone") {
+        const CityMap map = twoBuildings(-25.0F, -15.0F, 10.0F, 20.0F);
+        const JunctionZones zones(map, solidRoutesOf(map));
+        CHECK(tightCount(zones) == 1);
+        CHECK(zones.contains({-2.5F, -kLoopHalf}));
+    }
+
+    SUBCASE("two buildings with room to wait between them get a zone each") {
+        const CityMap map = twoBuildings(-30.0F, -25.0F, 20.0F, 25.0F);
+        const JunctionZones zones(map, solidRoutesOf(map));
+        CHECK(tightCount(zones) == 2);
+        CHECK_FALSE(zones.contains({-2.5F, -kLoopHalf}));
+        // Each lane lists them in its own driving order.
+        REQUIRE(zones.bendsOf(aToB).size() == 2);
+        REQUIRE(zones.bendsOf(bToA).size() == 2);
+        CHECK(zones.zones()[zones.bendsOf(aToB)[0]].center.x < 0.0F);
+        CHECK(zones.zones()[zones.bendsOf(bToA)[0]].center.x > 0.0F);
+    }
+
+    SUBCASE("the part of a stretch inside a node's zone needs no other zone") {
+        // The building stands at the corner at A. The lanes are tight from
+        // about 7 m past the node on. But the bend zone at the node reaches
+        // 8 m, and the cars take turns there already. So the stretch's zone
+        // only starts where the node's zone ends.
+        const CityMap map = tightCity(-45.0F, -35.0F);
+        const Routes routes = solidRoutesOf(map);
+        const JunctionZones zones(map, routes);
+        const Vec2 node = map.graph.nodes[kLoopA];
+        REQUIRE(zones.zoneOf(kLoopA));
+        const float radius = zones.zones()[*zones.zoneOf(kLoopA)].radius;
+        const std::vector<Vec2> back = pointsOf(lanePath(routes, bToA));
+        const std::vector<Vec2> lane = pointsOf(lanePath(routes, aToB));
+        REQUIRE(std::ranges::any_of(lane, [&](Vec2 p) {
+            return lengthOf(sub(p, node)) < radius - 0.5F &&
+                   trackGap(std::vector<Vec2>{p}, back) < kTightLaneGap;
+        }));
+        REQUIRE(zones.bendsOf(aToB).size() == 1);
+        const std::vector<Vec2>& line = zones.zones()[zones.bendsOf(aToB)[0]].line;
+        REQUIRE_FALSE(line.empty());
+        CHECK(lengthOf(sub(line.front(), node)) > radius - 0.2F);
+    }
+
+    SUBCASE("cars appear, and detours take turns, by the distance to the line") {
+        // The zone's line is about 50 m long. A new car keeps kStopLineGap
+        // plus half a car away from the zone (Traffic::spawn()). A detour
+        // must take its turn once it runs within half a car of it
+        // (Traffic::clearDetour()). Both ask with these margins.
+        const CityMap map = tightCity(-25.0F, 5.0F);
+        const JunctionZones zones(map, solidRoutesOf(map));
+        REQUIRE(zones.bendsOf(aToB).size() == 1);
+        const std::size_t z = zones.bendsOf(aToB)[0];
+        const JunctionZone& zone = zones.zones()[z];
+        REQUIRE(zone.line.size() >= 2);
+        const Vec2 end = zone.line.back();
+        constexpr float kSpawnGap = kStopLineGap + kCarHalfSize.x;
+        // Past the end of the line, along the street, and beside its middle.
+        for (const auto& [from, way] :
+             {std::pair{end, Vec2{1.0F, 0.0F}}, std::pair{zone.center, Vec2{0.0F, 1.0F}}}) {
+            const auto at = [&](float past) {
+                return add(from, scaled(way, kTightZoneRadius + past));
+            };
+            CAPTURE(from.x);
+            CHECK(zones.contains(at(kSpawnGap - 0.1F), kSpawnGap));
+            CHECK_FALSE(zones.contains(at(kSpawnGap + 0.1F), kSpawnGap));
+            CHECK(zones.zonesAt(at(kCarHalfSize.x - 0.1F), kCarHalfSize.x) == std::vector{z});
+            CHECK(zones.zonesAt(at(kCarHalfSize.x + 0.1F), kCarHalfSize.x).empty());
+        }
+    }
+
+    SUBCASE("a narrow bend beside the stretch joins its zone") {
+        // The street from C runs west to its corner, and then south. This
+        // building stands on its north side, and ends 4 m before the corner.
+        CityMap map = loopCity(kNarrowWidth);
+        const float curb = kLoopHalf + (kNarrowWidth / 2.0F);
+        MapBuilding building;
+        building.height = 9.0F;
+        building.footprint = {{-46.0F, curb - kPoke},
+                              {-20.0F, curb - kPoke},
+                              {-20.0F, curb + 5.0F},
+                              {-46.0F, curb + 5.0F}};
+        map.buildings.push_back(std::move(building));
+        const JunctionZones zones(map, solidRoutesOf(map));
+        const std::size_t cToA = edgeOf(map, kLoopC, kLoopA);
+        REQUIRE(zones.bendsOf(cToA).size() == 1);
+        const JunctionZone& zone = zones.zones()[zones.bendsOf(cToA)[0]];
+        CHECK(zone.tight);
+        // The zone still reaches kBendZoneRadius past the corner, more or less.
+        CHECK(zones.contains(add(kLoopCorner, {0.0F, 1.5F - kBendZoneRadius})));
+        CHECK(zones.contains({-20.0F, kLoopHalf}));
+    }
+}
+
+TEST_CASE("a tight turn at a node with two arms gives the node a zone") {
+    // The building is so small that only the turn past the node is tight.
+    // The lanes on both sides of it keep their usual gap.
+    const auto check = [](const CityMap& map, std::size_t firstNode, std::size_t lastNode) {
+        const Routes routes = solidRoutesOf(map);
+        const JunctionZones zones(map, routes);
+        for (std::size_t n = kLoopC + 1; n < map.graph.nodes.size(); ++n) {
+            CAPTURE(n);
+            const std::optional<std::size_t> zone = zones.zoneOf(n);
+            REQUIRE(zone.has_value() == (n >= firstNode && n <= lastNode));
+            if (zone) {
+                CHECK(zones.zones()[*zone].tight);
+                CHECK(zones.zones()[*zone].line.empty()); // a circle
+                CHECK(zones.zones()[*zone].radius >= kBendZoneRadius);
+                CHECK(zones.zones()[*zone].center.x == map.graph.nodes[n].x);
+            }
+        }
+        CHECK(std::ranges::count_if(zones.zones(), &JunctionZone::tight) ==
+              static_cast<std::ptrdiff_t>(lastNode - firstNode + 1));
+    };
+    constexpr std::size_t kFirstSplit = kLoopC + 1;
+
+    SUBCASE("from one lane into the next") {
+        const CityMap map = splitCity(-0.5F, 0.5F, {0.0F});
+        check(map, kFirstSplit, kFirstSplit);
+    }
+    SUBCASE("without the building, the node gets no zone") {
+        CityMap map = splitCity(-0.5F, 0.5F, {0.0F});
+        map.buildings.clear();
+        const JunctionZones zones(map, solidRoutesOf(map));
+        CHECK_FALSE(zones.zoneOf(kFirstSplit));
+    }
+    SUBCASE("through two one-point lanes") {
+        // The lanes between the three nodes are too short for a path of
+        // their own. So the turn drives past all three nodes at once. The
+        // turn back goes through the same two lanes, last to first.
+        const CityMap map = splitCity(-0.5F, 0.5F, {-6.0F, 0.0F, 6.0F});
+        const Routes routes = solidRoutesOf(map);
+        for (const std::size_t n : {kFirstSplit, kFirstSplit + 1}) {
+            const std::optional<LaneTrim> trim = routes.trim(edgeOf(map, n, n + 1));
+            REQUIRE(trim);
+            REQUIRE(trim->start == trim->end);
+        }
+        check(map, kFirstSplit, kFirstSplit + 2);
+    }
+}
+
+TEST_CASE("two cars never commit to a long group of zones from both ends") {
+    float endGap = kRowGap;
+    std::size_t groupNode = 0; // where the long group starts, for a car from the west
+    SUBCASE("the whole row is one group") {
+    }
+    SUBCASE("a car leaves one group and commits to the long one in the same step") {
+        // The outermost junction is a group of its own now. A car that
+        // leaves it is so close to the next stop line that it must decide at
+        // once.
+        endGap = 31.0F;
+        groupNode = 1;
+    }
+    CAPTURE(endGap);
+    const CityMap map = rowCity(endGap);
+    const Routes routes = solidRoutesOf(map);
+    const JunctionZones zones(map, routes);
+    const std::size_t west = edgeOf(map, kRowWest, 0);
+    const std::size_t east = edgeOf(map, kRowEast, kRowCount - 1);
+    const std::size_t middle = edgeOf(map, kRowSide - 1, kRowSide);
+    REQUIRE(zones.bendsOf(middle).size() == 1);
+    REQUIRE(zones.zoneOf(0));
+    REQUIRE(zones.zoneOf(groupNode));
+
+    // The tight zone runs from x = -edge to x = edge. A car at the stop line
+    // of the long group does not see it: its path window is too short. But
+    // the zone is in its group.
+    const JunctionZone& stretch = zones.zones()[zones.bendsOf(middle)[0]];
+    REQUIRE(stretch.tight);
+    const float edge = stretch.line.back().x + stretch.radius;
+    const float line = map.graph.nodes[groupNode].x -
+                       zones.zones()[*zones.zoneOf(groupNode)].radius - kStopLineGap;
+    REQUIRE(-edge - line > kMinWindowAhead);
+
+    // Two cars start from the two ends of the row, each just before its stop
+    // line. They would get to the stretch at the same moment. If neither one
+    // had asked for it yet when it set off, they would meet in it, nose to
+    // nose. The second car starts a little farther back.
+    const float first = stationBeforeLine(routes, zones.zones()[*zones.zoneOf(0)], west, 0.2F, 0);
+    for (const float later : {0.0F, 5.0F, 10.0F}) {
+        CAPTURE(later);
+        checkTakeTurns(map, {west, first, 1, edge}, {east, first - later, 2, -edge}, 60);
+    }
+}
+
+TEST_CASE("two cars that meet where a wall leaves room for one take turns, and never touch") {
+    const std::size_t aToB = 0;
+    const std::size_t bToA = 1;
+    // A lane's stations start at its first point, at x = -50 or x = 50.
+    SUBCASE("a short stretch: both cars get there at the same moment") {
+        checkTakeTurns(tightCity(-4.0F, 4.0F), {aToB, 20.0F, 1, 25.0F}, {bToA, 20.0F, 2, -25.0F});
+    }
+    SUBCASE("a long stretch") {
+        checkTakeTurns(tightCity(-12.0F, 12.0F), {aToB, 10.0F, 1, 32.0F}, {bToA, 10.0F, 2, -32.0F});
+    }
+    SUBCASE("a car that comes through a junction first counts before it is near") {
+        // Two 6 m streets cross. A building stands in the way on the east
+        // arm, 32 m from the junction. The first car comes from the west
+        // and drives straight on. The junction and the stretch lie close
+        // together, so it asks for both at once, and it goes first. It is
+        // then still far from the stretch. The second car stands at the
+        // other end, on its way west. In the junction, the two lanes lie
+        // 3 m apart, so the two cars do not conflict there. But the second
+        // car must not drive in now: they would meet in the stretch.
+        CityMap map = crossCity(false, true);
+        MapBuilding building;
+        building.height = 9.0F;
+        building.footprint = {{32.0F, -8.0F}, {42.0F, -8.0F}, {42.0F, -0.9F}, {32.0F, -0.9F}};
+        map.buildings.push_back(std::move(building));
+        const Routes routes = solidRoutesOf(map);
+        const JunctionZones zones(map, routes);
+        const std::size_t west = edgeOf(map, kWest, kCenter);
+        const std::size_t east = edgeOf(map, kEast, kCenter);
+        REQUIRE(zones.bendsOf(east).size() == 1);
+        REQUIRE(zones.zoneOf(kCenter));
+
+        // The first car stands just before its stop line. The second one is
+        // 1 m from its own line, so it goes a moment later. The lane from
+        // the east starts at x = kArm, and the stretch's zone ends at `edge`.
+        const float first =
+            stationBeforeLine(routes, zones.zones()[*zones.zoneOf(kCenter)], west, 0.2F);
+        float edge = 40.0F;
+        while (zones.zonesAt({edge, 0.0F}) == std::vector{zones.bendsOf(east)[0]}) {
+            edge += 0.1F;
+        }
+        const float second = kArm - edge - kStopLineGap - kCarHalfSize.x - 1.0F;
+        // A seed that takes a car from lane `from` straight on into lane
+        // `to`. The seed alone decides the first turn. So the search may
+        // start its agent halfway along the lane, where it sees the turn.
+        const auto seedFor = [&routes](std::size_t from, std::size_t to) {
+            std::uint32_t seed = 1;
+            const auto next = [&] {
+                const TrafficAgent agent = startAgent(routes, from, kArm / 2.0F, seed);
+                REQUIRE_FALSE(agent.lanesAhead.empty());
+                return agent.lanesAhead.front().edge;
+            };
+            while (next() != to) {
+                ++seed;
+                REQUIRE(seed < 1000);
+            }
+            return seed;
+        };
+        checkTakeTurns(map,
+                       {.edge = west,
+                        .station = first,
+                        .seed = seedFor(west, edgeOf(map, kCenter, kEast)),
+                        .pastX = edge},
+                       {.edge = east,
+                        .station = second,
+                        .seed = seedFor(east, edgeOf(map, kCenter, kWest)),
+                        .pastX = 0.0F});
+    }
+}
+
+// Which of the city's lanes come too close to the oncoming lane, and whether
+// a zone covers every such spot. It is skipped by default, because it reads
+// a big file. Run it with:
+//   haganav_tests --no-skip --test-case="*close to the oncoming lane*"
+TEST_CASE("list the city's lanes that come too close to the oncoming lane" * doctest::skip()) {
+    const MapLoadResult loaded = loadCityMap(std::filesystem::path(HAGANAV_TEST_DATA_DIR) / ".." /
+                                             ".." / "data" / "rosh-haayin.json");
+    REQUIRE(loaded.map);
+    const CityMap& map = *loaded.map;
+    const CollisionMap solids = makeCollisionMap(map, placeCityProps(map));
+    const std::vector<ParkedCar> parked =
+        placeParkedCars(map, solids, kCarHalfSize, kParkedCarSeed);
+    const Routes routes(map, buildLanes(map, parked, kCarHalfSize),
+                        [&solids](const TurnedBox& box) {
+                            return solids.overlapsBox(box, SolidFilter::CarBlockers);
+                        });
+    const JunctionZones zones(map, routes);
+    std::size_t tight = 0;
+    std::size_t bare = 0; // tight outside every zone somewhere
+    for (std::size_t e = 0; e < routes.edges().size(); ++e) {
+        const std::optional<std::size_t> back = routes.reverseOf(e);
+        if (!back || *back < e || !routes.usable(e) || !routes.usable(*back)) {
+            continue; // seen already, or no two AI cars meet there
+        }
+        const std::vector<Vec2> other = pointsOf(lanePath(routes, *back));
+        float closest = std::numeric_limits<float>::infinity();
+        Vec2 at;
+        bool outside = false;
+        for (const Vec2 p : pointsOf(lanePath(routes, e))) {
+            const float gap = trackGap(std::vector<Vec2>{p}, other);
+            outside = outside || (gap < kTightLaneGap && !zones.contains(p));
+            if (gap < closest) {
+                closest = gap;
+                at = p;
+            }
+        }
+        if (closest < kTightLaneGap) {
+            ++tight;
+            bare += outside ? 1 : 0;
+            MESSAGE("lanes " << e << " and " << *back << " come within " << closest << " m at ("
+                             << at.x << ", " << at.y << ")" << (outside ? ", with no zone" : ""));
+        }
+    }
+    MESSAGE(tight << " pairs of lanes come too close, " << bare << " of them outside every zone; "
+                  << std::ranges::count_if(zones.zones(), &JunctionZone::tight) << " tight zones");
+    CHECK(tight > 0);
+    CHECK(bare == 0);
 }
 
 // --- Still cars near a zone (#246) ----------------------------------------------------

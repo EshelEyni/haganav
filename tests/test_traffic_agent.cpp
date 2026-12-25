@@ -270,6 +270,32 @@ TEST_CASE("the same seed gives the same route, and another seed another route") 
     CHECK(drive(map, routes, 22, 60.0F).edges != first);
 }
 
+TEST_CASE("growWindow shows more of the same route, and never less") {
+    const CityMap map = gridCity();
+    const Routes routes = routesFor(map);
+    const std::size_t start = edgeBetween(map, kStartFrom, kStartTo);
+    const auto ahead = [](const TrafficAgent& agent) {
+        return pathLength(agent.path) - agent.along;
+    };
+    TrafficAgent grown = startAgent(routes, start, kStartStation, 7);
+    const std::size_t before = grown.path.size();
+    growWindow(grown, routes, 10.0F); // it reaches farther already
+    CHECK(grown.path.size() == before);
+    growWindow(grown, routes, 300.0F);
+    CHECK(ahead(grown) >= 300.0F);
+
+    // A second car with the same seed grows its window bit by bit. It picks
+    // the same lanes.
+    TrafficAgent slow = startAgent(routes, start, kStartStation, 7);
+    while (ahead(slow) < 300.0F) {
+        growWindow(slow, routes, ahead(slow) + 1.0F);
+    }
+    REQUIRE(slow.lanesAhead.size() == grown.lanesAhead.size());
+    for (std::size_t k = 0; k < slow.lanesAhead.size(); ++k) {
+        CHECK(slow.lanesAhead[k].edge == grown.lanesAhead[k].edge);
+    }
+}
+
 TEST_CASE("a car stops for the caller's stop, and is not stranded there") {
     const CityMap map = gridCity();
     const Routes routes = routesFor(map);
