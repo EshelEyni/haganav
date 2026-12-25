@@ -282,20 +282,20 @@ private:
     // the car.
     [[nodiscard]] bool straightBeside(const CenterLine& line, float station, Vec2 along) const {
         const float reach = halfSize_.x + kBendReach;
-        // How far the road's pieces turn to the right (below 0) and to the
-        // left (above 0) of the car, in radians.
-        float right = std::numeric_limits<float>::infinity();
-        float left = -std::numeric_limits<float>::infinity();
+        // The smallest and the biggest angle from the car to a piece of the
+        // road, in radians. To the left is above 0, to the right is below.
+        float smallest = std::numeric_limits<float>::infinity();
+        float biggest = -std::numeric_limits<float>::infinity();
         for (std::size_t i = 0; i + 1 < line.points.size(); ++i) {
             if (line.stations[i + 1] <= station - reach || line.stations[i] >= station + reach) {
                 continue; // too far away
             }
             const Vec2 piece = sub(line.points[i + 1], line.points[i]);
             const float turn = std::atan2(dot(piece, leftOf(along)), dot(piece, along));
-            right = std::min(right, turn);
-            left = std::max(left, turn);
+            smallest = std::min(smallest, turn);
+            biggest = std::max(biggest, turn);
         }
-        return left - right <= kParkingBendDegrees * std::numbers::pi_v<float> / 180.0F;
+        return biggest - smallest <= kParkingBendDegrees * std::numbers::pi_v<float> / 180.0F;
     }
 
     // True if no building or garden wall stands in the open width beside a
