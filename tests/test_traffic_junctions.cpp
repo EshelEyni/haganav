@@ -543,7 +543,7 @@ TEST_CASE("rule 1: a car waits for a committed car whose track it crosses") {
 TEST_CASE("rule 1: a committed car still far from a later zone of its group holds no one there") {
     std::vector<ZoneCar> cars{committedCar(0, kEastbound, 10), askingCar(1, kNorthbound, 20)};
     cars[0].near = false;
-    cars[0].toZone = 40.0F;
+    cars[0].secondsToZone = 4.0F;
     CHECK(mayEnter(cars, 1));
     // Once it is near, the other car waits for it again.
     cars[0].near = true;
@@ -560,36 +560,22 @@ TEST_CASE("rule 1: a committed car still far from a later zone of its group hold
 }
 
 TEST_CASE("rule 1: a far committed car counts unless the asking car gets there first (#276)") {
-    // The committed car drives at 5 m/s, 20 m from its line at this zone: 4 s.
+    // The committed car is still far from this zone. It needs 5 s.
     std::vector<ZoneCar> cars{committedCar(0, kEastbound, 10), askingCar(1, kNorthbound, 20)};
     cars[0].near = false;
-    cars[0].speed = 5.0F;
-    cars[0].toZone = 20.0F;
-    // The asking car needs 0.8 s, so it is there 3.2 s earlier.
-    cars[1].speed = 10.0F;
-    cars[1].toZone = 8.0F;
+    cars[0].secondsToZone = 5.0F;
+    // The asking car is there 4 s earlier.
+    cars[1].secondsToZone = 1.0F;
     CHECK(clearlyFirst(cars[1], cars[0]));
     CHECK(mayEnter(cars, 1));
-    // It is far from this zone too, and needs 3 s. Both could be there at once.
-    cars[1].toZone = 30.0F;
+    // It is far from this zone too. Both could be there at about once.
+    cars[1].secondsToZone = 3.0F;
     CHECK_FALSE(clearlyFirst(cars[1], cars[0]));
     CHECK_FALSE(mayEnter(cars, 1));
-    // The committed car stands right now. But it can drive on at any time,
-    // so it counts as if it drove at kGroupSpeed.
-    cars[0].speed = 0.0F;
-    CHECK_FALSE(mayEnter(cars, 1));
-    // The asking car stands 4 m from its line. At kGroupSpeed it is there in
-    // 0.8 s. On a detour it only drives at kDetourSpeed, so it needs 1.3 s.
-    cars[1].speed = 0.0F;
-    cars[1].toZone = 4.0F;
+    // An unknown time makes the car wait.
+    cars[1].secondsToZone = 0.0F;
     CHECK(mayEnter(cars, 1));
-    cars[1].detour = true;
-    CHECK_FALSE(mayEnter(cars, 1));
-    cars[1].detour = false;
-    // An unknown distance makes the car wait.
-    cars[1].toZone = 0.0F;
-    CHECK(mayEnter(cars, 1));
-    cars[0].toZone = std::numeric_limits<float>::quiet_NaN();
+    cars[0].secondsToZone = std::numeric_limits<float>::quiet_NaN();
     CHECK_FALSE(mayEnter(cars, 1));
 }
 

@@ -7,7 +7,6 @@
 #include "core/map/street_details.hpp"
 #include "core/math.hpp"
 #include "core/traffic/agent.hpp"
-#include "core/traffic/detour.hpp"
 #include "core/traffic/driver.hpp"
 #include "core/traffic/path.hpp"
 #include "core/traffic/routes.hpp"
@@ -577,11 +576,7 @@ bool nearZone(float toLine, float speed) {
 }
 
 bool clearlyFirst(const ZoneCar& car, const ZoneCar& other) {
-    const auto secondsToZone = [](const ZoneCar& c, float leastSpeed) {
-        return std::max(c.toZone, 0.0F) / std::max(c.speed, leastSpeed);
-    };
-    return secondsToZone(car, car.detour ? kDetourSpeed : kGroupSpeed) + kMainRoadSeconds <=
-           secondsToZone(other, kGroupSpeed);
+    return car.secondsToZone + kFirstSeconds <= other.secondsToZone;
 }
 
 Vec2 personLater(Vec2 position, Vec2 velocity) {

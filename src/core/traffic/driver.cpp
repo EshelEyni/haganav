@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <optional>
+#include <vector>
 
 namespace haganav::core {
 
@@ -181,6 +183,53 @@ DriverCommand drivePath(const CarMotion& now, Vec2 position, std::span<const Pat
     // A last safety net: a huge but finite input can still overflow a
     // float on the way. A held stop is always safe.
     return allFinite(command) ? command : kHeldStop;
+}
+
+float secondsAlongPath(std::span<const PathPoint> path, std::span<const float> stations,
+                       PathRange range, float speed) {
+    if (path.empty() || stations.size() != path.size() || !isUsable(path) ||
+        !std::isfinite(range.from) || !std::isfinite(range.to) || !std::isfinite(speed)) {
+        return std::numeric_limits<float>::quiet_NaN();
+    }
+    const float length = range.to - range.from;
+    if (length <= 0.0F) {
+        return 0.0F;
+    }
+    // Cut the stretch into short steps, about as long as the path's own.
+    constexpr float kStepLength = 1.0F; // meters
+    const auto count = static_cast<std::size_t>(std::ceil(length / kStepLength));
+    const float step = length / static_cast<float>(count);
+
+    // The speed cap at the end of each step. The walk goes along the path
+    // once, so `next` never moves back.
+    std::vector<float> limits(count);
+    std::size_t next = 0;
+    for (std::size_t k = 0; k < count; ++k) {
+        const float at = range.from + (static_cast<float>(k + 1) * step);
+        while (next + 1 < path.size() && stations[next] < at) {
+            ++next;
+        }
+        limits[k] = std::clamp(path[next].maxSpeed, kMinTurnSpeed, kCarTopSpeed);
+    }
+    // From the end back: the car must already be slow enough to brake for
+    // the caps that come after.
+    for (std::size_t k = count - 1; k > 0; --k) {
+        limits[k - 1] = std::min(limits[k - 1], approachSpeed(limits[k], step));
+    }
+    // From the start on: drive it. The rule v^2 = u^2 + 2 * a * d gives the
+    // speed after each step. A car that is too fast now only slows down as
+    // hard as it brakes.
+    float seconds = 0.0F;
+    float now = std::max(speed, 0.0F);
+    for (const float limit : limits) {
+        const float fastest = std::sqrt((now * now) + (2.0F * kCarEngineAcceleration * step));
+        const float slowest =
+            std::sqrt(std::max((now * now) - (2.0F * kComfortBrake * step), 0.0F));
+        const float then = std::max(std::min(fastest, limit), slowest);
+        seconds += 2.0F * step / (now + then); // at the average of the two speeds
+        now = then;
+    }
+    return seconds;
 }
 
 } // namespace haganav::core

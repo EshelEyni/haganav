@@ -420,10 +420,10 @@ inline constexpr float kCommitMargin = 0.5F; // meters
 // once it would get there within kMainRoadSeconds at `speed`.
 [[nodiscard]] bool nearZone(float toLine, float speed);
 
-// Rule 1 guesses when two cars will be at a zone. A car that stands or
-// crawls now can pick up speed at once. So the guess takes at least this
-// speed, about how fast cars drive round a small roundabout.
-inline constexpr float kGroupSpeed = 5.0F; // meters per second
+// A car may go into a zone before a committed car that is still far only if
+// it can be there this much earlier (rule 1, clearlyFirst()). By then it is
+// well into the zone, and the other car sees it there and follows it.
+inline constexpr float kFirstSeconds = 2.5F;
 
 // One AI car at one zone, as the traffic sees it in this step. The rules
 // judge every car whose group holds the zone, even one that does not ask
@@ -437,11 +437,10 @@ struct ZoneCar {
     // From its front bumper to its stop line, along its path. Below zero
     // once the front bumper is past the line.
     float toLine = 0.0F;
-    // The same to this zone's own line. A later zone of its group lies
-    // farther on. It is the real distance, also for a car that waits for its
-    // turn to start a detour. That car's `toLine` is only kDetourTurnLine
-    // (traffic.hpp), but it may still be 20 m from the zone.
-    float toZone = 0.0F;
+    // How soon its front bumper can be at this zone's own line, in seconds,
+    // if nothing stops it (secondsAlongPath() in driver.hpp). A later zone of
+    // its group lies farther on than the stop line. Zero once it is past.
+    float secondsToZone = 0.0F;
     float speed = 0.0F;     // meters per second, forward
     bool minor = false;     // it comes into this zone on a minor arm (rule 3)
     bool asking = false;    // it asks to enter (see above)
@@ -467,11 +466,9 @@ struct ZoneCar {
     bool detour = false;
 };
 
-// True if `car` gets to the zone at least kMainRoadSeconds before `other`:
-// each car's `toZone` at its speed now, but at no less than kGroupSpeed. If
-// `car` drives a detour, kDetourSpeed takes the place of kGroupSpeed: it
-// drives no faster there. A car past the line is there already. False if a
-// distance is not a number, which only ever makes a car wait.
+// True if `car` can be at the zone at least kFirstSeconds before `other`
+// (see `secondsToZone`). False if a time is not a number, which only ever
+// makes a car wait.
 [[nodiscard]] bool clearlyFirst(const ZoneCar& car, const ZoneCar& other);
 
 // What the rules of one zone say about one car.

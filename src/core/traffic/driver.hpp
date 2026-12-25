@@ -133,4 +133,18 @@ struct DriverCommand {
                                       std::span<const PathPoint> path, float stopDistance,
                                       PathRange search = {});
 
+// How soon a car can drive the stretch `range` of the path, in seconds, if
+// nothing stops it. It has `speed` at the start of the stretch. It speeds up
+// as hard as its engine can, and it slows down in time for the speed caps,
+// at kComfortBrake. So a real car is there a little later, but hardly ever
+// sooner. A guess from its speed now would be far off: a car that stands on
+// a straight street can do the next 30 m in about 3 s, and one that drives
+// round a small roundabout needs about 6 s.
+//
+// `stations` are the path's pathStations(). An empty stretch takes 0
+// seconds. The result is NaN if the path, the stations or a number does not
+// make sense.
+[[nodiscard]] float secondsAlongPath(std::span<const PathPoint> path,
+                                     std::span<const float> stations, PathRange range, float speed);
+
 } // namespace haganav::core

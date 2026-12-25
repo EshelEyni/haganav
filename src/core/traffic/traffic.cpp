@@ -703,7 +703,10 @@ void Traffic::judgeJunctions(const PhysicsWorld& physics, const Cars& cars,
         // rear bumper once that is farther on.
         const float trackFrom = std::max(crossing.in - kCarHalfSize.x, car.rear);
         const int topRank = zones_.zones()[at.zone].topRank;
-        // From the front bumper to this zone's own line, along the path.
+        // From the front bumper to this zone's own line, along the path. It
+        // cannot come from `toLine`: the stop line of a car that waits for
+        // its turn to start a detour is right there (kDetourTurnLine), but
+        // the car may still be 20 m from the zone.
         const float front = car.rear + (2.0F * kCarHalfSize.x);
         const float toZoneLine = crossing.in - kStopLineGap - front;
         zoneCars.push_back(
@@ -712,7 +715,9 @@ void Traffic::judgeJunctions(const PhysicsWorld& physics, const Cars& cars,
              .track = pathStretch(slot.agent->path, car.stations, trackFrom,
                                   crossing.out + kCarHalfSize.x),
              .toLine = car.toLine,
-             .toZone = toZoneLine,
+             .secondsToZone =
+                 secondsAlongPath(slot.agent->path, car.stations,
+                                  {.from = front, .to = front + toZoneLine}, car.speed),
              .speed = car.speed,
              .minor = zonePass.fromEdge && zones_.rankOf(*zonePass.fromEdge) < topRank,
              .asking = pass.asking,
