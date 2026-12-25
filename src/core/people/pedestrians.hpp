@@ -209,12 +209,19 @@ public:
     // in the step before.
     void afterStep(const PhysicsWorld& physics, std::span<const CarView> cars, float dt);
 
-    // Call it just after afterStep(). `playerCar` is the box of the car the
-    // player drives, if it moved in this step. Pass std::nullopt on foot or
-    // for a car that stood still. Each active person that the box touches,
-    // within kKnockTouchMargin, gets kPlayerHitExcuseSteps. For everyone
-    // else, the count runs down by one step.
-    void notePlayerCar(const std::optional<TurnedBox>& playerCar);
+    // The car the player drives: where it is now, and its body.
+    struct PlayerCar {
+        TurnedBox box;
+        b2BodyId body{};
+    };
+    // Call it just after afterStep(). `playerCar` is the car the player
+    // drives, if it moved in this step. Pass std::nullopt on foot or for a
+    // car that stood still. Each active person that the box touches, within
+    // kKnockTouchMargin, gets kPlayerHitExcuseSteps. So does a person whom
+    // the car pushed in the step, wherever they are now: a fast car can throw
+    // them farther than that inside one step (#283). For everyone else, the
+    // count runs down by one step.
+    void notePlayerCar(const PhysicsWorld& physics, const std::optional<PlayerCar>& playerCar);
 
     // How many knockdowns there have been since the pool was made.
     [[nodiscard]] std::uint64_t knockdowns() const { return knockdowns_; }
@@ -224,6 +231,11 @@ public:
     // in the next step that the person is off their place, and walks them
     // back. Tests use it. It does nothing for an inactive slot.
     void place(PhysicsWorld& physics, std::size_t i, Vec2 at);
+
+    // Where the body of every active person is now. The world asks right
+    // after the physics step, before afterStep() has read the new places
+    // (see World::stopCarsAtPeople()).
+    [[nodiscard]] std::vector<Vec2> bodyPlaces(const PhysicsWorld& physics) const;
 
     // Adds every active person to `bodies`, as a body that can push the
     // player.

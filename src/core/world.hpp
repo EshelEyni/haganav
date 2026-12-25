@@ -342,12 +342,12 @@ private:
     // The box of the car the player drives, or std::nullopt on foot.
     [[nodiscard]] std::optional<TurnedBox> playerCarBox() const;
 
-    // The same box, but only if the car moved faster than kCarStopSpeed in
+    // The same car, but only if it moved faster than kCarStopSpeed in
     // the last step. A car that stood still pushed nobody. A person pressed
     // against it was pushed by something else, such as an AI car, and that
-    // must still be reported (see kPlayerHitExcuseSteps). So only this box
+    // must still be reported (see kPlayerHitExcuseSteps). So only this car
     // gives a person the excuse.
-    [[nodiscard]] std::optional<TurnedBox> movingPlayerCarBox() const;
+    [[nodiscard]] std::optional<Pedestrians::PlayerCar> movingPlayerCar() const;
 
     // True if `p` is inside the area. NaN fails every comparison, so a
     // broken point is never inside.
@@ -396,6 +396,10 @@ private:
     // 3. After it, each one reads where it went. The pedestrians check if
     //    a car knocked one of them down.
     void stepMovers(Vec2 walk, bool run, DriveInput drive);
+
+    // Right after the physics step: stops each car at the pedestrians and at
+    // the player on foot, where Box2D missed them (see Cars::stopAtPeople()).
+    void stopCarsAtPeople();
 
     // The AI traffic, before the physics step: AI cars leave and appear
     // around the camera focus, and each one's agent adds its input to

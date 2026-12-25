@@ -50,7 +50,9 @@
 // clearlyFirst()).
 // This has a cost. A committed car can stand for a while, such as in a queue
 // on a roundabout. It may drive off at any moment. So a car at the next
-// entry, up to about 20 m ahead of it, waits for as long as it stands.
+// entry, up to about 20 m ahead of it, waits for as long as it stands,
+// unless the committed car stands because of it (see "Queues" below).
+//
 // A car that asks keeps its place in the line (rule 4) of every zone of
 // its group, near or far. So first come, first served still holds there.
 //
@@ -79,6 +81,8 @@
 //    The same holds the other way round. A push can leave the asking car
 //    in the zone, ahead of another car on that car's way. That car only
 //    follows the asking car, so it does not count either (#265).
+//    A committed car also does not count if its queue waits for the asking
+//    car (see "Queues" below).
 // 2. Its way has room: no car slower than kExitCrawlSpeed and no person who
 //    stays there is on its way through the group, or in the first
 //    kExitRoom meters past it. Otherwise it could stop in the junction, in
@@ -105,20 +109,31 @@
 // kComfortBrake "commits". A committed car never stops for these rules
 // again until it has left its group. Only the gap rule can stop it there.
 //
-// There is one way back. The gap rule can stop a committed car before it is
-// in the first zone, as when a person stands in front of it. The car then
-// stands about where a car that waits its turn stands, in nobody's way. By
-// the time it drives on, another car may have come near. So a car that
-// stands there gives its commit up, and the rules judge it again (#276).
-// Three kinds of car that stand keep their commit:
-// - A car that only starts off. It commits at a stand, and it needs a few
-//   steps to pick up speed (kStartOffSteps).
-// - A car that is past the first zone it committed to, and stands before
-//   the next one. A car can stand close behind it, in the group, and that
-//   one stays committed. If the first car had to wait again, the two of them
-//   and a car at the next zone could wait in a ring (see "Why the cars do
-//   not lock up").
-// - A car on a detour. It may stand in the other lane, where it cannot wait.
+// --- Queues ---
+// A car does not wait for a car whose queue cannot move before it does.
+// Take three cars. Car B asks at a junction. Car A asks there too, a little
+// later. Car C has committed, but A stands on its way. So A waits for B
+// (rule 4), and C waits for A (the gap rule). If B waited for C as well
+// (rule 1), the three would stand in a circle for good.
+//
+// So rule 1 follows C's queue, from each car to the one that it waits for
+// (ZoneCar::waitsFor). The walk comes to A. A needs the rules to let it in,
+// and they do not do that while B is in its way. So C cannot move before B
+// does, and C does not hold B. C does not hold A either: it waits for A
+// itself.
+//
+// The walk must end at a car that the rules hold. A car that drives, a
+// person, a parked car, the player's car or a stranded car may go at any
+// moment. Then the queue behind it moves, too. So behind one of those, a
+// committed car counts, as always.
+//
+// Once A has driven off, C may drive, too. So A only goes first where C
+// cannot hit it after that, because C stays behind it. That is not so in
+// two places. At a tight zone or a bend zone, two cars have no room to
+// pass. And if the ways of A and C split and meet again at a later zone of
+// their groups, C could overtake A and meet it there. In both places, A
+// waits for C, as before, and they may stand for good. That is better than
+// a crash.
 //
 // --- Room to wait ---
 // Take two narrow bends on one street, with room for one car between them.
@@ -148,17 +163,13 @@
 // --- Why the cars do not lock up ---
 // Rule 4 never makes two cars wait for each other: the line is one fixed
 // order, and a car only waits for cars ahead of it. Rule 1 waits for
-// committed cars, and they never wait for these rules. But a committed car
-// can stand behind a car that does (the gap rule). If that car gave its
-// commit up between two zones of the group, it could wait for a car at the
-// second zone (rule 4), which waits for the committed car behind it (rule
-// 1). All three would stand for good. So a car gives its commit up only
-// before the first zone. The cars that stand behind it there are not in the
-// group either, so they give theirs up too. Rule 1 skips some committed cars
-// (far ones, and ones ahead on the lane), but skipping only takes waits
-// away. Rule 3 waits for a main-road car that is coming. It soon asks, and
-// it is then ahead of every minor car in the line. What is left is rule 2, a
-// full exit, which only clears when the cars ahead drive on.
+// committed cars. They never wait for these rules, but they can stand
+// behind a car that does. "Queues" above ends most of those circles. Rule 1
+// skips some more committed cars (far ones, and ones ahead on the lane),
+// but skipping only takes waits away. Rule 3 waits for a main-road car that
+// is coming. It soon asks, and it is then ahead of every minor car in the
+// line. What is left is rule 2, a full exit, which only clears when the cars
+// ahead drive on.
 // Where cars have no room to pass, those cars wait past the zone, so a car
 // that comes the other way can still get out ("Room to wait" above). That
 // does not hold for two plain junctions close together on a narrow street.
@@ -589,11 +600,6 @@ inline constexpr int kJunctionWatchdogSteps = 8 * kSimHz;
 // the line commits as soon as it may go.
 inline constexpr float kCommitMargin = 0.5F; // meters
 
-// A committed car gives its commit up if it stands for longer than this
-// before the first zone (see "The rules"). A car that starts from a stand is
-// faster than kCarStopSpeed after about 3 steps, so it never does.
-inline constexpr int kStartOffSteps = kSimHz / 6;
-
 // How far a car at `speed` meters per second rolls while it brakes to a stop
 // at kComfortBrake. A speed below zero counts as zero.
 [[nodiscard]] float comfortStop(float speed);
@@ -639,6 +645,13 @@ struct ZoneCar {
     // JunctionZone::noPassing()). A committed car that is near is in the zone
     // for rule 1. One that is far is not, if the asking car is clearlyFirst().
     bool near = true;
+    // The car it stands and waits for, if any: an index in Cars. The rules
+    // follow a queue along it (see "Queues" above). It may be a car that is
+    // not at this zone, such as a parked car. It stays empty at a zone where
+    // two cars have no room to pass, so there every committed car counts.
+    std::optional<std::size_t> waitsFor;
+    // The zones of its group past this one, in the order of its way.
+    std::span<const ZonePass> later;
     // Its center is in the zone, so its track starts at its rear bumper.
     // Only then does the start of its track show where the car really is
     // (see rule 1 and aheadOnTrack()).
@@ -695,8 +708,6 @@ struct JunctionPass {
     std::uint64_t askedAt = 0;
     // The zones it has committed to. Empty while it has not committed.
     std::vector<std::size_t> committedTo;
-    bool pastFirst = false; // it is past the first zone it committed to
-    int standSteps = 0;     // how long it has stood since it committed, in steps
     int stoodAtLine = 0;
     bool timedOut = false; // the watchdog let it in on this pass
 };
@@ -706,18 +717,12 @@ struct PassView {
     std::span<const ZonePass> group; // its group (see groupSize()), empty if none
     float toLine = 0.0F;             // from its front bumper to its stop line, meters
     float speed = 0.0F;              // meters per second, forward
-    // It drives a detour through its group (detour.hpp). Then it is on the
-    // wrong side of the road, so it cannot wait at its stop line.
-    bool detour = false;
 };
 
 // Moves a car's pass on by one step, before the rules judge it.
 // - A committed car stays committed while the group's first zone is one it
 //   committed to. Every zone of its group then counts as committed: the car
 //   has no room to stop before any of them.
-// - But a committed car that stands outside the first zone it committed to
-//   for more than kStartOffSteps gives its commit up. It asks again, and it
-//   keeps its place in the line (rule 4). A car on a detour keeps its commit.
 // - Any other new first zone starts a new pass.
 // - It notes when the car begins to ask, and how long it has stood at its
 //   stop line. `step` is the traffic's step count, for rule 4.

@@ -1009,27 +1009,71 @@ std::vector<ZoneVerdict> judgeZone(std::span<const ZoneCar> cars) {
         }
     }
 
+    // True if car k has to wait while car `other` goes through the zone. A
+    // committed car that is already ahead on car k's way, on the same lane,
+    // does not count: car k only follows it.
+    // The same holds the other way round (#265). A push can leave car k in
+    // the zone, ahead of another car on that car's way. That car only
+    // follows car k, and the gap rule keeps it behind. So it does not count
+    // either. If car k waited for it, each car would wait for the other one,
+    // for good.
+    const auto inWay = [&](std::size_t k, std::size_t other) {
+        const ZoneCar& car = cars[k];
+        const ZoneCar& o = cars[other];
+        const bool followed = o.committed && o.inside && aheadOnTrack(car.track, o.track);
+        const bool leads = car.inside && aheadOnTrack(o.track, car.track);
+        return !followed && !leads && conflict(k, other);
+    };
+
+    // True if the ways of two cars split and meet again at a later zone. They
+    // come to that zone on different lanes, so neither one follows the other.
+    const auto meetAgain = [&](std::size_t a, std::size_t b) {
+        return std::ranges::any_of(cars[a].later, [&](const ZonePass& p) {
+            return std::ranges::any_of(cars[b].later, [&p](const ZonePass& q) {
+                return p.zone == q.zone && p.fromEdge != q.fromEdge;
+            });
+        });
+    };
+
+    // True if the committed car `other` stands in a queue that cannot move
+    // before car k does (see "Queues" in the header). It walks along the
+    // queue, from each car to the one that it waits for. It looks at no more
+    // than `count` cars: a longer walk means that the queue is a circle.
+    const auto queueWaitsFor = [&](std::size_t other, std::size_t k) {
+        std::optional<std::size_t> next = cars[other].waitsFor;
+        for (std::size_t looked = 0; next && looked < count; ++looked) {
+            const auto ahead = std::ranges::find(cars, *next, &ZoneCar::car);
+            if (ahead == cars.end()) {
+                return false; // not a car of this zone, so it may move at any moment
+            }
+            if (ahead->car == cars[k].car) {
+                // It is free as soon as car k drives off. So it must stay
+                // behind car k after that.
+                return !meetAgain(other, k);
+            }
+            // A car that asks needs the rules to let it in, and they do not
+            // do that while car k is in its way.
+            const auto front = static_cast<std::size_t>(ahead - cars.begin());
+            if (ahead->asking && !ahead->committed && inWay(front, k)) {
+                return true;
+            }
+            next = ahead->waitsFor;
+        }
+        return false;
+    };
+
     for (std::size_t place = 0; place < line.size(); ++place) {
         const std::size_t k = line[place];
         const ZoneCar& car = cars[k];
-        // Rule 1. A committed car that is already ahead on this car's way,
-        // on the same lane, does not count: this car only follows it.
-        // The same holds the other way round (#265). A push can leave this
-        // car in the zone, ahead of another car on that car's way. That car
-        // only follows this one, and the gap rule keeps it behind. So it
-        // does not count either. If this car waited for it, each car would
-        // wait for the other one, for good.
+        // Rule 1. A committed car counts, unless it waits for this car. One
+        // that is still far gets there later. The gap rule keeps it behind a
+        // car that went in clearly before it.
         const auto blocksK = [&](std::size_t other) {
             const ZoneCar& o = cars[other];
-            // A committed car that is still far gets there later. The gap
-            // rule keeps it behind a car that went in clearly before it. If
-            // it stands, it still counts as if it drove off now.
-            if (o.committed && !o.near && clearlyFirst(car, o)) {
+            if (o.committed && (queueWaitsFor(other, k) || (!o.near && clearlyFirst(car, o)))) {
                 return false;
             }
-            const bool followed = o.committed && o.inside && aheadOnTrack(car.track, o.track);
-            const bool leads = car.inside && aheadOnTrack(o.track, car.track);
-            return !followed && !leads && conflict(k, other);
+            return inWay(k, other);
         };
         const bool rule1 = std::ranges::none_of(inZone, blocksK);
         const bool rule2 = car.wayClear;
@@ -1079,30 +1123,12 @@ std::vector<ZoneVerdict> judgeZone(std::span<const ZoneCar> cars) {
 
 // --- One car's pass through a group -----------------------------------------------
 
-namespace {
-
-// True if a committed car gives its commit up: it has stood for a moment,
-// and it stands in nobody's way (see "The rules" in the header).
-bool givesCommitUp(const JunctionPass& pass, const PassView& view) {
-    return pass.standSteps > kStartOffSteps && !pass.pastFirst && !view.detour &&
-           view.toLine > -kStopLineGap;
-}
-
-} // namespace
-
 void notePass(JunctionPass& pass, const PassView& view, std::uint64_t step) {
     if (view.group.empty()) {
         pass = {};
         return;
     }
     const std::size_t first = view.group.front().zone;
-    if (isCommitted(pass)) {
-        pass.pastFirst = pass.pastFirst || pass.zone != first;
-        pass.standSteps = view.speed <= kCarStopSpeed ? pass.standSteps + 1 : 0;
-        if (givesCommitUp(pass, view)) {
-            pass.committedTo.clear(); // it still asks, so the rules judge it again
-        }
-    }
     if (isCommitted(pass) && std::ranges::find(pass.committedTo, first) != pass.committedTo.end()) {
         // Still on its way through the zones it committed to. Its group
         // hardly ever grows now: before a car asks, it sees its group up to
@@ -1147,7 +1173,6 @@ bool takeVerdict(JunctionPass& pass, std::span<const ZonePass> group, bool mayEn
     for (const ZonePass& p : group) {
         pass.committedTo.push_back(p.zone);
     }
-    pass.standSteps = 0;
     if (byWatchdog && !pass.timedOut) {
         pass.timedOut = true;
         return true;

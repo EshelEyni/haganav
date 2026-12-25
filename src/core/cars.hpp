@@ -54,6 +54,28 @@ inline constexpr float kCarSafetyFactor = 0.02F;
 // The rest is room for rounding.
 inline constexpr float kCarSpeedTolerance = 3.5F;
 
+// How far a car may be inside a wall at the end of a step, in meters. After
+// each step, Cars::afterStep() moves a car that is deeper back out to this
+// (see PhysicsWorld::pushOutOfSolids()). A car that scrapes along a flat wall
+// rests about 5 mm in, so it is not moved. The help is for a car that turns
+// against the corner of a building. A car jammed between two walls gets it
+// too. It still stands still (see tests/test_car_wall_hits.cpp).
+inline constexpr float kCarMaxSink = 0.01F;
+
+// The most that this help moves a car in one step, in meters. It is how far a
+// car at top speed drives in one step: 30 m/s / 60 = 0.5 m.
+// - A car that hits a wall alone needs less than 7 cm.
+// - A parked car next to a wall needs much more when a car rams it at top
+//   speed. In 55,000 such hits it was pressed up to 43 cm into the wall in one
+//   step. With a limit of 0.3 m, some were still up to 16 cm in. With
+//   0.5 m, none was more than 1 cm in.
+// The push cannot carry a car through a thin garden wall. It takes the
+// shortest way out. That leads to the far side only for a car that is more
+// than 1.05 m in: half of the car's width plus the wall's (1.8 m + 0.3 m).
+// A car that somehow got deeper into a building than this limit is still
+// reported by World::checkInvariants().
+inline constexpr float kCarMaxPushOut = 0.5F;
+
 // How far a car may sink into a person before World::checkInvariants()
 // complains, in meters. Every car is a Box2D bullet (see Cars::add()), so a
 // fast car stops at a person's side. In tests/test_cars.cpp a car at top
@@ -62,6 +84,12 @@ inline constexpr float kCarSpeedTolerance = 3.5F;
 // pressed a little into the parked car too. Without bullets, the car sank up
 // to 34 cm. 5 cm is the same room that kSolidOverlapTolerance gives a wall.
 inline constexpr float kCarOverlapTolerance = 0.05F;
+
+// How deep a car may end a step in a person before Cars::stopAtPeople()
+// moves it back, in meters. A normal touch must not count. Box2D lets shapes
+// in contact rest 5 mm deep. In city runs, a car that rolled into a person at
+// about 1 m/s, too slow for a sweep (see kCarSafetyFactor), went 1.6 cm deep.
+inline constexpr float kPersonRestDepth = 0.02F;
 
 // How close the player's center must be to a car's box to get in, in
 // meters. A player who touches the car is one radius (0.45 m) away. So the
@@ -187,7 +215,9 @@ public:
     // Box2D lists the bodies it moved (PhysicsWorld::movedBodies()), so
     // this only looks at the few awake cars, not at all of them. An
     // inactive car's body is off, so Box2D never moves it.
-    void afterStep(const PhysicsWorld& physics);
+    // First it moves a car that sank into a wall's corner back out (see
+    // kCarMaxSink).
+    void afterStep(PhysicsWorld& physics);
 
     // Moves car `i` at once to `at`, turned to `heading`, with `velocity`.
     // The previous state is set too, so the renderer does not glide from the
@@ -299,6 +329,27 @@ public:
     // A leaner counts like a car for a person's solids: with a leaner in
     // reach, a wall's slide must not head into the leaner too fast either.
     void limitApproaches(std::span<Person> people, float dt) const;
+
+    // Call it just after afterStep(). It stops each car at the people in
+    // `people`, at the places where the step left them. A car that ended the
+    // step deeper than kPersonRestDepth in someone goes back along its path,
+    // to the last place where it was not. It keeps its speed, as a car that
+    // Box2D stops in a sweep does.
+    //
+    // Box2D sweeps each car too, but it misses one case (#294, #302). It
+    // moves the people first, and then sweeps the cars against their new
+    // places. Say a person starts the step 9 cm ahead of a car, and comes at
+    // it. That is too far away for a contact, and at the end of the step
+    // they touch the spot where the car started. So the sweep starts with an
+    // overlap. Then Box2D gives up on it, and the car drives its whole step
+    // into the person: 6 and 9 cm in those runs.
+    //
+    // A car never goes back farther than its place before the step. If it was
+    // deep in someone there already, it only may not get deeper. So a car
+    // that drives away from a person is never held. And a person who is
+    // pressed into a car that does not move toward them still sinks in, and
+    // World::checkInvariants() still reports it.
+    void stopAtPeople(PhysicsWorld& physics, std::span<const Person> people);
 
 private:
     struct Car {

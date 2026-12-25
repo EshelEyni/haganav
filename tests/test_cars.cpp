@@ -1366,3 +1366,129 @@ TEST_CASE("a player who runs along a wall into the gap beside a parked car stops
         CHECK(distanceBetween(kCarAt, world.carPosition(kNearCar)) < 0.01F);
     }
 }
+
+namespace {
+
+// Drives a car east from the origin at 8.4 m/s for one step, 14 cm. Then it
+// calls stopAtPeople() with one person at `at`. In Box2D there is no person,
+// so nothing else stops the car. Returns the car's box after that.
+struct StoppedCar {
+    TurnedBox before; // where the physics step left the car
+    TurnedBox after;  // where stopAtPeople() left it
+    float speed = 0.0F;
+};
+StoppedCar stopOneCarAt(Vec2 at, float speed = 8.4F) {
+    PhysicsWorld physics;
+    Cars cars;
+    cars.add(physics, std::vector{ParkedCar{.center = {0.0F, 0.0F}, .heading = 0.0F, .look = 1}});
+    cars.place(physics, 0, {0.0F, 0.0F}, 0.0F, {speed, 0.0F});
+    cars.beforeStep(physics, kStep);
+    physics.step(kStep);
+    cars.afterStep(physics);
+    StoppedCar result;
+    result.before = {cars.position(0), kCarHalfSize, cars.heading(0)};
+    const std::array people{Cars::Person{.center = at, .radius = kPlayerRadius}};
+    cars.stopAtPeople(physics, people);
+    result.after = {cars.position(0), kCarHalfSize, cars.heading(0)};
+    result.speed = physics.velocity(cars.body(0)).x;
+    // The body and the car's own record must agree.
+    CHECK(physics.position(cars.body(0)).x == cars.position(0).x);
+    return result;
+}
+
+float depthOfPlayer(Vec2 at, const TurnedBox& box) {
+    return kPlayerRadius - signedDistanceToBox(at, box);
+}
+
+} // namespace
+
+TEST_CASE("stopAtPeople moves a car back out of a person who came into its way") {
+    constexpr TurnedBox kStart{{0.0F, 0.0F}, kCarHalfSize, 0.0F};
+    // A spot ahead of the nose of the car as it stood before the step. A
+    // person there overlaps that nose by `depth`.
+    const auto ahead = [](float depth) {
+        return Vec2{kCarHalfSize.x + kPlayerRadius - depth, 0.0F};
+    };
+
+    SUBCASE("7 mm into the start of the step, as in #294") {
+        const Vec2 at = ahead(0.007F);
+        const StoppedCar car = stopOneCarAt(at);
+        CHECK(depthOfPlayer(at, car.before) > 2.0F * kCarOverlapTolerance);
+        CHECK(depthOfPlayer(at, car.after) <= kPersonRestDepth + 0.0001F);
+        // It used the part of the step that it could, and it keeps its speed.
+        CHECK(car.after.center.x > 0.002F);
+        CHECK(car.speed > 8.0F);
+    }
+    SUBCASE("deeper than that before the step: the car stays where it was") {
+        const Vec2 at = ahead(0.03F);
+        const StoppedCar car = stopOneCarAt(at);
+        CHECK(depthOfPlayer(at, car.after) <= depthOfPlayer(at, kStart) + 0.0001F);
+        CHECK(car.after.center.x < 0.001F);
+    }
+    SUBCASE("a car that backs away from a person is not held") {
+        const StoppedCar car = stopOneCarAt(ahead(0.03F), -8.4F);
+        CHECK(car.before.center.x < -0.1F);
+        CHECK(car.after.center.x == car.before.center.x);
+    }
+    SUBCASE("a person beside the car, or one that is not a number, stops nothing") {
+        for (const Vec2 at : {Vec2{0.0F, kCarHalfSize.y + kPlayerRadius}, Vec2{kNaN, 0.0F}}) {
+            const StoppedCar car = stopOneCarAt(at);
+            CHECK(car.before.center.x > 0.1F);
+            CHECK(car.after.center.x == car.before.center.x);
+        }
+    }
+}
+
+TEST_CASE("the player who runs in between two passing cars sinks into neither") {
+    // The scene of #294. Two traffic cars pass each other. The player runs
+    // north, hits the nose of car B, and slides along it into the way of
+    // car A. Car B rolls at them and shoves them a little too. So in one step
+    // the player can go from a few centimeters ahead of car A to just inside
+    // the place where it stood. Box2D's sweep misses that. Without
+    // Cars::stopAtPeople(), car A sank up to 10 cm into the player in 8 of
+    // these 300 runs.
+    std::size_t carB = 0;
+    {
+        const World world;
+        while (!world.carIsTraffic(carB)) {
+            ++carB;
+        }
+    }
+    const std::size_t carA = carB + 1;
+    constexpr Vec2 kPlayerAt{0.0F, 45.9F}; // an open crossing of the test scene
+    constexpr float kHeadingA = 2.009F;    // north-west
+    constexpr float kHeadingB = -1.144F;   // south-east
+    InputState north;
+    north.move = {0.0F, 1.0F};
+    north.run = true;
+    int reachedA = 0;
+    for (int k = 0; k < 300; ++k) {
+        CAPTURE(k);
+        World world;
+        // Puts car `i` `back` meters behind `at`, driving toward it.
+        const auto start = [&world](std::size_t i, Vec2 at, float heading, float back,
+                                    float speed) {
+            const Vec2 way{std::cos(heading), std::sin(heading)};
+            const Vec2 from{at.x - (way.x * back), at.y - (way.y * back)};
+            world.activateCar(i, from, heading, 1);
+            world.placeCar(i, from, heading, {way.x * speed, way.y * speed});
+        };
+        world.placePlayer(kPlayerAt);
+        start(carB, {-1.396F, 49.22F}, kHeadingB, 0.8F, 5.0F);
+        // Each run starts car A 1 cm farther back, so it comes a little later.
+        start(carA, {2.77F, 45.6F}, kHeadingA, 2.0F + (0.01F * static_cast<float>(k)), 11.7F);
+        bool touchedA = false;
+        for (int step = 0; step < 40; ++step) {
+            world.update(north);
+            const std::vector<std::string> broken = world.checkInvariants();
+            CAPTURE(step);
+            CAPTURE(broken);
+            REQUIRE(broken.empty());
+            const TurnedBox box{world.carPosition(carA), kCarHalfSize, world.carHeading(carA)};
+            touchedA = touchedA || depthOfPlayer(world.playerPosition(), box) > -0.01F;
+        }
+        reachedA += touchedA ? 1 : 0;
+    }
+    // The scene is only worth something if car A often gets to the player.
+    CHECK(reachedA > 100);
+}

@@ -134,9 +134,7 @@ CityMap crossCity(bool mainRoad, bool southArm) {
 // - from the west, a car drives east through both junctions,
 // - from the south arm, a car turns right (east) at the second junction,
 //   onto the lane of the cars from the west.
-// All the streets are 6 m residential streets, so no arm is minor. With
-// `mainRoad`, the road from west to east is a main road. `gap` is how far
-// apart the two junctions are.
+// All the streets are 6 m residential streets, so no arm is minor.
 constexpr float kPairGap = 25.0F;
 
 enum PairNode : std::size_t {
@@ -152,21 +150,22 @@ enum PairNode : std::size_t {
     kPairSe
 };
 
-CityMap pairCity(float gap = kPairGap, bool mainRoad = false) {
+CityMap pairCity() {
     CityMap map;
     map.attribution = "Map data (c) OpenStreetMap contributors, ODbL";
     map.city.boundsMin = {-kCityHalf, -kCityHalf};
     map.city.boundsMax = {kCityHalf, kCityHalf};
-    const float east = gap + kArm;
-    map.graph.nodes = {{0.0F, 0.0F}, {gap, 0.0F},  {-kArm, 0.0F}, {east, 0.0F},   {0.0F, kArm},
-                       {gap, -kArm}, {east, kArm}, {-kArm, kArm}, {-kArm, -kArm}, {east, -kArm}};
-    const auto road = [&map](std::vector<std::size_t> nodes, bool oneWay, bool primary = false) {
+    const float east = kPairGap + kArm;
+    map.graph.nodes = {{0.0F, 0.0F},   {kPairGap, 0.0F},  {-kArm, 0.0F}, {east, 0.0F},
+                       {0.0F, kArm},   {kPairGap, -kArm}, {east, kArm},  {-kArm, kArm},
+                       {-kArm, -kArm}, {east, -kArm}};
+    const auto road = [&map](std::vector<std::size_t> nodes, bool oneWay) {
         std::vector<Vec2> points;
         for (const std::size_t n : nodes) {
             points.push_back(map.graph.nodes[n]);
         }
         const std::size_t index = map.roads.size();
-        map.roads.push_back(makeRoad(std::move(points), primary));
+        map.roads.push_back(makeRoad(std::move(points), false));
         map.roads.back().oneway = oneWay;
         for (std::size_t k = 0; k + 1 < nodes.size(); ++k) {
             const float length =
@@ -177,14 +176,61 @@ CityMap pairCity(float gap = kPairGap, bool mainRoad = false) {
             }
         }
     };
-    road({kPairWest, kFirst}, false, mainRoad);
-    road({kFirst, kSecond}, true, mainRoad);
-    road({kSecond, kPairEast}, false, mainRoad);
+    road({kPairWest, kFirst}, false);
+    road({kFirst, kSecond}, true);
+    road({kSecond, kPairEast}, false);
     road({kPairNorth, kFirst}, true);
     road({kPairSouth, kSecond}, true);
     road({kPairEast, kPairNe, kPairNorth, kPairNw, kPairWest, kPairSw, kPairSouth, kPairSe,
           kPairEast},
          false);
+    return map;
+}
+
+// A street that forks: a street from the west splits into two one-way
+// branches at kForkIn. They meet again at kForkOut, `gap` meters farther
+// east, and go on as one street. One branch is straight. The other one
+// swings out by `side` meters, over the node kForkSide. Both junctions make
+// one group.
+enum ForkNode : std::size_t {
+    kForkIn,
+    kForkOut,
+    kForkWest,
+    kForkEast,
+    kForkNe,
+    kForkNw,
+    kForkSide
+};
+
+CityMap forkCity(float gap, float side) {
+    CityMap map;
+    map.attribution = "Map data (c) OpenStreetMap contributors, ODbL";
+    map.city.boundsMin = {-kCityHalf, -kCityHalf};
+    map.city.boundsMax = {kCityHalf, kCityHalf};
+    map.graph.nodes = {{0.0F, 0.0F},       {gap, 0.0F},   {-kArm, 0.0F},     {gap + kArm, 0.0F},
+                       {gap + kArm, kArm}, {-kArm, kArm}, {gap * 0.7F, side}};
+    const auto road = [&map](std::vector<std::size_t> nodes, bool oneWay) {
+        std::vector<Vec2> points;
+        for (const std::size_t n : nodes) {
+            points.push_back(map.graph.nodes[n]);
+        }
+        const std::size_t index = map.roads.size();
+        map.roads.push_back(makeRoad(std::move(points), false));
+        map.roads.back().oneway = oneWay;
+        for (std::size_t k = 0; k + 1 < nodes.size(); ++k) {
+            const float length =
+                lengthOf(sub(map.graph.nodes[nodes[k + 1]], map.graph.nodes[nodes[k]]));
+            map.graph.edges.push_back({nodes[k], nodes[k + 1], length, index});
+            if (!oneWay) {
+                map.graph.edges.push_back({nodes[k + 1], nodes[k], length, index});
+            }
+        }
+    };
+    road({kForkWest, kForkIn}, false);
+    road({kForkIn, kForkOut}, true);
+    road({kForkIn, kForkSide, kForkOut}, true);
+    road({kForkOut, kForkEast}, false);
+    road({kForkEast, kForkNe, kForkNw, kForkWest}, false);
     return map;
 }
 
@@ -597,6 +643,120 @@ TEST_CASE("rule 1: a far committed car counts unless the asking car gets there f
     CHECK_FALSE(mayEnter(cars, 1));
 }
 
+namespace {
+
+// Three cars at one zone that could wait for each other in a circle. Car 0
+// asks first, from the south. Car 1 asks after it, from the east, on a track
+// that crosses car 0's. Car 2 comes from the west. It has committed, and it
+// stands behind car 1.
+std::vector<ZoneCar> circleOfThree() {
+    const std::vector<Vec2> fromEast{{12.0F, 0.0F}, {-12.0F, 0.0F}};
+    std::vector<ZoneCar> cars{askingCar(0, kNorthbound, 20), askingCar(1, fromEast, 30),
+                              committedCar(2, kEastbound, 10)};
+    cars[1].askedAt = 200;
+    cars[2].speed = 0.0F;
+    cars[2].waitsFor = 1;
+    return cars;
+}
+
+} // namespace
+
+TEST_CASE("rule 1: a car does not wait for a committed car that waits for it (#310)") {
+    std::vector<ZoneCar> cars{committedCar(0, kEastbound, 10), askingCar(1, kNorthbound, 20)};
+    CHECK_FALSE(mayEnter(cars, 1));
+    cars[0].waitsFor = 1;
+    CHECK(mayEnter(cars, 1));
+}
+
+TEST_CASE("rule 1: a car waits for the car behind it if that car could overtake it (#310)") {
+    std::vector<ZoneCar> cars{committedCar(0, kEastbound, 10), askingCar(1, kNorthbound, 20)};
+    cars[0].waitsFor = 1;
+    const std::vector<ZonePass> later{{.zone = 5, .crossing = {}, .fromEdge = 50}};
+    cars[0].later = later;
+    CHECK(mayEnter(cars, 1)); // only one of them comes to zone 5
+    // Both come to zone 5 on the same lane, so one follows the other there.
+    cars[1].later = later;
+    CHECK(mayEnter(cars, 1));
+    // They come to zone 5 on two lanes. Car 0 may be there first.
+    const std::vector<ZonePass> otherLane{{.zone = 5, .crossing = {}, .fromEdge = 51}};
+    cars[1].later = otherLane;
+    CHECK_FALSE(mayEnter(cars, 1));
+}
+
+TEST_CASE("rule 1: three cars do not wait for each other in a circle (#310)") {
+    std::vector<ZoneCar> cars = circleOfThree();
+    CHECK(mayEnter(cars, 0));
+    CHECK_FALSE(mayEnter(cars, 1)); // so car 2 stays behind it
+    // The queue may be longer.
+    cars.push_back(committedCar(3, kEastbound, 10));
+    CHECK_FALSE(mayEnter(cars, 0));
+    cars[3].waitsFor = 2;
+    CHECK(mayEnter(cars, 0));
+    // A car that asks can wait in the queue, too. Car 1 is not in car 0's
+    // way now, but it stands behind it.
+    cars = circleOfThree();
+    cars[1].track = {{-12.0F, 20.0F}, {12.0F, 20.0F}};
+    CHECK_FALSE(mayEnter(cars, 0));
+    cars[1].waitsFor = 0;
+    CHECK(mayEnter(cars, 0));
+}
+
+TEST_CASE("rule 1: the front car of a queue never goes together with the asking car (#310)") {
+    // Both cars pass by the committed car in this step. So only their order
+    // in the line keeps them apart. The order must not depend on which car
+    // has the lower index.
+    std::vector<ZoneCar> cars = circleOfThree();
+    cars[1].askedAt = cars[0].askedAt;
+    for (const std::size_t front : {std::size_t{0}, std::size_t{1}}) {
+        CAPTURE(front);
+        cars[0].car = 1 - front;
+        cars[1].car = front;
+        cars[2].waitsFor = front;
+        const std::vector<ZoneVerdict> verdicts = judgeZone(cars);
+        CHECK(verdicts[0].mayEnter == (front == 1));
+        CHECK(verdicts[1].mayEnter == (front == 0));
+    }
+}
+
+TEST_CASE("rule 1: two cars never both go because of the same queue (#310)") {
+    // Cars 0 and 3 cross. The queue of car 2 ends at car 1, and car 1 crosses
+    // both of them.
+    std::vector<ZoneCar> cars = circleOfThree();
+    cars.push_back(askingCar(3, {{-12.0F, 3.0F}, {12.0F, 3.0F}}, 40));
+    cars[1].track = {{12.0F, -6.0F}, {-12.0F, 6.0F}};
+    const std::vector<ZoneVerdict> verdicts = judgeZone(cars);
+    CHECK(verdicts[0].mayEnter);
+    CHECK_FALSE(verdicts[1].mayEnter);
+    CHECK_FALSE(verdicts[3].mayEnter);
+}
+
+TEST_CASE("rule 1: a committed car counts if its queue may move at any moment (#310)") {
+    std::vector<ZoneCar> cars = circleOfThree();
+    REQUIRE(mayEnter(cars, 0));
+    const std::vector<Vec2> farAway{{-12.0F, 20.0F}, {12.0F, 20.0F}};
+    SUBCASE("it waits for no car") {
+        cars[2].waitsFor.reset(); // but for a person, for example
+    }
+    SUBCASE("it waits for a car that is not at this zone") {
+        cars[2].waitsFor = 99; // a parked car, the player's car or a stranded car
+    }
+    SUBCASE("the front car has committed") {
+        cars[1].track = farAway;
+        cars[1].committed = true;
+    }
+    SUBCASE("the front car does not ask") {
+        cars[1].asking = false;
+    }
+    SUBCASE("the asking car is not in the way of the front car") {
+        cars[1].track = farAway;
+    }
+    SUBCASE("the queue is a circle of its own") {
+        cars[1].track = farAway;
+        cars[1].waitsFor = 2;
+    }
+    CHECK_FALSE(mayEnter(cars, 0));
+}
+
 TEST_CASE("a car is near a later zone once it would ask there, or once it is 3 s away") {
     // At rest it would ask within kAskMargin of the line.
     CHECK(nearZone(kAskMargin - 0.1F, 0.0F));
@@ -914,105 +1074,6 @@ TEST_CASE("a car commits to its whole group once it cannot stop, and stays commi
     notePass(pass, {.group = next, .toLine = 30.0F, .speed = speed}, 3);
     CHECK_FALSE(isCommitted(pass));
     CHECK(pass.zone == 9U);
-}
-
-TEST_CASE("a committed car that stands before its stop line is judged again (#276)") {
-    const std::vector<ZonePass> group{
-        ZonePass{.zone = 3, .crossing = {.in = 10.0F, .out = 30.0F}, .fromEdge = 7}};
-    const auto committedPass = [&group] {
-        JunctionPass pass;
-        notePass(pass, {.group = group, .toLine = 0.4F, .speed = 0.0F}, 1);
-        CHECK_FALSE(takeVerdict(pass, group, true, false, 0.4F, 0.0F));
-        REQUIRE(isCommitted(pass));
-        return pass;
-    };
-    // Steps the pass until the car has stood for `steps` more steps.
-    const auto stand = [&group](JunctionPass& pass, int steps, float toLine, bool detour = false) {
-        for (int k = 0; k < steps; ++k) {
-            notePass(pass, {.group = group, .toLine = toLine, .speed = 0.0F, .detour = detour}, 5);
-        }
-    };
-    // A car that has just committed is slow for a few steps. It keeps its
-    // turn while it starts off, and a new stand counts from zero.
-    JunctionPass pass = committedPass();
-    stand(pass, kStartOffSteps, 0.4F);
-    CHECK(isCommitted(pass));
-    notePass(pass, {.group = group, .toLine = 0.4F, .speed = kCarStopSpeed + 0.1F}, 5);
-    stand(pass, kStartOffSteps, 0.4F);
-    CHECK(isCommitted(pass));
-    // It stands longer than that. It gives its commit up, and it keeps its
-    // place in the line. It commits again only if the rules let it in.
-    stand(pass, 1, 0.4F);
-    CHECK_FALSE(isCommitted(pass));
-    CHECK(pass.asking);
-    CHECK(pass.askedAt == 1);
-    CHECK_FALSE(takeVerdict(pass, group, false, false, 0.4F, 0.0F));
-    CHECK_FALSE(isCommitted(pass));
-    CHECK_FALSE(takeVerdict(pass, group, true, false, 0.4F, 0.0F));
-    CHECK(isCommitted(pass));
-    // The new commit starts off anew too.
-    stand(pass, kStartOffSteps, 0.4F);
-    CHECK(isCommitted(pass));
-
-    // A car a little past its line is still outside the zone. It gives its
-    // commit up too. A car in the zone, or on a detour, stays committed.
-    pass = committedPass();
-    stand(pass, kStartOffSteps + 1, 0.1F - kStopLineGap);
-    CHECK_FALSE(isCommitted(pass));
-    pass = committedPass();
-    stand(pass, kSimHz, -kStopLineGap);
-    CHECK(isCommitted(pass));
-    pass = committedPass();
-    stand(pass, kSimHz, 0.4F, true);
-    CHECK(isCommitted(pass));
-}
-
-TEST_CASE("a committed car that is past the first zone keeps its commit when it stands") {
-    const std::vector<ZonePass> group{
-        ZonePass{.zone = 3, .crossing = {.in = 10.0F, .out = 30.0F}, .fromEdge = 7},
-        ZonePass{.zone = 4, .crossing = {.in = 40.0F, .out = 60.0F}, .fromEdge = 9}};
-    const std::span<const ZonePass> second = std::span(group).subspan(1);
-    JunctionPass pass;
-    notePass(pass, {.group = group, .toLine = 0.4F, .speed = 0.0F}, 1);
-    CHECK_FALSE(takeVerdict(pass, group, true, false, 0.4F, 0.0F));
-    REQUIRE(isCommitted(pass));
-    for (int step = 0; step < kSimHz; ++step) {
-        notePass(pass, {.group = second, .toLine = 0.4F, .speed = 0.0F}, 2);
-    }
-    CHECK(isCommitted(pass));
-    // Its next group is a new pass. There it can give its commit up again.
-    const std::vector<ZonePass> next{
-        ZonePass{.zone = 9, .crossing = {.in = 80.0F, .out = 99.0F}, .fromEdge = 11}};
-    notePass(pass, {.group = next, .toLine = 0.4F, .speed = 0.0F}, 3);
-    CHECK_FALSE(takeVerdict(pass, next, true, false, 0.4F, 0.0F));
-    REQUIRE(isCommitted(pass));
-    for (int step = 0; step <= kStartOffSteps; ++step) {
-        notePass(pass, {.group = next, .toLine = 0.4F, .speed = 0.0F}, 4);
-    }
-    CHECK_FALSE(isCommitted(pass));
-}
-
-TEST_CASE("a committed car whose group grew gives its commit up for the whole group") {
-    // A zone can join the group of a committed car. The car commits to it
-    // with no check by the rules. But if the car then stands before the first
-    // zone, it asks again, and the rules judge every zone of its group.
-    const std::vector<ZonePass> group{
-        ZonePass{.zone = 3, .crossing = {.in = 10.0F, .out = 30.0F}, .fromEdge = 7},
-        ZonePass{.zone = 4, .crossing = {.in = 40.0F, .out = 60.0F}, .fromEdge = 9}};
-    const std::span<const ZonePass> seenFirst = std::span(group).first(1);
-    JunctionPass pass;
-    notePass(pass, {.group = seenFirst, .toLine = 0.4F, .speed = 1.0F}, 1);
-    CHECK_FALSE(takeVerdict(pass, seenFirst, true, false, 0.4F, 1.0F));
-    REQUIRE(pass.committedTo == std::vector<std::size_t>{3});
-    notePass(pass, {.group = group, .toLine = 0.3F, .speed = 1.0F}, 2);
-    CHECK(pass.committedTo == std::vector<std::size_t>{3, 4});
-    for (int step = 0; step <= kStartOffSteps; ++step) {
-        notePass(pass, {.group = group, .toLine = 0.2F, .speed = 0.0F}, 3);
-    }
-    CHECK_FALSE(isCommitted(pass));
-    CHECK(pass.askedAt == 1); // it keeps its place in the line
-    CHECK_FALSE(takeVerdict(pass, group, true, false, 0.2F, 0.0F));
-    CHECK(pass.committedTo == std::vector<std::size_t>{3, 4});
 }
 
 TEST_CASE("takeVerdict counts a car the watchdog lets in once per pass") {
@@ -1370,110 +1431,53 @@ TEST_CASE("two cars far from a junction of their groups do not meet there (#276)
     }
 }
 
-TEST_CASE("a committed car that a person stops at its line gives way when it goes (#276)") {
-    const CityMap map = roundaboutCity();
+namespace {
+
+// A car starts at rest on the edge from node `from` to node `to`. Its front
+// bumper stands `toLine` meters before its stop line at `to`.
+std::size_t startAtLine(World& world, const CityMap& map, std::size_t from, std::size_t to,
+                        float toLine, std::uint32_t seed) {
     const Routes routes = routesOf(map);
     const JunctionZones zones(map, routes);
-    const JunctionZone& top = zones.zones()[*zones.zoneOf(kRoundTop)];
-    const JunctionZone& left = zones.zones()[*zones.zoneOf(kRoundLeft)];
-    const std::size_t fromNorth = edgeOf(map, kRoundNorth, kRoundTop);
-    const std::size_t fromWest = edgeOf(map, kRoundWest, kRoundLeft);
+    const std::size_t edge = edgeOf(map, from, to);
+    const JunctionZone& zone = zones.zones()[*zones.zoneOf(to)];
+    const std::optional<std::size_t> car =
+        world.startTrafficCar(edge, stationBeforeLine(routes, zone, edge, toLine, to), seed);
+    REQUIRE(car);
+    return *car;
+}
 
-    // Car y stands at the line of the junction at kRoundLeft. Car x is still
-    // far from there, so y may go, and it commits. Then the player stands
-    // `ahead` meters in front of its bumper for `hold` steps. So y stops just
-    // before its line, or up to 3 m past it, but still outside the zone. By
-    // the time the player leaves, x is close.
-    for (const float ahead : {1.5F, 4.0F, 5.0F, 6.5F}) {
-        for (int hold = 306; hold <= 342; hold += 6) {
-            CAPTURE(ahead);
-            CAPTURE(hold);
-            World world(map);
-            quiet(world);
-            const Vec2 home = world.playerPosition();
-            const std::optional<std::size_t> x = world.startTrafficCar(
-                fromNorth, stationBeforeLine(routes, top, fromNorth, 0.5F, kRoundTop), 1);
-            const std::optional<std::size_t> y = world.startTrafficCar(
-                fromWest, stationBeforeLine(routes, left, fromWest, 0.3F, kRoundLeft), 2);
-            REQUIRE(x);
-            REQUIRE(y);
-            for (int step = 0; step < hold; ++step) {
-                if (step == 6) {
-                    CHECK(speedOf(world, *y) > 0.0F); // it was on its way
-                    world.placePlayer(add(world.carPosition(*y), {kCarHalfSize.x + ahead, 0.0F}));
-                }
-                stepChecked(world);
-            }
-            CHECK(speedOf(world, *y) < kCarStopSpeed);
-            const float past = world.carPosition(*y).x + kCarHalfSize.x -
-                               (left.center.x - left.radius - kStopLineGap);
-            CAPTURE(past);
-            CHECK(past < kStopLineGap);
-            world.placePlayer(home);
-            driveOut(world, {.x = *x, .y = *y});
-        }
+void steps(World& world, int count) {
+    for (int step = 0; step < count; ++step) {
+        stepChecked(world);
     }
 }
 
-TEST_CASE("a car that a person stops between two junctions does not lock up the group (#276)") {
-    // Two junctions on a main road, 8.9 m from zone edge to zone edge. So one
-    // car just fits between them.
-    const float gap = [] {
-        const CityMap map = pairCity(kPairGap, true);
-        const JunctionZones zones(map, routesOf(map));
-        return zones.zones()[*zones.zoneOf(kFirst)].radius +
-               zones.zones()[*zones.zoneOf(kSecond)].radius + 8.9F;
-    }();
-    const CityMap map = pairCity(gap, true);
-    const Routes routes = routesOf(map);
-    const JunctionZones zones(map, routes);
-    const JunctionZone& first = zones.zones()[*zones.zoneOf(kFirst)];
-    const JunctionZone& second = zones.zones()[*zones.zoneOf(kSecond)];
-    const std::size_t fromWest = edgeOf(map, kPairWest, kFirst);
-    const std::size_t fromSouth = edgeOf(map, kPairSouth, kSecond);
-    const float secondLine = second.center.x - second.radius - kStopLineGap;
+} // namespace
 
-    // Car y asks first at the second junction, but the player stands on its
-    // way. So car e commits to both junctions, and car c does so behind it.
-    // Then the player steps in front of e, just before the second line, and
-    // c stops close behind it. If e had to ask again now, it would wait for
-    // y, y for c (it stays committed), and c for e: all three for good.
-    for (const float before : {0.5F, 0.8F, 1.1F}) {
-        CAPTURE(before);
+TEST_CASE("three cars at two junctions do not wait for each other in a circle (#276)") {
+    const CityMap map = pairCity();
+    for (const float toLine : {0.3F, 1.0F, 2.0F}) {
+        CAPTURE(toLine);
         World world(map);
         quiet(world);
-        const Vec2 home = world.playerPosition();
-        const std::optional<std::size_t> e = world.startTrafficCar(
-            fromWest, stationBeforeLine(routes, first, fromWest, 38.0F, kFirst), 1);
-        const std::optional<std::size_t> c = world.startTrafficCar(
-            fromWest, stationBeforeLine(routes, first, fromWest, 48.0F, kFirst), 1);
-        const std::optional<std::size_t> y = world.startTrafficCar(
-            fromSouth, stationBeforeLine(routes, second, fromSouth, 0.5F, kSecond), 2);
-        REQUIRE(e);
-        REQUIRE(c);
-        REQUIRE(y);
-        world.placePlayer({world.carPosition(*y).x, second.center.y - second.radius + 2.0F});
-        for (int step = 0;
-             step < 15 * kSimHz && frontOf(world, *e).x < first.center.x + first.radius; ++step) {
+        // Car c commits to both junctions, and drives past the first one.
+        const std::size_t c = startAtLine(world, map, kPairWest, kFirst, 0.5F, 1);
+        steps(world, 80);
+        // Then b asks at the second junction. Car a asks there right after
+        // it, and it stands on c's way. (In the city, a car can lose its
+        // turn while it stands between two junctions, #304.)
+        const std::size_t b = startAtLine(world, map, kPairSouth, kSecond, 0.5F, 2);
+        const std::size_t a = startAtLine(world, map, kFirst, kSecond, toLine, 1);
+        const auto out = [&world](std::size_t car) {
+            return rearOf(world, car).x > kPairGap + 15.0F;
+        };
+        for (int step = 0; step < 20 * kSimHz && !(out(a) && out(b) && out(c)); ++step) {
             stepChecked(world);
         }
-        world.placePlayer({secondLine + kStandstillGap + kPlayerRadius + 0.75F - before,
-                           world.carPosition(*e).y});
-        for (int step = 0; step < 5 * kSimHz; ++step) {
-            stepChecked(world);
-        }
-        CHECK(speedOf(world, *e) < kCarStopSpeed);
-        CHECK(frontOf(world, *e).x < secondLine);
-        CHECK(frontOf(world, *c).x > first.center.x);
-
-        world.placePlayer(home);
-        const auto isOut = [&](std::size_t car) { return rearOf(world, car).x > second.center.x; };
-        for (int step = 0; step < 20 * kSimHz && !(isOut(*e) && isOut(*c) && isOut(*y)); ++step) {
-            stepChecked(world);
-        }
-        CHECK(isOut(*e));
-        CHECK(isOut(*c));
-        CHECK(isOut(*y));
+        CHECK(out(a));
+        CHECK(out(b));
+        CHECK(out(c));
     }
 }
 
@@ -3615,60 +3619,6 @@ TEST_CASE("a main-road car drives through while a car waits for its turn to pass
     CHECK(world.trafficContactSteps() == 0);
 }
 
-TEST_CASE("a car that a person stops on its way around a still car keeps its turn (#276)") {
-    // A car that stands on its detour stands in the other lane, or across
-    // the street. It cannot wait there for a new turn. So it keeps its
-    // commit, and a main-road car that comes meanwhile waits for it.
-    const CityMap map = crossCity(true, true);
-    const Routes routes = routesOf(map);
-    const JunctionZones zones(map, routes);
-    const JunctionZone& center = zones.zones()[*zones.zoneOf(kCenter)];
-    World world(map);
-    quiet(world);
-    const Vec2 home = world.playerPosition();
-    const std::size_t still = parkedCars(world, 1).front();
-    const Vec2 stillAt = northOfZone(routes, map, center, 5.0F);
-    world.placeCar(still, stillAt, kHeadSouth);
-    const std::size_t edge = edgeOf(map, kNorth, kCenter);
-    const std::optional<std::size_t> car =
-        world.startTrafficCar(edge, stationBeforeLine(routes, center, edge, 30.0F), 1);
-    REQUIRE(car);
-
-    // The player steps in front of it when it is next to the still car.
-    for (int step = 0; step < 20 * kSimHz && world.carPosition(*car).y > stillAt.y + 1.0F; ++step) {
-        stepChecked(world);
-    }
-    REQUIRE(world.trafficOnDetour(*car));
-    const float heading = world.carHeading(*car);
-    world.placePlayer(
-        add(world.carPosition(*car),
-            scaled(Vec2{std::cos(heading), std::sin(heading)}, kCarHalfSize.x + 1.6F)));
-    for (int step = 0; step < kSimHz; ++step) {
-        stepChecked(world);
-    }
-    CHECK(speedOf(world, *car) < kCarStopSpeed);
-    CHECK(frontOf(world, *car).y > center.radius); // still outside the zone
-
-    // A main-road car comes, and the player leaves.
-    const std::size_t mainEdge = edgeOf(map, kEast, kCenter);
-    const std::optional<std::size_t> main =
-        world.startTrafficCar(mainEdge, stationBeforeLine(routes, center, mainEdge, 25.0F), 7);
-    REQUIRE(main);
-    world.placeCar(*main, world.carPosition(*main), world.carHeading(*main), {-10.0F, 0.0F});
-    for (int step = 0; step < kSimHz / 4; ++step) {
-        stepChecked(world);
-    }
-    world.placePlayer(home);
-    for (int step = 0; step < kSimHz; ++step) {
-        stepChecked(world);
-    }
-    CHECK(speedOf(world, *car) > 1.0F); // it drove on at once
-    const StillPass pass =
-        passWithin(world, *car, still, 20.0F, [&] { return pastNorthCar(world, *car, stillAt); });
-    CHECK(pass.seconds);
-    CHECK(world.trafficContactSteps() == 0);
-}
-
 TEST_CASE("a car that waits to pass a still car knows how far it is from the zone (#276)") {
     // A car with a planned detour asks the rules where it stands, so its
     // `toLine` is not its way to the line. Here car y stands behind a still
@@ -3832,6 +3782,135 @@ TEST_CASE("a way around a still car does not carry a car wide at the bend after 
                 stepChecked(world);
             }
             CHECK(world.trafficContactSteps() == 0);
+        }
+    }
+}
+
+// --- Queues (#310) --------------------------------------------------------------------
+
+namespace {
+
+// A junction with a narrow street that bends close to it. The street leaves
+// the junction (kBendCross) to the east. After 26 m it turns to the south, to
+// kBendSouth. The bend gets a bend zone of its own.
+enum BendNode : std::size_t { kBendCross, kBendWest, kBendNorth, kBendSouth };
+
+CityMap crossAndBendCity() {
+    constexpr float kBendAt = 26.0F;
+    CityMap map;
+    map.attribution = "Map data (c) OpenStreetMap contributors, ODbL";
+    map.city.boundsMin = {-kCityHalf, -kCityHalf};
+    map.city.boundsMax = {kCityHalf, kCityHalf};
+    map.graph.nodes = {{0.0F, 0.0F}, {-kArm, 0.0F}, {0.0F, kArm}, {kBendAt, -kArm}};
+    const std::array<std::vector<Vec2>, 3> streets{
+        {{{-kArm, 0.0F}, {0.0F, 0.0F}},
+         {{0.0F, kArm}, {0.0F, 0.0F}},
+         {{kBendAt, -kArm}, {kBendAt, 0.0F}, {0.0F, 0.0F}}}};
+    const std::array<std::size_t, 3> from{kBendWest, kBendNorth, kBendSouth};
+    for (std::size_t k = 0; k < streets.size(); ++k) {
+        const std::size_t index = map.roads.size();
+        float length = 0.0F;
+        for (std::size_t p = 0; p + 1 < streets[k].size(); ++p) {
+            length += lengthOf(sub(streets[k][p + 1], streets[k][p]));
+        }
+        map.roads.push_back(makeRoad(streets[k], false));
+        map.graph.edges.push_back({from[k], kBendCross, length, index});
+        map.graph.edges.push_back({kBendCross, from[k], length, index});
+    }
+    map.roads.back().width = kNarrowWidth;
+    return map;
+}
+
+// Car c comes from the west on the map of forkCity(), and commits to both
+// junctions. It takes one branch. Car a then starts on the other branch,
+// `station` meters past its start, so it has no turn. Its body is on c's way.
+struct ForkPair {
+    std::size_t c = 0;
+    std::size_t a = 0;
+};
+
+ForkPair startForkPair(World& world, const CityMap& map, bool aGoesStraight, float station) {
+    const Routes routes = routesOf(map);
+    const JunctionZones zones(map, routes);
+    const std::size_t west = edgeOf(map, kForkWest, kForkIn);
+    const std::size_t straight = edgeOf(map, kForkIn, kForkOut);
+    const std::size_t round = edgeOf(map, kForkIn, kForkSide);
+    const std::size_t cEdge = aGoesStraight ? round : straight;
+    const std::size_t aEdge = aGoesStraight ? straight : round;
+    const std::optional<std::size_t> c = world.startTrafficCar(
+        west, stationBeforeLine(routes, zones.zones()[*zones.zoneOf(kForkIn)], west, 0.5F, kForkIn),
+        seedFor(routes, west, cEdge));
+    REQUIRE(c);
+    for (int step = 0; step < 45; ++step) {
+        stepChecked(world);
+    }
+    const std::optional<LaneTrim> trim = routes.trim(aEdge);
+    REQUIRE(trim);
+    const std::optional<std::size_t> a = world.startTrafficCar(aEdge, trim->start + station, 1);
+    REQUIRE(a);
+    return {.c = *c, .a = *a};
+}
+
+} // namespace
+
+TEST_CASE("a car and the committed car that waits behind it do not wait for each other (#310)") {
+    // Car a stands just before the junction where the branches meet. Car c
+    // comes up beside it and cannot pass. So c waits for a. If a waited for
+    // c, too, both would stand for good.
+    constexpr float kGap = 24.0F;
+    const CityMap map = forkCity(kGap, 4.0F);
+    for (const float station : {12.2F, 14.2F, 16.2F}) {
+        CAPTURE(station);
+        World world(map);
+        quiet(world);
+        const ForkPair cars = startForkPair(world, map, true, station);
+        const auto isOut = [&world](std::size_t car) {
+            return rearOf(world, car).x > kGap + 15.0F;
+        };
+        for (int step = 0; step < 20 * kSimHz && !(isOut(cars.a) && isOut(cars.c)); ++step) {
+            stepChecked(world);
+        }
+        CHECK(isOut(cars.a));
+        CHECK(isOut(cars.c));
+    }
+}
+
+TEST_CASE("a car is not overtaken by the car behind it, and hit where their ways meet (#310)") {
+    // Car a stands at the start of the longer branch, on the way of car c.
+    // If a drove off, c would overtake it on the shorter branch, and they
+    // would meet at the next junction. Both have committed there by then.
+    // So a waits for c, and c for a. They stand for good. That is a lock-up,
+    // but it is better than a crash.
+    const CityMap map = forkCity(28.0F, 5.0F);
+    World world(map);
+    quiet(world);
+    startForkPair(world, map, false, 3.2F);
+    for (int step = 0; step < 20 * kSimHz; ++step) {
+        stepChecked(world); // no two cars touch
+    }
+}
+
+TEST_CASE("cars that have no room to pass still wait for each other at a bend (#310)") {
+    // Car a stands in the bend without a turn. Car c comes round the bend the
+    // other way, and stops close in front of it. If a drove off, it would
+    // swing into c. So a waits, although c waits for a, too.
+    // Car c is already on its way through the bend when a appears, so a did not
+    // hold it back at its stop line.
+    const CityMap map = crossAndBendCity();
+    const std::size_t in = edgeOf(map, kBendSouth, kBendCross);
+    const std::size_t out = edgeOf(map, kBendCross, kBendSouth);
+    for (const float station : {22.8F, 25.2F}) {
+        CAPTURE(station);
+        World world(map);
+        quiet(world);
+        const std::optional<std::size_t> c = world.startTrafficCar(in, kArm - 15.7F, 1);
+        REQUIRE(c);
+        for (int step = 0; step < 30; ++step) {
+            stepChecked(world);
+        }
+        REQUIRE(world.startTrafficCar(out, station, 1));
+        for (int step = 0; step < 20 * kSimHz; ++step) {
+            stepChecked(world); // no two cars touch
         }
     }
 }
