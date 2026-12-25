@@ -29,13 +29,18 @@
 //
 // A car is "near" a later zone of its group once it would ask there if that
 // zone came first, or once it is kMainRoadSeconds from that zone's line
-// (see nearZone()). A committed car is in a later zone for rule 1 only
-// while it is near. Before that, it is still on its way there, like a
-// main-road car that is far off (rule 3). So a car that waits at that zone
-// may go in first, and the committed car follows it there (the gap rule,
-// gap.hpp). On a roundabout, a car that has just come in is far from the
-// exits on the other side. The cars at those entries do not wait for it
-// until it comes near: a car on the ring is like a car on a main road.
+// (see nearZone()). Before that, a committed car is still on its way to
+// that zone, like a main-road car that is far off (rule 3). So a car that
+// waits right at that zone may go in first, and the committed car follows
+// it there (the gap rule, gap.hpp). On a roundabout, a car that has just
+// come in is far from the exits on the other side. The cars at those
+// entries do not wait for it until it comes near: a car on the ring is like
+// a car on a main road.
+// But the asking car can be far from that zone too, on a fast road or with
+// other zones of its group in between. Then both cars could get there at
+// the same time, and neither one stops for these rules any more (#276). So
+// the asking car goes only if it gets there clearly first (see
+// clearlyFirst()).
 // A car that asks keeps its place in the line (rule 4) of every zone of
 // its group, near or far. So first come, first served still holds there.
 //
@@ -59,6 +64,8 @@
 //    aheadOnTrack()). This happens at a merge, such as where a roundabout's
 //    entry meets the ring. Once the car on the ring is past the merge, the
 //    car at the entry need not wait until it has left the whole zone.
+//    A committed car that is still far from the zone does not count
+//    either, if the asking car gets there clearly first (see "Groups").
 //    The same holds the other way round. A push can leave the asking car
 //    in the zone, ahead of another car on that car's way. That car only
 //    follows the asking car, so it does not count either (#265).
@@ -86,6 +93,12 @@
 // kComfortBrake "commits". A committed car never stops for these rules
 // again until it has left its group. Only the gap rule can stop it there.
 //
+// There is one way back. The gap rule can stop a committed car before it is
+// over its stop line, as when a person stands in front of it. The car then
+// stands where a car that waits its turn stands, in nobody's way. By the
+// time it drives on, another car may have come near. So a car that stands
+// there gives its commit up, and the rules judge it again (#276).
+//
 // --- The watchdog ---
 // Main roads first could keep a minor car waiting forever on a busy road.
 // So a minor car that has asked for kJunctionWatchdogSteps stops giving way
@@ -96,14 +109,15 @@
 // --- Why the cars do not lock up ---
 // Rule 4 never makes two cars wait for each other: the line is one fixed
 // order, and a car only waits for cars ahead of it. Rule 1 waits for
-// committed cars, and they never wait for these rules. It skips some of
-// them (far ones, and ones ahead on the lane), but skipping only takes
-// waits away. Rule 3 waits for a main-road car that is coming. It soon
-// asks, and it is then ahead of every minor car in the line. What is left
-// is rule 2, a full exit, which only clears when the cars ahead drive on.
-// A car that stands still for good never drives on. So a car that rule 2
-// holds for such a car drives around it, in its turn (#246, see
-// kDetourTurnLine in traffic.hpp).
+// committed cars, and they never wait for these rules. A car that gave its
+// commit up does wait, but it is no committed car then: it is back in the
+// line. Rule 1 skips some committed cars (far ones, and ones ahead on the
+// lane), but skipping only takes waits away. Rule 3 waits for a main-road
+// car that is coming. It soon asks, and it is then ahead of every minor car
+// in the line. What is left is rule 2, a full exit, which only clears when
+// the cars ahead drive on. A car that stands still for good never drives
+// on. So a car that rule 2 holds for such a car drives around it, in its
+// turn (#246, see kDetourTurnLine in traffic.hpp).
 //
 // In a group, a car takes its place in the line of each zone. The lines
 // all use the same order, except that a car can be minor at one zone and
@@ -406,6 +420,11 @@ inline constexpr float kCommitMargin = 0.5F; // meters
 // once it would get there within kMainRoadSeconds at `speed`.
 [[nodiscard]] bool nearZone(float toLine, float speed);
 
+// Rule 1 guesses when two cars will be at a zone. A car that stands or
+// crawls now can pick up speed at once. So the guess takes at least this
+// speed, about how fast cars drive round a small roundabout.
+inline constexpr float kGroupSpeed = 5.0F; // meters per second
+
 // One AI car at one zone, as the traffic sees it in this step. The rules
 // judge every car whose group holds the zone, even one that does not ask
 // yet: rule 3 looks at main-road cars that are coming.
@@ -418,13 +437,18 @@ struct ZoneCar {
     // From its front bumper to its stop line, along its path. Below zero
     // once the front bumper is past the line.
     float toLine = 0.0F;
+    // The same to this zone's own line. A later zone of its group lies
+    // farther on. It is the real distance, also for a car that waits for its
+    // turn to start a detour. That car's `toLine` is only kDetourTurnLine
+    // (traffic.hpp), but it may still be 20 m from the zone.
+    float toZone = 0.0F;
     float speed = 0.0F;     // meters per second, forward
     bool minor = false;     // it comes into this zone on a minor arm (rule 3)
     bool asking = false;    // it asks to enter (see above)
     bool committed = false; // it never stops for these rules (see above)
     // It is near this zone (see "Groups" above). Always true at the first
-    // zone of its group. A committed car is in the zone for rule 1 only
-    // while it is near.
+    // zone of its group. A committed car that is near is in the zone for
+    // rule 1. One that is far is not, if the asking car is clearlyFirst().
     bool near = true;
     // Its center is in the zone, so its track starts at its rear bumper.
     // Only then does the start of its track show where the car really is
@@ -442,6 +466,13 @@ struct ZoneCar {
     // one of its lane. The extra room does no harm then.
     bool detour = false;
 };
+
+// True if `car` gets to the zone at least kMainRoadSeconds before `other`:
+// each car's `toZone` at its speed now, but at no less than kGroupSpeed. If
+// `car` drives a detour, kDetourSpeed takes the place of kGroupSpeed: it
+// drives no faster there. A car past the line is there already. False if a
+// distance is not a number, which only ever makes a car wait.
+[[nodiscard]] bool clearlyFirst(const ZoneCar& car, const ZoneCar& other);
 
 // What the rules of one zone say about one car.
 struct ZoneVerdict {
@@ -486,12 +517,18 @@ struct PassView {
     std::span<const ZonePass> group; // its group (see groupSize()), empty if none
     float toLine = 0.0F;             // from its front bumper to its stop line, meters
     float speed = 0.0F;              // meters per second, forward
+    // It drives a detour through its group (detour.hpp). Then it is on the
+    // wrong side of the road, so it cannot wait at its stop line.
+    bool detour = false;
 };
 
 // Moves a car's pass on by one step, before the rules judge it.
 // - A committed car stays committed while the group's first zone is one it
 //   committed to. Every zone of its group then counts as committed: the car
 //   has no room to stop before any of them.
+// - But a committed car that stands still before its stop line gives its
+//   commit up. It asks again, and it keeps its place in the line (rule 4).
+//   A car on a detour keeps its commit.
 // - Any other new first zone starts a new pass.
 // - It notes when the car begins to ask, and how long it has stood at its
 //   stop line. `step` is the traffic's step count, for rule 4.

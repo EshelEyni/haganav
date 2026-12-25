@@ -7,6 +7,7 @@
 #include "core/map/street_details.hpp"
 #include "core/math.hpp"
 #include "core/traffic/agent.hpp"
+#include "core/traffic/detour.hpp"
 #include "core/traffic/driver.hpp"
 #include "core/traffic/path.hpp"
 #include "core/traffic/routes.hpp"
@@ -575,6 +576,14 @@ bool nearZone(float toLine, float speed) {
            toLine <= std::max(comfortStop(v) + kAskMargin, v * kMainRoadSeconds);
 }
 
+bool clearlyFirst(const ZoneCar& car, const ZoneCar& other) {
+    const auto secondsToZone = [](const ZoneCar& c, float leastSpeed) {
+        return std::max(c.toZone, 0.0F) / std::max(c.speed, leastSpeed);
+    };
+    return secondsToZone(car, car.detour ? kDetourSpeed : kGroupSpeed) + kMainRoadSeconds <=
+           secondsToZone(other, kGroupSpeed);
+}
+
 Vec2 personLater(Vec2 position, Vec2 velocity) {
     if (!isFinite(velocity)) {
         return position;
@@ -627,12 +636,11 @@ std::vector<ZoneVerdict> judgeZone(std::span<const ZoneCar> cars) {
                std::tuple(!pastLine(b), givesWay(b), cars[b].askedAt, cars[b].car);
     });
 
-    // Who is in the zone for the car judged now (rule 1). Every committed
-    // car that is near the zone is. One that is still far gets there later,
-    // and the gap rule keeps it behind a car that went in first.
+    // Who may be in the zone for the car judged now (rule 1): every
+    // committed car, near or far.
     std::vector<std::size_t> inZone;
     for (std::size_t k = 0; k < count; ++k) {
-        if (cars[k].committed && cars[k].near) {
+        if (cars[k].committed) {
             inZone.push_back(k);
         }
     }
@@ -649,6 +657,11 @@ std::vector<ZoneVerdict> judgeZone(std::span<const ZoneCar> cars) {
         // wait for the other one, for good.
         const auto blocksK = [&](std::size_t other) {
             const ZoneCar& o = cars[other];
+            // A committed car that is still far gets there later. The gap
+            // rule keeps it behind a car that went in clearly before it.
+            if (o.committed && !o.near && clearlyFirst(car, o)) {
+                return false;
+            }
             const bool followed = o.committed && o.inside && aheadOnTrack(car.track, o.track);
             const bool leads = car.inside && aheadOnTrack(o.track, car.track);
             return !followed && !leads && conflict(k, other);
@@ -707,6 +720,12 @@ void notePass(JunctionPass& pass, const PassView& view, std::uint64_t step) {
         return;
     }
     const std::size_t first = view.group.front().zone;
+    if (isCommitted(pass) && !view.detour && view.toLine > 0.0F && view.speed <= kCarStopSpeed) {
+        // It stands before its stop line, so it can still wait there. The
+        // rules judge it again (see "The rules" in the header).
+        pass.committedTo.clear();
+        pass.zone = first;
+    }
     if (isCommitted(pass) && std::ranges::find(pass.committedTo, first) != pass.committedTo.end()) {
         // Still on its way through the zones it committed to. Its group may
         // reach one zone more now. That zone lies less than kChainRoom past

@@ -652,7 +652,10 @@ void Traffic::seeJunctions(const PhysicsWorld& physics, const Cars& cars) {
             car.toLine = std::min(car.toLine, kDetourTurnLine);
         }
         notePass(slot.pass,
-                 PassView{.group = car.groupZones(), .toLine = car.toLine, .speed = car.speed},
+                 PassView{.group = car.groupZones(),
+                          .toLine = car.toLine,
+                          .speed = car.speed,
+                          .detour = slot.detour.has_value()},
                  step_);
     }
 }
@@ -700,15 +703,16 @@ void Traffic::judgeJunctions(const PhysicsWorld& physics, const Cars& cars,
         // rear bumper once that is farther on.
         const float trackFrom = std::max(crossing.in - kCarHalfSize.x, car.rear);
         const int topRank = zones_.zones()[at.zone].topRank;
-        // The car's line at a later zone of its group lies as far past its
-        // stop line as that zone's edge lies past the first zone's edge.
-        const float toZoneLine = car.toLine + (crossing.in - car.zones.front().crossing.in);
+        // From the front bumper to this zone's own line, along the path.
+        const float front = car.rear + (2.0F * kCarHalfSize.x);
+        const float toZoneLine = crossing.in - kStopLineGap - front;
         zoneCars.push_back(
             {.car = slot.car,
              .fromEdge = zonePass.fromEdge,
              .track = pathStretch(slot.agent->path, car.stations, trackFrom,
                                   crossing.out + kCarHalfSize.x),
              .toLine = car.toLine,
+             .toZone = toZoneLine,
              .speed = car.speed,
              .minor = zonePass.fromEdge && zones_.rankOf(*zonePass.fromEdge) < topRank,
              .asking = pass.asking,
