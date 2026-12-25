@@ -312,6 +312,17 @@ void Pedestrians::place(PhysicsWorld& physics, std::size_t i, Vec2 at) {
     slot.motion = {};
 }
 
+std::vector<Vec2> Pedestrians::bodyPlaces(const PhysicsWorld& physics) const {
+    std::vector<Vec2> places;
+    places.reserve(slots_.size());
+    for (const Slot& slot : slots_) {
+        if (slot.active) {
+            places.push_back(physics.position(slot.body));
+        }
+    }
+    return places;
+}
+
 void Pedestrians::addPushers(const PhysicsWorld& physics, std::vector<MovingBody>& bodies) const {
     for (const Slot& slot : slots_) {
         if (!slot.active) {

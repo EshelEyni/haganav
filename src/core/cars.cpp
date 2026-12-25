@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <numbers>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -305,6 +306,19 @@ std::vector<std::size_t> findLeaners(std::span<const Cars::Person> people,
         }
     }
     return leaners;
+}
+
+// A person who may be in the way of a car in the last step, and how deep the
+// car may be in them.
+struct InTheWay {
+    Vec2 center;
+    float radius = 0.0F;
+    float allowed = 0.0F; // meters
+};
+
+// How deep a circle reaches into a box. Below 0 when they are apart.
+float depthInBox(Vec2 center, float radius, const TurnedBox& box) {
+    return radius - signedDistanceToBox(center, box);
 }
 
 // Gives a new car body the sweep settings that every car shares, so a fast
@@ -801,6 +815,65 @@ void Cars::limitApproaches(std::span<Person> people, float dt) const {
         }
         person.velocity = limitAgainst(near, person.solids, leanStops, person.center, person.radius,
                                        person.velocity, dt);
+    }
+}
+
+void Cars::stopAtPeople(PhysicsWorld& physics, std::span<const Person> people) {
+    // Halving the step 10 times finds the place to within a thousandth of it.
+    // That is 0.5 mm at top speed.
+    constexpr int kHalvings = 10;
+    constexpr float kTurn = 2.0F * std::numbers::pi_v<float>; // a full turn, in radians
+    std::vector<InTheWay> inTheWay;
+    for (const std::size_t i : awake_) {
+        Car& car = cars_[i];
+        if (!car.active) {
+            continue; // never in awake_ (see afterStep()), but cheap to check
+        }
+        // The car's box after the part `t` of its step: 0 is where it stood
+        // before the step, and 1 is where it is now. std::remainder() gives
+        // the short way around from one heading to the other. Without it, a
+        // turn from 179 to -179 degrees would go all the way around.
+        const float turn = std::remainder(car.heading - car.previousHeading, kTurn);
+        const auto boxAt = [&car, turn](float t) {
+            return TurnedBox{lerp(car.previousPosition, car.position, t), kCarHalfSize,
+                             car.previousHeading + (turn * t)};
+        };
+        const float drove = std::hypot(car.position.x - car.previousPosition.x,
+                                       car.position.y - car.previousPosition.y);
+        bool stop = false;
+        inTheWay.clear();
+        for (const Person& person : people) {
+            // A cheap test first: most people are far from the car.
+            if (!within(person.center, car.position, person.radius + carReach() + drove)) {
+                continue;
+            }
+            const float before = depthInBox(person.center, person.radius, boxAt(0.0F));
+            const float now = depthInBox(person.center, person.radius, boxAt(1.0F));
+            const float allowed = std::max(kPersonRestDepth, before);
+            inTheWay.push_back({person.center, person.radius, allowed});
+            // Every compare with NaN is false, so a broken place stops no car.
+            stop = stop || now > allowed;
+        }
+        if (!stop) {
+            continue;
+        }
+        // Find the last place that is not too deep in anyone. `clear` is
+        // always such a place, and `deep` never is. Each round looks halfway
+        // between them, and moves one of them there.
+        float clear = 0.0F;
+        float deep = 1.0F;
+        for (int round = 0; round < kHalvings; ++round) {
+            const float half = (clear + deep) / 2.0F;
+            const TurnedBox box = boxAt(half);
+            const bool ok = std::ranges::all_of(inTheWay, [&box](const InTheWay& p) {
+                return depthInBox(p.center, p.radius, box) <= p.allowed;
+            });
+            (ok ? clear : deep) = half;
+        }
+        const TurnedBox box = boxAt(clear);
+        physics.moveKeepingSpeed(car.body, box.center, box.heading);
+        car.position = physics.position(car.body);
+        car.heading = physics.heading(car.body);
     }
 }
 

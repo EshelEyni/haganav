@@ -640,6 +640,60 @@ TEST_CASE("the player's car hits a group of pedestrians at 30 m/s with no overla
     CHECK(world.knockdowns() <= group.size());
 }
 
+TEST_CASE("the player's car presses a crowd against a wall and sinks into nobody") {
+    // The cause of #302. The car shoves one person deep into another, who is
+    // pinned to a wall. Then a third person stops the car. Box2D pushes the
+    // two apart, and the first one springs back at the car while it drives
+    // on. They meet in the middle of a step, and Box2D's sweep misses that.
+    // Without Cars::stopAtPeople(), the car sank 10 to 29 cm into a person in
+    // 4 of these 40 runs.
+    World world(gridCity());
+    REQUIRE(stepQuiet(world, InputState{}).empty());
+    const std::size_t car = getInParkedCar(world);
+    clearTraffic(world);
+    // Two people stand with their backs to the wall at x = 12, and three
+    // stand close in front of them. The car comes from the south-west.
+    constexpr float kAtWall = kSetback - kPedestrianRadius;
+    constexpr float kInFront = kAtWall - 0.52F;
+    constexpr std::array<Vec2, 5> kCrowd{{{kAtWall, 49.7F},
+                                          {kAtWall, 50.3F},
+                                          {kInFront, 50.0F},
+                                          {kInFront, 49.4F},
+                                          {kInFront, 50.6F}}};
+    constexpr float kAngle = 0.6F; // radians
+    const Vec2 way{std::cos(kAngle), std::sin(kAngle)};
+    InputState gas;
+    gas.drive.throttle = 1.0F;
+    for (int run = 0; run < 40; ++run) {
+        CAPTURE(run);
+        // Everyone from the run before goes far away. They lie down, and the
+        // next run needs people who stand.
+        const std::vector<std::size_t> people = activePeople(world);
+        std::vector<std::size_t> standing;
+        for (const std::size_t i : people) {
+            if (world.pedestrianState(i) != WalkerState::Down) {
+                standing.push_back(i);
+            }
+        }
+        REQUIRE(standing.size() >= kCrowd.size());
+        sendOthersAway(world, standing.front());
+        for (std::size_t k = 0; k < kCrowd.size(); ++k) {
+            world.placePedestrian(standing[k], kCrowd[k]);
+        }
+        // Each run starts the car 5 mm farther back.
+        const float back = kCarHalfSize.x + 1.2F + (0.005F * static_cast<float>(run));
+        aimCar(world, car, {kInFront - (way.x * back), 50.0F - (way.y * back)}, way, 17.0F);
+        const std::uint64_t knocksBefore = world.knockdowns();
+        for (int step = 0; step < kSimHz / 2; ++step) {
+            const std::vector<std::string> broken = stepQuiet(world, gas);
+            CAPTURE(step);
+            CAPTURE(broken);
+            REQUIRE(broken.empty());
+        }
+        CHECK(world.knockdowns() > knocksBefore); // the car really hit them
+    }
+}
+
 TEST_CASE("a person who gave up on the network leaves once out of view") {
     World world(gridCity());
     world.update(InputState{});
