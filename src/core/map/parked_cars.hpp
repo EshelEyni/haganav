@@ -61,10 +61,11 @@ inline constexpr float kMinOpenWidthOneWay = 3.0F;
 // before and after it. It may turn by kParkingBendDegrees there, and no more.
 //
 // In Rosh HaAyin, 23 paths of AI cars ran through a parked car before these
-// rules: one beside a building, and 22 at bends. Now none does. The rules
-// only look at the car's own road. So a car can still stand close to a bend
-// that starts at the joint with the next road. With another seed, that leaves
-// one path that runs through a car, by 1 cm.
+// rules: one beside a building, 21 at bends, and one turn at a junction. Now
+// none does. But the rules only look at the car's own road. So a car can
+// still stand in the way of a turn onto its road. That turn's car is one of
+// those that the city's cap leaves out now. Without the cap, the turn runs
+// through it by 0.1 m.
 inline constexpr float kNarrowReach = 10.0F;       // meters, from the car's two ends
 inline constexpr float kBendReach = 4.0F;          // meters, from the car's two ends
 inline constexpr float kParkingBendDegrees = 8.0F; // degrees
