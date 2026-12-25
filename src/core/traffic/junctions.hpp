@@ -272,11 +272,11 @@ inline constexpr float kBendZoneRadius = 8.0F; // meters
 // --- Tight stretches (#275) -------------------------------------------------------
 // A lane path moves away from a building or a wall (clearOfSolids() in
 // routes.hpp), and that can take it toward the oncoming lane. In Rosh
-// HaAyin, 34 pairs of lanes come closer than 1.8 m to each other that way,
-// and the worst pair comes within 0.25 m. A car is 1.8 m wide, so two cars
-// that meet there touch. The lane cannot move back: the wall is there. So
-// the cars must take turns, as drivers do where a street is only wide enough
-// for one.
+// HaAyin, about 40 pairs of lanes come closer than 1.8 m to each other that
+// way. At the worst places, the two lanes run on the same line. A car is
+// 1.8 m wide, so two cars that meet there touch. The lane cannot move back:
+// the wall is there. So the cars must take turns, as drivers do where a
+// street is only wide enough for one.
 //
 // A lane path is "tight" at each point that lies closer than kTightLaneGap
 // to the path of the lane the other way. buildLanes() keeps the two lanes of

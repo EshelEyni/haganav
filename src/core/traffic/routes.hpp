@@ -288,9 +288,9 @@ public:
     // count as an arm of its nodes.
     //
     // The lanes' ends, lanePath() and turnPath() keep clear of the solids
-    // that `touchesSolid` finds (see clearOfSolids()). Routes keeps the test and calls it later,
-    // so whatever the test reads must outlive the Routes. With no test, the
-    // paths keep to their lanes.
+    // that `touchesSolid` finds (see clearOfSolids()). Routes keeps the test
+    // and calls it later, so whatever the test reads must outlive the Routes.
+    // With no test, the paths keep to their lanes.
     Routes(const CityMap& map, std::vector<Lane> lanes, CarSolidTest touchesSolid = {});
 
     [[nodiscard]] std::span<const Lane> lanes() const { return lanes_; }
