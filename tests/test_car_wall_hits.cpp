@@ -363,6 +363,72 @@ TEST_CASE("a car jammed between two walls stands still, and backs out as in plai
     }
 }
 
+TEST_CASE("a parked car that a fast car rams into a wall ends up beside it, not in it") {
+    // The fast car hits the parked car away from the wall, and squeezes it
+    // into the wall. That can press it more than 40 cm in, in one step. So
+    // this test fails with kCarMaxPushOut at 0.1, and at 0.3.
+    struct Parked {
+        std::string name;
+        Vec2 at;
+        float heading = 0.0F;
+        float aim = 0.0F; // how far east of the parked car's center it is hit
+    };
+    const std::array parkedCars{
+        // Its tail is 6 mm from the wall. The fast car hits its nose.
+        Parked{.name = "tail at the wall", .at = {0.5F, 2.25F}, .heading = radians(87.0F)},
+        // Its side is 2 mm from the wall. The fast car hits it near one end.
+        Parked{.name = "along the wall", .at = {0.5F, 0.902F}, .aim = 1.8F}};
+    // The thin wall is as thick as a garden wall. The push must not put the
+    // car on its far side.
+    const Walls thinWall{{.center = {10.0F, -0.15F}, .halfSize = {10.0F, 0.15F}}};
+    constexpr std::size_t kParkedCar = 0;
+    constexpr std::size_t kFastCar = 1;
+    for (const Walls& walls : {kCorner, thinWall}) {
+        for (const Parked& parked : parkedCars) {
+            CAPTURE(parked.name);
+            REQUIRE_FALSE(insideWall(walls, parked.at, parked.heading, 0.0F));
+            for (const float way : {-120.0F, -110.0F, -100.0F, -90.0F, -80.0F, -70.0F}) {
+                CAPTURE(way);
+                const Vec2 velocity{kCarTopSpeed * std::cos(radians(way)),
+                                    kCarTopSpeed * std::sin(radians(way))};
+                const Vec2 from{parked.at.x + parked.aim - (0.25F * velocity.x),
+                                parked.at.y - (0.25F * velocity.y)};
+                PhysicsWorld physics;
+                addWalls(physics, walls);
+                Cars cars;
+                cars.add(physics,
+                         std::vector{
+                             ParkedCar{.center = parked.at, .heading = parked.heading, .look = 0},
+                             ParkedCar{.center = from, .heading = radians(way), .look = 0}});
+                cars.place(physics, kFastCar, from, radians(way), velocity);
+                const std::array drivers{
+                    Cars::Driver{.car = kFastCar, .input = {.throttle = 1.0F}}};
+                int sunkTooDeep = 0;
+                int tooFast = 0;
+                int farSide = 0;
+                for (int i = 0; i < kSimHz; ++i) {
+                    cars.beforeStep(physics, kStep, drivers);
+                    physics.step(kStep);
+                    cars.afterStep(physics);
+                    for (const std::size_t car : {kParkedCar, kFastCar}) {
+                        const Vec2 at = cars.position(car);
+                        sunkTooDeep +=
+                            insideWall(walls, at, cars.heading(car), kSolidOverlapTolerance) ? 1
+                                                                                             : 0;
+                        tooFast += carFasterThanTopSpeed(cars.previousPosition(car), at) ? 1 : 0;
+                        // A car may drive around the wall's end, at x = 0.
+                        farSide += at.x > 0.0F && at.y < 0.0F ? 1 : 0;
+                    }
+                }
+                CHECK(sunkTooDeep == 0);
+                CHECK(tooFast == 0);
+                CHECK(farSide == 0);
+                CHECK(cars.position(kParkedCar).x != parked.at.x); // it was hit
+            }
+        }
+    }
+}
+
 TEST_CASE("a car between a building's corner and the player sinks into neither") {
     // Two moves come after each physics step. The first puts the car back out
     // of the corner, and that can put it into the player on its other side.

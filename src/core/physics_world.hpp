@@ -189,10 +189,14 @@ public:
     void teleport(b2BodyId body, Vec2 position);
     void teleport(b2BodyId body, Vec2 position, float heading);
 
-    // Moves a body out of the static shapes it sank into, and returns how
-    // far it moved, in meters. Call it after step(). It leaves a sink of up
-    // to `allowedSink` alone, and it moves the body by at most `maxMove`.
-    // The body keeps its velocity, its turn rate and its heading.
+    // Moves a body out of the static shapes it sank into. Call it after
+    // step(). It leaves a sink of up to `allowedSink` alone. The body keeps
+    // its velocity, its turn rate and its heading.
+    //
+    // It may take a few moves, one for each solid. It returns the length of
+    // all its moves together, in meters, and that is at most `maxMove`. This
+    // is not always how far the body got: a car jammed between two walls
+    // moves to and fro, and ends up almost where it was.
     //
     // Box2D needs this help at a wall's corner. It finds the contact points
     // once, at the start of a step. Say a car's side slides past the corner
