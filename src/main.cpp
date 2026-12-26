@@ -151,8 +151,8 @@ int run(int argc, char** argv) {
         }
         if (report.ok) {
             // A start the user picked may be far from any wall or car. Then a
-            // run with no wall contact or no drive is no error, so we only
-            // print a note.
+            // run with no wall contact, no drive or no shot is no error, so
+            // we only print a note.
             const bool requireContactAndDrive = !options.playerAt;
             report = core::runHeadless(*world, options.frames, {}, requireContactAndDrive);
             const bool fullCycle = report.framesRun >= core::kScriptCycleFrames;
@@ -173,6 +173,10 @@ int run(int argc, char** argv) {
                 report.peakTrafficCars == 0) {
                 std::cerr << "note: no AI car appeared near this --player-at start, so "
                              "the run did not test the traffic\n";
+            }
+            if (!requireContactAndDrive && fullCycle && report.shotsFired == 0) {
+                std::cerr << "note: the player never fired from this --player-at start, so "
+                             "the run did not test the gun\n";
             }
         }
         std::cout << "HEADLESS_RESULT " << core::toJson(report) << '\n';

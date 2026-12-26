@@ -61,11 +61,19 @@ inline constexpr std::uint64_t kScriptOnFootFrames = std::uint64_t{22} * kSimHz;
 inline constexpr std::uint64_t kScriptSeekFrames = std::uint64_t{6} * kSimHz;
 inline constexpr std::uint64_t kScriptDriveFrames = std::uint64_t{10} * kSimHz;
 inline constexpr std::uint64_t kScriptStopFrames = std::uint64_t{3} * kSimHz;
+inline constexpr std::uint64_t kScriptShootFrames = std::uint64_t{6} * kSimHz;
 
-// How long one cycle of scriptedInput() is, in frames: 41 seconds. CI runs
-// 3600 frames (60 s), so every CI run does one full cycle.
-inline constexpr std::uint64_t kScriptCycleFrames =
+// The shoot part starts here, counted from the start of the cycle.
+inline constexpr std::uint64_t kScriptShootStart =
     kScriptOnFootFrames + kScriptSeekFrames + kScriptDriveFrames + kScriptStopFrames;
+
+// How long one cycle of scriptedInput() is, in frames: 47 seconds. CI runs
+// 3600 frames (60 s), so every CI run does one full cycle.
+inline constexpr std::uint64_t kScriptCycleFrames = kScriptShootStart + kScriptShootFrames;
+
+// How far away the script looks for a person to shoot at, in meters. It is
+// less than kSmgRange, so every shot at a person can reach them.
+inline constexpr float kScriptAimReach = 35.0F;
 
 // The scripted input for a given frame, so headless runs exercise the input
 // path, the collisions and the cars. Each cycle of kScriptCycleFrames does
@@ -92,11 +100,18 @@ inline constexpr std::uint64_t kScriptCycleFrames =
 //    (get out) on every step while in the car. The game ignores E while the
 //    car is faster than kMaxExitSpeed, so the player gets out as soon as the
 //    car is slow enough. Once out, the player stands still.
+// 5. Shoot, 6 s: stand still and fire for 1 s, then rest for 0.5 s, four
+//    times. Aim at the closest person within kScriptAimReach with a free
+//    line to them. With nobody there, fire the way the player faces. A
+//    player still in a car does the same as in the stop part, and starts to
+//    shoot once out. The script cannot get a gun, so runHeadless() hands
+//    one out. This part is last on purpose: a change to it moves nothing in
+//    the first cycle before it.
 // It also zooms in or out once every few seconds.
-// The script reads the world: is the player in a car, where are the cars,
-// and what is in the way? It never changes the world, and it remembers
-// nothing between two frames. The world itself is deterministic, so the
-// same run always gives the same input.
+// The script reads the world: is the player in a car, where are the cars and
+// the people, and what is in the way? It never changes the world, and it
+// remembers nothing between two frames. The world itself is deterministic, so
+// the same run always gives the same input.
 [[nodiscard]] InputState scriptedInput(std::uint64_t frame, const World& world);
 
 // How close the player must come to a solid for a frame to count as a wall
@@ -114,14 +129,18 @@ using ExtraCheck = std::function<std::vector<std::string>(const World&, std::uin
 // Runs `frames` fixed simulation steps with scripted input and checks the
 // world invariants after every step. `extraCheck`, when set, runs after the
 // world's own checks. Stops at the first frame with a broken invariant.
+// At the start of each shoot part of the script, a player with less than one
+// pack of ammo gets the gun and one more pack. So every shoot part can fire.
 // It also checks:
 // - the world's invariants once before frame 0, so a player that starts
 //   inside a solid fails at once (the first step could push it out);
 // - when `requireContactAndDrive` is true, that a run of a full script
-//   cycle had at least one wall contact frame and at least one drive frame.
-//   From the default start, the first cycle reaches a wall and steals a car.
-//   A run with no contact did not really test the collisions, and a run
-//   with no drive did not test the cars. In a city with sidewalks, at least
+//   cycle had at least one wall contact frame, one drive frame and one shot.
+//   From the default start, the first cycle reaches a wall, steals a car
+//   and fires the gun. A run with no contact did not really test the
+//   collisions, a run with no drive did not test the cars, and a run with
+//   no shot did not test the gun. Hitting a person is not required: maybe
+//   nobody stands in view. In a city with sidewalks, at least
 //   one pedestrian must have been active too, or the run did not test the
 //   pedestrians. In a city with usable lanes, at least one AI car must have
 //   been active, or the run did not test the traffic. A start the user

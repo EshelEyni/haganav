@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <limits>
 #include <numbers>
 #include <optional>
@@ -40,7 +41,7 @@ CityMap emptyCity(float halfSize) {
 }
 
 // The car part of the script starts here: first the seek, then the drive,
-// then the stop.
+// then the stop. The shoot part comes last (see kScriptShootStart).
 constexpr std::uint64_t kSeekStart = kScriptOnFootFrames;
 constexpr std::uint64_t kDriveStart = kSeekStart + kScriptSeekFrames;
 constexpr std::uint64_t kStopStart = kDriveStart + kScriptDriveFrames;
@@ -53,6 +54,19 @@ constexpr std::size_t kNearCar = 0;
 Vec2 besideNearCar(const World& world) {
     const Vec2 car = world.carPosition(kNearCar);
     return {car.x + kCarHalfSize.y + 1.0F, car.y};
+}
+
+// Moves everyone to a far corner of the sample city, and returns the slots of
+// the people. So a test can put the ones it needs where it wants them.
+std::vector<std::size_t> sendEveryoneAway(World& world) {
+    std::vector<std::size_t> people;
+    for (std::size_t i = 0; i < world.pedestrianCount(); ++i) {
+        if (world.pedestrianActive(i)) {
+            world.placePedestrian(i, {-90.0F + static_cast<float>(people.size()), -70.0F});
+            people.push_back(i);
+        }
+    }
+    return people;
 }
 
 } // namespace
@@ -70,8 +84,10 @@ TEST_CASE("a short headless run is ok and runs every frame") {
 TEST_CASE("headless runs are deterministic") {
     World a;
     World b;
-    const HeadlessReport ra = runHeadless(a, 1200);
-    const HeadlessReport rb = runHeadless(b, 1200);
+    // A full cycle, so the runs also drive and shoot.
+    const HeadlessReport ra = runHeadless(a, kScriptCycleFrames);
+    const HeadlessReport rb = runHeadless(b, kScriptCycleFrames);
+    CHECK(ra.shotsFired > 0);
     // Exact float equality on purpose: the same inputs must give the same bits.
     REQUIRE(ra.finalCratePosition);
     REQUIRE(rb.finalCratePosition);
@@ -88,11 +104,14 @@ TEST_CASE("headless city runs are deterministic too") {
     const CityMap map = sampleMap();
     World a(map);
     World b(map);
-    const HeadlessReport ra = runHeadless(a, 1200);
-    const HeadlessReport rb = runHeadless(b, 1200);
+    // A full cycle, so the runs also drive and shoot.
+    const HeadlessReport ra = runHeadless(a, kScriptCycleFrames);
+    const HeadlessReport rb = runHeadless(b, kScriptCycleFrames);
+    CHECK(ra.shotsFired > 0);
     CHECK(ra.ok);
     CHECK(ra.finalPlayerPosition.x == rb.finalPlayerPosition.x);
     CHECK(ra.finalPlayerPosition.y == rb.finalPlayerPosition.y);
+    CHECK(toJson(ra) == toJson(rb));
 }
 
 TEST_CASE("the JSON summary has the key fields") {
@@ -108,7 +127,7 @@ TEST_CASE("the JSON summary has the key fields") {
     CHECK(json.find("\"traffic_cars\":0,\"peak_traffic_cars\":0,") != std::string::npos);
     // Nor knockdowns.
     CHECK(json.find("\"knockdowns\":0,") != std::string::npos);
-    // Nor shots: the script does not fire.
+    // Nor shots: the script fires only in the last part of the cycle.
     CHECK(json.find("\"shots_fired\":0,\"people_hit\":0,\"kills\":0,") != std::string::npos);
     CHECK(json.find("\"camera\":[") != std::string::npos);
     CHECK(json.find("\"player\":[") != std::string::npos);
@@ -176,7 +195,8 @@ TEST_CASE("scripted input walks, runs, pushes, and sometimes zooms") {
     CHECK(south.run);
     // Then the car part, and then the cycle starts again.
     CHECK(kSeekStart == std::uint64_t{22} * 60);
-    CHECK(kScriptCycleFrames == std::uint64_t{41} * 60);
+    CHECK(kScriptShootStart == std::uint64_t{41} * 60);
+    CHECK(kScriptCycleFrames == std::uint64_t{47} * 60);
     CHECK(input(kScriptCycleFrames).move.x == doctest::Approx(1.0F));
     CHECK_FALSE(input(kScriptCycleFrames).run);
     // The next push goes west, then back east.
@@ -297,20 +317,23 @@ TEST_CASE("in a car, the script waits, drives hard, then stops and presses E") {
     CHECK(drive(kDriveStart + 330).handbrake == 0.0F);
     CHECK(drive(kDriveStart + 480).throttle == 1.0F);
     CHECK(drive(kDriveStart + 480).steer == -1.0F);
-    // The stop: both pedals, and E on every step.
+    // The stop: both pedals, and E on every step. A player who is still in
+    // the car goes on with that in the shoot part, and does not fire.
     for (std::uint64_t frame = kStopStart; frame < kScriptCycleFrames; ++frame) {
         const InputState in = scriptedInput(frame, world);
         REQUIRE(in.enterExit);
         REQUIRE(in.drive.throttle == 1.0F);
         REQUIRE(in.drive.brake == 1.0F);
         REQUIRE(in.drive.steer == 0.0F);
+        REQUIRE_FALSE(in.fire);
     }
     // A player still in the car when the next cycle starts gets no pedals.
     CHECK(drive(kScriptCycleFrames + 1).throttle == 0.0F);
     CHECK_FALSE(scriptedInput(kScriptCycleFrames + 1, world).enterExit);
 }
 
-TEST_CASE("a full script cycle touches a wall, steals a car, drives it hard, and gets out") {
+TEST_CASE(
+    "a full script cycle touches a wall, steals a car, drives it hard, gets out, and shoots") {
     SUBCASE("the test scene") {
         World world;
         const std::vector<ParkedCar> parked = makeTestCars();
@@ -337,13 +360,14 @@ TEST_CASE("a full script cycle touches a wall, steals a car, drives it hard, and
         CHECK(report.violations.empty());
         CHECK(report.wallContactFrames > 0);
         CHECK(report.driveFrames > 0);
+        CHECK(report.shotsFired > 0);
         // The player got in during the seek, and out during the stop.
         REQUIRE(gotIn);
         REQUIRE(gotOut);
         CHECK(*gotIn >= kSeekStart);
         CHECK(*gotIn < kDriveStart);
         CHECK(*gotOut >= kStopStart);
-        CHECK(*gotOut < kScriptCycleFrames);
+        CHECK(*gotOut < kScriptShootStart);
         CHECK_FALSE(world.playerCar().has_value());
         // "Drive it hard": well above city speeds, but never past top speed.
         CHECK(topSpeed > 20.0F);
@@ -363,11 +387,129 @@ TEST_CASE("a full script cycle touches a wall, steals a car, drives it hard, and
         CHECK(report.violations.empty());
         CHECK(report.wallContactFrames > 0);
         CHECK(report.driveFrames > 0);
+        CHECK(report.shotsFired > 0);
         CHECK_FALSE(world.playerCar().has_value());
         CHECK(report.peakPedestrians > 0);
         CHECK(report.peakPedestrians <= kMaxPedestrians);
         CHECK(report.pedestrians <= report.peakPedestrians);
     }
+}
+
+TEST_CASE("the shoot part stands still, fires for 1 s, and rests for 0.5 s") {
+    const World world; // the test scene has no people
+    for (std::uint64_t t = 0; t < kScriptShootFrames; ++t) {
+        CAPTURE(t);
+        const InputState in = scriptedInput(kScriptShootStart + t, world);
+        REQUIRE(in.fire == (t % 90 < 60));
+        REQUIRE_FALSE(in.aimPoint); // nobody to aim at: fire straight ahead
+        REQUIRE(in.move.x == 0.0F);
+        REQUIRE(in.move.y == 0.0F);
+        REQUIRE_FALSE(in.enterExit);
+    }
+    // The parts before and after it do not fire.
+    CHECK_FALSE(scriptedInput(kScriptShootStart - 1, world).fire);
+    CHECK_FALSE(scriptedInput(kScriptCycleFrames, world).fire);
+}
+
+TEST_CASE("the shoot part aims at the closest person with a free line") {
+    World world(sampleMap());
+    world.update(InputState{}); // the first step brings the people
+    const std::vector<std::size_t> people = sendEveryoneAway(world);
+    REQUIRE(people.size() >= 2);
+    const auto aimsAt = [&world](Vec2 person) {
+        const std::optional<Vec2> aim = scriptedInput(kScriptShootStart, world).aimPoint;
+        return aim && aim->x == person.x && aim->y == person.y;
+    };
+    // 5 m east of the house, which reaches from x = 10 to x = 20.
+    world.placePlayer({25.0F, 10.0F});
+    CHECK_FALSE(scriptedInput(kScriptShootStart, world).aimPoint); // all are far away
+
+    // The closest one wins, in whichever slot they are.
+    const Vec2 near{29.0F, 10.0F};
+    const Vec2 far{25.0F, 18.0F};
+    world.placePedestrian(people[0], far);
+    CHECK(aimsAt(far));
+    world.placePedestrian(people[1], near);
+    CHECK(aimsAt(near));
+    world.placePedestrian(people[0], near);
+    world.placePedestrian(people[1], far);
+    CHECK(aimsAt(near));
+
+    // Behind the house stands a closer person than the far one. The house is
+    // in the way, so the script leaves them alone.
+    const Vec2 hidden{5.0F, 10.0F};
+    const Vec2 fartherThanHidden{25.0F, 33.0F};
+    world.placePedestrian(people[0], hidden);
+    world.placePedestrian(people[1], fartherThanHidden);
+    CHECK(aimsAt(fartherThanHidden));
+
+    // Just inside the reach, and just past it.
+    const Vec2 inside{25.0F + kScriptAimReach - 0.5F, 10.0F};
+    world.placePedestrian(people[1], inside);
+    CHECK(aimsAt(inside));
+    world.placePedestrian(people[1], {25.0F + kScriptAimReach + 0.5F, 10.0F});
+    CHECK_FALSE(scriptedInput(kScriptShootStart, world).aimPoint);
+}
+
+TEST_CASE("the shoot part kills a person in plain view") {
+    World world(sampleMap());
+    world.update(InputState{});
+    const std::vector<std::size_t> people = sendEveryoneAway(world);
+    REQUIRE_FALSE(people.empty());
+    world.placePlayer({60.0F, 40.0F});
+    world.placePedestrian(people[0], {60.0F, 48.0F});
+    world.giveWeapon(kAmmoPack);
+    for (std::uint64_t t = 0; t < kScriptShootFrames; ++t) {
+        world.update(scriptedInput(kScriptShootStart + t, world));
+        REQUIRE(world.checkInvariants().empty());
+    }
+    CHECK(world.kills() >= 1);
+}
+
+TEST_CASE("a headless run hands out the gun when a shoot part starts") {
+    // The player's ammo after each frame. -1 stands for "no gun".
+    std::vector<int> ammo;
+    const ExtraCheck watch = [&ammo](const World& world, std::uint64_t /*frame*/) {
+        ammo.push_back(world.weapon().hasGun ? world.weapon().ammo : -1);
+        return std::vector<std::string>{};
+    };
+    // With no cars to steal, the player is on foot all the time.
+    World world(emptyCity(10.0F));
+    const std::uint64_t frames = 2 * kScriptCycleFrames;
+    SUBCASE("a player with no gun") {
+        REQUIRE(runHeadless(world, frames, watch, false).ok);
+        CHECK(ammo[kScriptShootStart - 1] == -1);
+        CHECK(ammo[kScriptShootStart] >= kAmmoPack - 1); // the first shot may be out
+        // One part does not empty the pack. The next part gets a new one on top.
+        const int left = ammo[kScriptCycleFrames];
+        CHECK(left > 0);
+        CHECK(left < kAmmoPack);
+        CHECK(ammo[kScriptCycleFrames + kScriptShootStart - 1] == left);
+        CHECK(ammo[kScriptCycleFrames + kScriptShootStart] >= left + kAmmoPack - 1);
+    }
+    SUBCASE("a player with plenty of ammo gets no more") {
+        world.giveWeapon(kMaxAmmo);
+        REQUIRE(runHeadless(world, frames, watch, false).ok);
+        CHECK(std::ranges::is_sorted(ammo, std::ranges::greater{})); // it only goes down
+        CHECK(ammo.back() < kMaxAmmo);
+    }
+}
+
+TEST_CASE("a full script cycle with no shot fails") {
+    // A gun that must wait longer than the run before it can fire.
+    const Weapon jammed{.hasGun = true, .ammo = kAmmoPack, .stepsUntilShot = 1'000'000};
+    World world;
+    world.setWeapon(jammed);
+    const HeadlessReport report = runHeadless(world, kScriptCycleFrames);
+    CHECK_FALSE(report.ok);
+    CHECK(report.shotsFired == 0);
+    REQUIRE(report.violations.size() == 1);
+    CHECK(report.violations.front() == "the player never fired in a full script cycle");
+
+    // With the rule off (main() does this for --player-at), the same run is ok.
+    World freeStart;
+    freeStart.setWeapon(jammed);
+    CHECK(runHeadless(freeStart, kScriptCycleFrames, {}, false).ok);
 }
 
 TEST_CASE("a full script cycle with no wall contact and no drive fails") {
