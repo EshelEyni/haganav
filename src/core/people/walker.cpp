@@ -40,7 +40,9 @@ constexpr int kMaxNodesAhead = 6;
 // the run. It also keeps the rounding of the floats out of the choice.
 constexpr float kWorthTheRun = 0.5F; // meters
 
-// A way may come this much closer to the danger at first, as at a corner.
+// A way may come this much closer to the danger at first, as at a corner. But
+// it may never cut the distance to the danger by more than half. Otherwise a
+// way right past a gun 1 m ahead would not be too close.
 constexpr float kCloserAtFirst = 1.0F; // meters
 
 // A person closer than this to a threat's path counts as right on it.
@@ -125,6 +127,31 @@ LinkSpot spotOn(const WalkLink& link, float station) {
     return spot;
 }
 
+// How close the part of `link` between stations `low` and `high` comes to
+// `target`. It is exact, because a look every few meters could miss a gun that
+// stands between two looks.
+float closestApproach(const WalkLink& link, float low, float high, Vec2 target) {
+    // The start counts too, also when the part has no length.
+    float closest = lengthOf(sub(spotOn(link, low).point, target));
+    const std::vector<Vec2>& points = link.points;
+    float start = 0.0F; // the station where segment i starts
+    for (std::size_t i = 0; i + 1 < points.size() && start <= high; ++i) {
+        const Vec2 along = sub(points[i + 1], points[i]);
+        const float length = lengthOf(along);
+        if (length > 0.0F && start + length >= low) {
+            // The station of the point closest to the target, on this segment
+            // and between `low` and `high`.
+            const float first = std::max(low - start, 0.0F);
+            const float last = std::max(std::min(high - start, length), first);
+            const float nearest = dot(sub(target, points[i]), along) / length;
+            const float t = std::clamp(nearest, first, last) / length;
+            closest = std::min(closest, lengthOf(sub(lerp(points[i], points[i + 1], t), target)));
+        }
+        start += length;
+    }
+    return closest;
+}
+
 // The way the person walks at their station: along the link, or against it.
 Vec2 travelOf(const Walker& walker, const WalkLink& link) {
     const Vec2 direction = spotOn(link, walker.station).direction;
@@ -179,9 +206,9 @@ WayOut wayFrom(const WalkNetwork& network, std::size_t node, std::size_t index) 
 // kFleeLookAhead meters, or less. It tries every sidewalk and corner past
 // the first link. A crossing counts only as the first link: farther on, it
 // may not be clear.
-// A way that first comes closer to the danger (by more than kCloserAtFirst)
-// does not count. Without this rule, a street that leads right past the
-// danger could win.
+// A way that comes too close to the danger anywhere (see kCloserAtFirst) does
+// not count. Without this rule, a street that leads right past the danger
+// could win.
 float farthestFrom(Vec2 danger, const WalkNetwork& network, const WayOut& first) {
     const std::span<const WalkLink> links = network.links();
     const auto distanceAt = [&](const WayOut& way, float ahead) {
@@ -189,7 +216,7 @@ float farthestFrom(Vec2 danger, const WalkNetwork& network, const WayOut& first)
         return lengthOf(sub(spotOn(links[way.link], station).point, danger));
     };
     const float here = distanceAt(first, 0.0F);
-    const float tooClose = here - kCloserAtFirst;
+    const float tooClose = here - std::min(kCloserAtFirst, here / 2.0F);
     float farthest = here;
     // The ways still to try. A loop with a list does the work of a function
     // that calls itself, and it can never run out of stack.
@@ -200,12 +227,11 @@ float farthestFrom(Vec2 danger, const WalkNetwork& network, const WayOut& first)
         const WalkLink& link = links[way.link];
         const float left = std::max(way.forward ? link.length - way.station : way.station, 0.0F);
         const float run = std::min(left, way.meters);
-        // Two looks are enough, because the whole look-ahead is short.
-        const float end = distanceAt(way, run);
-        if (!(std::min(distanceAt(way, run / 2.0F), end) >= tooClose)) {
+        const float low = way.forward ? way.station : way.station - run;
+        if (!(closestApproach(link, low, low + run, danger) >= tooClose)) {
             continue;
         }
-        farthest = std::max(farthest, end);
+        farthest = std::max(farthest, distanceAt(way, run));
         if (left >= way.meters || way.nodes >= kMaxNodesAhead) {
             continue; // the look-ahead ends on this link
         }

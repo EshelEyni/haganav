@@ -560,6 +560,25 @@ TEST_CASE("a person runs away from a shot, and walks at their own speed after 8 
     }
 }
 
+TEST_CASE("a scared person does not run past a gun close in front of them") {
+    // Only 3 m of sidewalk are behind them, and a long street is ahead. So the
+    // street past the gun would take them farther away. They turn back anyway.
+    std::vector<Vec2> nodes{{0.0F, 0.0F}, {200.0F, 0.0F}};
+    std::vector<WalkLink> links{straightLink(nodes, 0, 1)};
+    const WalkNetwork network(std::move(nodes), std::move(links));
+    for (const float ahead : {1.0F, 1.5F, 2.0F, 3.0F}) {
+        CAPTURE(ahead);
+        Person person = personOn(network, 0, 3.0F, true);
+        const Vec2 start = person.position;
+        const Vec2 shot = add(start, {ahead, 0.0F});
+        for (int i = 0; i < 4 * kStepsPerSecond; ++i) {
+            person.step(network, i % 6 == 0 ? heard(shot) : WalkerSurroundings{});
+            REQUIRE(person.position.x < start.x + 0.1F);
+        }
+        CHECK(person.position.x < 0.1F); // at the end behind them
+    }
+}
+
 TEST_CASE("each new shot starts the 8 s again, and a gun that keeps firing turns nobody twice") {
     const WalkNetwork network = longLine();
     Person person = personOn(network, 0, 100.0F, true);
@@ -582,6 +601,22 @@ TEST_CASE("each new shot starts the 8 s again, and a gun that keeps firing turns
         person.step(network);
     }
     CHECK(person.position.x > x + 5.0F);
+}
+
+TEST_CASE("a gun that fires beside a person and moves a little turns them once at most") {
+    // The gun stands 5 m beside the street. It steps 2 m east and west, so it is
+    // now a little ahead of the person, now a little behind.
+    const WalkNetwork network = longLine();
+    Person person = personOn(network, 0, 100.0F, true);
+    int turns = 0;
+    for (int i = 0; i < 4 * kStepsPerSecond; ++i) {
+        const bool forward = person.walker.forward;
+        const Vec2 shot{i % 12 == 0 ? 1.0F : -1.0F, 5.0F};
+        person.step(network, i % 6 == 0 ? heard(shot) : WalkerSurroundings{});
+        turns += person.walker.forward != forward ? 1 : 0;
+    }
+    CHECK(turns == 1);
+    CHECK(person.position.x < -10.0F);
 }
 
 TEST_CASE("a scared person takes the link that leads away at each node") {
@@ -619,21 +654,53 @@ TEST_CASE("a scared person takes the link that leads away at each node") {
 
 TEST_CASE("a scared person does not pick a street that leads past the danger") {
     // They walk east into the node (0, 0). A long street goes on east, right
-    // past the danger at (8, 1). Its far end is much farther from the danger
-    // than the end of the short street north. North is still the way out.
-    std::vector<Vec2> nodes{{-1.0F, 0.0F}, {0.0F, 0.0F}, {200.0F, 0.0F}, {0.0F, 30.0F}};
+    // past the danger at (4, 1). After 10 m it is farther from the danger than
+    // the end of the short street north. North is still the way out.
+    std::vector<Vec2> nodes{{-1.0F, 0.0F}, {0.0F, 0.0F}, {200.0F, 0.0F}, {0.0F, 3.0F}};
     std::vector<WalkLink> links{straightLink(nodes, 0, 1), straightLink(nodes, 1, 2),
                                 straightLink(nodes, 1, 3)};
     const WalkNetwork network(std::move(nodes), std::move(links));
-    const Vec2 danger{8.0F, 1.0F};
+    const Vec2 danger{4.0F, 1.0F};
     Person person = personOn(network, 0, 0.5F, true);
     person.step(network, heard(danger));
     for (int i = 0; i < 5 * kStepsPerSecond; ++i) {
         person.step(network);
         REQUIRE(person.walker.link != 1);
+        REQUIRE(lengthOf(sub(person.position, danger)) > 3.0F);
     }
-    CHECK(person.walker.link == 2);
-    CHECK(lengthOf(sub(person.position, danger)) > 15.0F);
+}
+
+TEST_CASE("a scared person does not count on a crossing farther on") {
+    // They walk east into the node (0, 0), and the shot is behind them. East, a
+    // crossing starts after 2 m. It leads farthest away, but it may not be
+    // clear when they get there. So they take the street north.
+    std::vector<Vec2> nodes{
+        {-5.0F, 0.0F}, {0.0F, 0.0F}, {2.0F, 0.0F}, {14.0F, 0.0F}, {0.0F, 30.0F}};
+    std::vector<WalkLink> links{straightLink(nodes, 0, 1), straightLink(nodes, 1, 2),
+                                straightLink(nodes, 2, 3, WalkLinkKind::Crossing),
+                                straightLink(nodes, 1, 4)};
+    const WalkNetwork network(std::move(nodes), std::move(links));
+    Person person = personOn(network, 0, 4.0F, true);
+    person.step(network, heard({-10.0F, 0.0F}));
+    for (int i = 0; i < 2 * kStepsPerSecond; ++i) {
+        person.step(network);
+    }
+    CHECK(person.walker.link == 3);
+}
+
+TEST_CASE("a scared person does not run for a few centimeters") {
+    // The street north is 2 m long. Its end is only 0.2 m farther from the shot
+    // than the node (0, 0). So they stand at the node.
+    std::vector<Vec2> nodes{{-5.0F, 0.0F}, {0.0F, 0.0F}, {0.0F, 2.0F}};
+    std::vector<WalkLink> links{straightLink(nodes, 0, 1), straightLink(nodes, 1, 2)};
+    const WalkNetwork network(std::move(nodes), std::move(links));
+    Person person = personOn(network, 0, 4.0F, true);
+    person.step(network, heard({-10.0F, 0.0F}));
+    for (int i = 0; i < 2 * kStepsPerSecond; ++i) {
+        person.step(network);
+    }
+    CHECK(person.walker.link == 0);
+    CHECK(lengthOf(person.velocity) == doctest::Approx(0.0F));
 }
 
 TEST_CASE("a scared person stays close to the network, also around corners") {
