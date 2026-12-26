@@ -1,4 +1,6 @@
+#include "core/art/mulberry32.hpp"
 #include "core/car.hpp"
+#include "core/combat/cash.hpp"
 #include "core/combat/health.hpp"
 #include "core/combat/weapon.hpp"
 #include "core/fixed_timestep.hpp"
@@ -779,4 +781,180 @@ TEST_CASE("a shot through a solid is reported") {
         shootOnce(world, {world.playerPosition().x + 30.0F, world.playerPosition().y});
         CHECK(reports(world.checkInvariants(), rule));
     }
+}
+
+TEST_CASE("the player walks over a dead person's cash and gets it once") {
+    World world(sampleMap());
+    CHECK(world.cash() == kStartCash);
+    CHECK(world.cashDrops().empty());
+    world.update({}); // the first step fills the streets
+    const std::optional<std::size_t> person = somePerson(world);
+    REQUIRE(person);
+    // An open spot, far from every sidewalk.
+    const Vec2 spot{60.0F, 40.0F};
+    world.placePedestrian(*person, spot);
+    world.placePlayer({spot.x - 3.0F, spot.y});
+    world.setPedestrianHealth(*person, Health{.points = 0.0F});
+    world.update({});
+
+    // The cash lies where they died, and it has all of its time left.
+    REQUIRE(world.kills() == 1);
+    REQUIRE(world.cashDrops().size() == 1);
+    const CashDrop drop = world.cashDrops().front();
+    CHECK(drop.position.x == world.fallen().front().position.x);
+    CHECK(drop.position.y == world.fallen().front().position.y);
+    CHECK(drop.amount >= kMinDrop);
+    CHECK(drop.amount <= kMaxDrop);
+    CHECK(drop.stepsLeft == kCashDropSteps);
+
+    // It waits while the player stands 3 m away, and the dead drop only once.
+    for (int i = 0; i < kSimHz; ++i) {
+        world.update({});
+    }
+    CHECK(world.cashDrops().size() == 1);
+    CHECK(world.cash() == kStartCash);
+
+    InputState east;
+    east.move = {1.0F, 0.0F};
+    for (int i = 0; i < 2 * kSimHz && !world.cashDrops().empty(); ++i) {
+        CHECK(world.cash() == kStartCash);
+        world.update(east);
+    }
+    CHECK(world.cashDrops().empty());
+    CHECK(world.cash() == kStartCash + drop.amount);
+    CHECK(world.wallet().pickedUp == drop.amount);
+    // Taken in the first step that ended within reach.
+    CHECK(distanceBetween(world.playerPosition(), drop.position) <= kCashReach);
+    CHECK(distanceBetween(world.previousPlayerPosition(), drop.position) > kCashReach);
+
+    // On over the spot, and back again: there is nothing more to get.
+    InputState west;
+    west.move = {-1.0F, 0.0F};
+    for (int i = 0; i < 4 * kSimHz; ++i) {
+        world.update(i < 2 * kSimHz ? east : west);
+    }
+    CHECK(world.cash() == kStartCash + drop.amount);
+    CHECK_FALSE(reports(world.checkInvariants(), "the cash does not add up"));
+    CHECK_FALSE(reports(world.checkInvariants(), "dropped cash is out of reach"));
+}
+
+TEST_CASE("each dead person drops cash, from its own random numbers") {
+    World world(sampleMap());
+    world.update({});
+    // Ten people die, one in each step. The player stands far from all of them.
+    world.placePlayer({60.0F, 40.0F});
+    constexpr std::size_t kDeaths = 10;
+    for (std::size_t death = 1; death <= kDeaths; ++death) {
+        const std::optional<std::size_t> person = somePerson(world);
+        REQUIRE(person);
+        world.setPedestrianHealth(*person, Health{.points = 0.0F});
+        world.update({});
+        REQUIRE(world.kills() == death);
+        REQUIRE(world.cashDrops().size() == death);
+    }
+    // Only a death draws from the cash's stream, and it draws one number. Any
+    // other draw, or a draw from the stream of the people, gives other amounts.
+    Mulberry32 random{kCashSeed};
+    for (const CashDrop& drop : world.cashDrops()) {
+        CHECK(drop.amount == dropAmount(random));
+    }
+}
+
+TEST_CASE("driving over cash gives nothing, and getting out next to it does") {
+    World world;
+    const Vec2 car = world.carPosition(kNearCar); // it faces south
+    const Vec2 ahead{car.x, car.y - 6.0F};
+    world.placePlayer({car.x + kCarHalfSize.y + 1.0F, car.y});
+    InputState press;
+    press.enterExit = true;
+    world.update(press);
+    REQUIRE(world.playerCar() == kNearCar);
+    world.dropCash(ahead, 25);
+
+    InputState gas;
+    gas.drive.throttle = 1.0F;
+    float closest = distanceBetween(world.playerPosition(), ahead);
+    for (int i = 0; i < 5 * kSimHz && world.playerPosition().y > ahead.y - 3.0F; ++i) {
+        world.update(gas);
+        closest = std::min(closest, distanceBetween(world.playerPosition(), ahead));
+    }
+    REQUIRE(closest < kCashReach / 2.0F); // right over it
+    REQUIRE(world.playerPosition().y <= ahead.y - 3.0F);
+    CHECK(world.cashDrops().size() == 1);
+    CHECK(world.cash() == kStartCash);
+
+    // Stop. Then cash lies under the car, and next to the player who gets out.
+    InputState stop;
+    stop.drive = {.throttle = 1.0F, .brake = 1.0F};
+    for (int i = 0; i < 5 * kSimHz; ++i) {
+        world.update(stop);
+    }
+    world.update(press);
+    REQUIRE_FALSE(world.playerCar());
+    CHECK(world.cash() == kStartCash);
+    world.dropCash(world.playerPosition(), 10);
+    world.update({});
+    CHECK(world.cash() == kStartCash + 10);
+    CHECK(world.cashDrops().size() == 1); // the one that the car drove over
+}
+
+TEST_CASE("the player reaches cash 1 m away, and no farther") {
+    World world;
+    const Vec2 at = world.playerPosition();
+    world.dropCash({at.x + 1.01F, at.y}, 25);
+    world.update({});
+    CHECK(world.cash() == kStartCash);
+    world.dropCash({at.x, at.y - 0.99F}, 10);
+    world.update({});
+    CHECK(world.cash() == kStartCash + 10);
+    CHECK(world.cashDrops().size() == 1);
+}
+
+TEST_CASE("cash is gone after 60 s") {
+    World world;
+    const Vec2 spot{5.0F, 0.0F};
+    world.dropCash(spot, 25);
+    for (int i = 0; i < (60 * kSimHz) - 1; ++i) {
+        world.update({});
+    }
+    CHECK(world.cashDrops().size() == 1);
+    world.update({});
+    CHECK(world.cashDrops().empty());
+    world.placePlayer(spot);
+    world.update({});
+    CHECK(world.cash() == kStartCash);
+}
+
+TEST_CASE("a wallet that does not add up is reported") {
+    const std::string rule = "the cash does not add up";
+    World world;
+    CHECK(world.checkInvariants().empty());
+    Wallet wallet = world.wallet();
+    wallet.cash += 5; // from nowhere
+    world.setWallet(wallet);
+    CHECK(reports(world.checkInvariants(), rule));
+    wallet.pickedUp += 5; // now it has a source
+    world.setWallet(wallet);
+    CHECK(world.checkInvariants().empty());
+}
+
+TEST_CASE("cash that the player cannot reach is reported") {
+    const std::string rule = "dropped cash is out of reach";
+    const auto brokenAt = [&rule](Vec2 at) {
+        World world(oneHouse());
+        world.dropCash(at, 25);
+        return reports(world.checkInvariants(), rule);
+    };
+    CHECK_FALSE(brokenAt({5.0F, 10.0F}));
+    CHECK_FALSE(brokenAt({9.8F, 10.0F})); // close to the house, as a person can be
+    CHECK(brokenAt({15.0F, 10.0F}));      // inside the house
+    CHECK(brokenAt({120.0F, 0.0F}));      // outside the city
+    CHECK(brokenAt({std::numeric_limits<float>::quiet_NaN(), 0.0F}));
+    // The test scene keeps its solids in another place.
+    World scene;
+    scene.dropCash(scene.buildings()[0].center, 25);
+    CHECK(reports(scene.checkInvariants(), rule));
+    World outside;
+    outside.dropCash({kTestAreaHalfSize + 1.0F, 0.0F}, 25);
+    CHECK(reports(outside.checkInvariants(), rule));
 }

@@ -128,7 +128,8 @@ TEST_CASE("the JSON summary has the key fields") {
     // Nor knockdowns.
     CHECK(json.find("\"knockdowns\":0,") != std::string::npos);
     // Nor shots: the script fires only in the last part of the cycle.
-    CHECK(json.find("\"shots_fired\":0,\"people_hit\":0,\"kills\":0,") != std::string::npos);
+    CHECK(json.find("\"shots_fired\":0,\"people_hit\":0,\"kills\":0,\"cash\":200,") !=
+          std::string::npos);
     CHECK(json.find("\"camera\":[") != std::string::npos);
     CHECK(json.find("\"player\":[") != std::string::npos);
     CHECK(json.find("\"crate\":[") != std::string::npos);
@@ -175,6 +176,16 @@ TEST_CASE("the report counts the people who were hit and killed") {
     CHECK(run.kills == 0);
     world.update(InputState{});
     CHECK(runHeadless(world, 0).kills == 1);
+}
+
+TEST_CASE("the report holds the player's cash at the end") {
+    World world;
+    world.dropCash(world.playerPosition(), 35);
+    // The first step picks it up, before the script leads the player away.
+    const HeadlessReport report = runHeadless(world, 10);
+    CHECK(report.ok);
+    CHECK(report.cash == kStartCash + 35);
+    CHECK(toJson(report).find("\"cash\":235,") != std::string::npos);
 }
 
 TEST_CASE("scripted input walks, runs, pushes, and sometimes zooms") {

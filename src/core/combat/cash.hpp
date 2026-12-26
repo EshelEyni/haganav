@@ -76,6 +76,10 @@ struct CashDrop {
     int stepsLeft = kCashDropSteps; // simulation steps until it is gone
 };
 
+// The player on foot takes every drop whose center is this close to their own
+// center. No key is needed.
+inline constexpr float kCashReach = 1.0F; // meters
+
 // All the cash that lies on the ground.
 class CashDrops {
 public:

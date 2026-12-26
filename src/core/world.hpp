@@ -4,6 +4,7 @@
 #include "core/camera_rig.hpp"
 #include "core/cars.hpp"
 #include "core/collision_map.hpp"
+#include "core/combat/cash.hpp"
 #include "core/combat/fallen.hpp"
 #include "core/combat/health.hpp"
 #include "core/combat/weapon.hpp"
@@ -63,6 +64,10 @@ inline constexpr float kSolidOverlapTolerance = 0.05F;
 // The gun's random numbers start from this seed. The gun has its own stream,
 // so a shot that nobody hears never changes what the people or the traffic do.
 inline constexpr std::uint32_t kWeaponSeed = 4;
+
+// Dropped cash has its own random numbers too, for the same reason: a death
+// never changes what the people, the traffic or the gun draw next.
+inline constexpr std::uint32_t kCashSeed = 5;
 
 // A shot leaves only when the player faces the aim to within this angle, in
 // radians: about 11 degrees. So the gun never fires sideways.
@@ -136,8 +141,8 @@ public:
     // city, AI cars and pedestrians far from the camera leave, new ones
     // appear, each AI car's agent drives it, and each person's brain picks
     // a velocity. Then physics moves everything. At the end of the step the
-    // player turns and fires, the dead leave the street, and the camera
-    // glides toward the player.
+    // player turns and fires, the dead leave the street and drop cash, the
+    // player picks up what lies near, and the camera glides toward the player.
     // While the player drives, the camera looks a little ahead of the car
     // and rises as it speeds up (see "The driving camera" in camera_rig.hpp).
     // In free camera the move input pans the camera. The player gets no move
@@ -368,6 +373,20 @@ public:
     [[nodiscard]] std::uint64_t peopleHit() const { return peopleHit_; }
     [[nodiscard]] std::uint64_t kills() const { return pedestrians_ ? pedestrians_->kills() : 0; }
 
+    // The player's money (see cash.hpp). The player starts with kStartCash.
+    [[nodiscard]] const Wallet& wallet() const { return wallet_; }
+    [[nodiscard]] int cash() const { return wallet_.cash; } // shekels in hand
+    // The cash on the ground, oldest first. Each dead person drops some where
+    // they died, whoever killed them. On foot, the player picks up every drop
+    // within kCashReach. In a car they pick up nothing.
+    [[nodiscard]] std::span<const CashDrop> cashDrops() const { return cashDrops_.all(); }
+    // Puts `amount` shekels on the ground. Like placePlayer(), it does not
+    // check for solids. Tests use it to put cash anywhere.
+    void dropCash(Vec2 at, int amount) { cashDrops_.add(at, amount); }
+    // Replaces the whole wallet. The game never does this. Tests use it to
+    // lose money.
+    void setWallet(const Wallet& wallet) { wallet_ = wallet; }
+
     // Replaces the health of pedestrian `i` (see Pedestrians::setHealth()).
     // With 0 points they die at the end of the next step. Only tests use it.
     void setPedestrianHealth(std::size_t i, const Health& health);
@@ -464,6 +483,9 @@ private:
     // Adds the gun's invariants to `broken` (see checkInvariants()).
     void checkGun(std::vector<std::string>& broken) const;
 
+    // Adds the money's invariants to `broken` (see checkInvariants()).
+    void checkCash(std::vector<std::string>& broken) const;
+
     // Add the player's invariants to `broken`, on foot or in car `car`.
     void checkPlayerOnFoot(std::vector<std::string>& broken) const;
     void checkPlayerInCar(std::size_t car, std::vector<std::string>& broken) const;
@@ -554,12 +576,17 @@ private:
     void fireShot(Vec2 direction);
 
     // After the last thing in a step that can hurt anyone: each person with
-    // no health left leaves the street, and lies in fallen_ instead. It must
+    // no health left leaves the street, lies in fallen_ instead, and drops
+    // cash. The dead and the cash from before get one step older. It must
     // run after stepMovers(), because the traffic still has to see everyone
     // who was there in the step. A person whom the player's car threw into an
     // AI car gives that car an excuse, also if they die of it (see
     // kPlayerHitExcuseSteps).
     void removeDead();
+
+    // The player on foot takes the cash that lies near. It runs after
+    // removeDead(), so cash that drops at the player's feet is taken at once.
+    void pickUpCash();
 
     std::vector<Building> buildings_;
     PhysicsWorld physics_;
@@ -593,6 +620,9 @@ private:
     std::uint64_t shotsFired_ = 0;
     std::uint64_t peopleHit_ = 0;
     Fallen fallen_;
+    Wallet wallet_;
+    CashDrops cashDrops_;
+    Mulberry32 cashRandom_{kCashSeed};
     // The step of the last shot, and how many steps before it the shot
     // before was. checkInvariants() checks the gap. World counts it on its
     // own, so a fault in the Weapon's own countdown shows up too.

@@ -50,6 +50,8 @@ struct HeadlessReport {
     // World::peopleHit() and World::kills()). The test scene has no people.
     std::uint64_t peopleHit = 0;
     std::uint64_t kills = 0;
+    // The player's cash at the end, in shekels (see World::cash()).
+    int cash = 0;
     Vec2 finalCameraFocus;
     Vec2 finalPlayerPosition;
     std::optional<Vec2> finalCratePosition; // empty in city mode
