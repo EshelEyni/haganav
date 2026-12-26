@@ -23,6 +23,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace haganav::core;
@@ -501,6 +502,61 @@ TEST_CASE("a city world has the parked cars from placeParkedCars(), and they pas
     CHECK_FALSE(world.touchesCar(world.playerPosition(), kPlayerRadius));
     CHECK_FALSE(world.playerCar().has_value());
     CHECK(world.checkInvariants().empty());
+}
+
+TEST_CASE("a city with too many parked cars keeps the one closest to the player's start") {
+    // 21 streets, each 4 km long and 40 m apart. About 4000 places win a car,
+    // so the cap has to leave some out. `shift` moves the streets east.
+    const auto longStreets = [](float shift) {
+        CityMap map;
+        map.city.boundsMin = {-2100.0F, -500.0F};
+        map.city.boundsMax = {2100.0F, 500.0F};
+        for (std::size_t i = 0; i < 21; ++i) {
+            const float y = (40.0F * static_cast<float>(i)) - 400.0F;
+            Road road;
+            road.kind = "residential";
+            road.drivable = true;
+            road.width = 9.9F;
+            road.points = {{shift - 2000.0F, y}, {shift + 2000.0F, y}};
+            map.graph.nodes.insert(map.graph.nodes.end(), road.points.begin(), road.points.end());
+            map.graph.edges.push_back({2 * i, (2 * i) + 1, 4000.0F, i});
+            map.graph.edges.push_back({(2 * i) + 1, 2 * i, 4000.0F, i});
+            map.roads.push_back(road);
+        }
+        return map;
+    };
+    const auto hasCarAt = [](const std::vector<ParkedCar>& cars, Vec2 at) {
+        return std::ranges::any_of(
+            cars, [&](const ParkedCar& car) { return distanceBetween(car.center, at) < 0.01F; });
+    };
+    // Look for a city where the cap would leave out the closest car if it did
+    // not know the start. About one car in four goes, so it does not take long.
+    std::optional<CityMap> city;
+    Vec2 closest;
+    for (int i = 0; i < 40 && !city; ++i) {
+        CityMap map = longStreets(2.5F * static_cast<float>(i));
+        const CollisionMap solids = makeCollisionMap(map, {});
+        const std::optional<Vec2> start = findSpawnPoint(map, solids, {0.0F, 0.0F});
+        REQUIRE(start);
+        const std::vector<ParkedCar> all = placeParkedCars(
+            map, solids, kCarHalfSize, kParkedCarSeed, ParkingRules{.maxCars = 100000});
+        REQUIRE(all.size() > kMaxParkedCars);
+        closest = std::ranges::min_element(all, {}, [&](const ParkedCar& car) {
+                      return distanceBetween(car.center, *start);
+                  })->center;
+        if (!hasCarAt(keepUnderCap(all, kMaxParkedCars, std::nullopt), closest)) {
+            city = std::move(map);
+        }
+    }
+    REQUIRE(city);
+
+    const World world(*city);
+    REQUIRE(world.carCount() == kMaxParkedCars + kMaxTrafficCars);
+    bool found = false;
+    for (std::size_t i = 0; i < kMaxParkedCars; ++i) {
+        found = found || distanceBetween(world.carPosition(i), closest) < 0.01F;
+    }
+    CHECK(found);
 }
 
 TEST_CASE("carTouchesSolid finds buildings and walls, in the test scene and in a city") {

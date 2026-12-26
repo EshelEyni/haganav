@@ -163,10 +163,16 @@ World::World(const CityMap& map, const CityProps& props)
     solids_ = makeCollisionMap(map, props);
     colliders_ = addCityColliders(physics_, *solids_);
 
+    // The player starts on the sidewalk closest to the city center (the map
+    // origin, or as close as the bounds allow). The parked cars need to know
+    // the spot first, so that the closest one to it is always there.
+    const Vec2 center = clampToBox({0.0F, 0.0F}, areaMin_, areaMax_);
+    std::optional<Vec2> start = findSpawnPoint(map, *solids_, center);
+
     // The parked cars stand along the curbs. They are the first bodies that
     // can move, so they come after every static shape.
-    const std::vector<ParkedCar> parked =
-        placeParkedCars(map, *solids_, kCarHalfSize, kParkedCarSeed);
+    const std::vector<ParkedCar> parked = placeParkedCars(
+        map, *solids_, kCarHalfSize, kParkedCarSeed, ParkingRules{.start = start.value_or(center)});
     cars_.add(physics_, parked);
     // The traffic pool comes after them. Its cars wait, turned off, at the
     // south-west corner. Nothing touches them there, and nothing draws them.
@@ -178,12 +184,9 @@ World::World(const CityMap& map, const CityProps& props)
     traffic_.emplace(map, parked, cars_.trafficCars(),
                      [this](const TurnedBox& box) { return carTouchesSolid(box); });
 
-    // The player starts on the sidewalk closest to the city center (the map
-    // origin, or as close as the bounds allow). Cars park in the road, not
-    // on the sidewalk, but check anyway. With no free sidewalk spot nearby,
-    // the player starts at the free spot closest to the center.
-    const Vec2 center = clampToBox({0.0F, 0.0F}, areaMin_, areaMax_);
-    std::optional<Vec2> start = findSpawnPoint(map, *solids_, center);
+    // Cars park in the road, not on the sidewalk, but check the start spot
+    // anyway. With no free sidewalk spot nearby, the player starts at the
+    // free spot closest to the center.
     if (!start || touchesCar(*start, kSpawnClearance)) {
         start = findFreeSpot(center, [this](Vec2 p) {
             return touchesSolid(p, kSpawnClearance) || touchesCar(p, kSpawnClearance);

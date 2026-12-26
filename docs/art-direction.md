@@ -222,6 +222,7 @@ No model, sprite, name or look comes from another game. No car shows a real bran
   Cars never park along red-white curbs or on sidewalks. There are never so many that a road is blocked.
   - Density: about one car per 40 m of legal curb, in 6 m slots that a seeded chance fills.
     A city has at most 3000 parked cars. The user kept these defaults (#155).
+    If more places win a car, a lottery picks which cars stay. The car closest to the player's start always stays (#327).
   - A parked car stands 0.2 m from the road's edge. At least 4.5 m of road stays open
     on a two-way road, and 3.0 m on a one-way road. So a 6.6 m two-way road has cars on one side only.
   - No car parks where it would block the street (#322): beside a building or wall that reaches into the open part

@@ -7,6 +7,7 @@
 #include "core/map/prop_geometry.hpp"
 #include "core/map/street_details.hpp"
 #include "core/math.hpp"
+#include "core/spawn.hpp"
 #include "core/traffic/lanes.hpp"
 #include "core/traffic/path.hpp"
 #include "core/traffic/routes.hpp"
@@ -22,6 +23,7 @@
 #include <filesystem>
 #include <limits>
 #include <numbers>
+#include <optional>
 #include <span>
 #include <string>
 #include <utility>
@@ -97,6 +99,20 @@ CityMap tJunction() {
     return map;
 }
 
+// Ten parallel streets, 200 m long and 50 m apart, from y = 0 to y = 450.
+CityMap tenStreets() {
+    CityMap map;
+    for (int i = 0; i < 10; ++i) {
+        const float y = 50.0F * static_cast<float>(i);
+        const std::size_t node = map.graph.nodes.size();
+        map.roads.push_back(makeRoad("residential", {{-100.0F, y}, {100.0F, y}}, 9.9F));
+        map.graph.nodes.push_back({-100.0F, y});
+        map.graph.nodes.push_back({100.0F, y});
+        addTwoWay(map, node, node + 1, map.roads.size() - 1);
+    }
+    return map;
+}
+
 CollisionMap noSolids() {
     return CollisionMap({-500.0F, -500.0F}, {500.0F, 500.0F});
 }
@@ -105,6 +121,25 @@ std::vector<ParkedCar> park(const CityMap& map, const CollisionMap& solids,
                             const ParkingRules& rules = kEverySlot,
                             std::uint32_t seed = kParkedCarSeed) {
     return placeParkedCars(map, solids, kHalfSize, seed, rules);
+}
+
+bool sameCar(const ParkedCar& a, const ParkedCar& b) {
+    return a.center.x == b.center.x && a.center.y == b.center.y && a.heading == b.heading &&
+           a.look == b.look;
+}
+
+bool contains(std::span<const ParkedCar> cars, const ParkedCar& car) {
+    return std::ranges::any_of(cars, [&](const ParkedCar& c) { return sameCar(c, car); });
+}
+
+// How many of `cars` are not in `others`.
+std::ptrdiff_t countMissing(std::span<const ParkedCar> cars, std::span<const ParkedCar> others) {
+    return std::ranges::count_if(cars, [&](const ParkedCar& c) { return !contains(others, c); });
+}
+
+const ParkedCar& closestCar(std::span<const ParkedCar> cars, Vec2 p) {
+    return *std::ranges::min_element(
+        cars, {}, [p](const ParkedCar& c) { return lengthOf(sub(c.center, p)); });
 }
 
 // How far apart two headings are, from 0 to pi.
@@ -433,16 +468,7 @@ TEST_CASE("where two cars would meet, the one placed first keeps its spot") {
 }
 
 TEST_CASE("the cap holds, and the kept cars spread over the whole map") {
-    // Ten parallel streets, 50 m apart, from y = 0 to y = 450.
-    CityMap map;
-    for (int i = 0; i < 10; ++i) {
-        const float y = 50.0F * static_cast<float>(i);
-        const std::size_t node = map.graph.nodes.size();
-        map.roads.push_back(makeRoad("residential", {{-100.0F, y}, {100.0F, y}}, 9.9F));
-        map.graph.nodes.push_back({-100.0F, y});
-        map.graph.nodes.push_back({100.0F, y});
-        addTwoWay(map, node, node + 1, map.roads.size() - 1);
-    }
+    const CityMap map = tenStreets();
     const CollisionMap solids = noSolids();
     const std::vector<ParkedCar> all = park(map, solids);
     REQUIRE(all.size() == 660);
@@ -468,6 +494,72 @@ TEST_CASE("the cap holds, and the kept cars spread over the whole map") {
     CHECK(perStreet.back() + perStreet[8] > 0);
     CHECK(perStreet.front() + perStreet[1] > 0);
     checkCars(capped, map, solids);
+}
+
+TEST_CASE("under the cap, one lost place changes at most one other parked car") {
+    const CityMap map = tenStreets();
+    const std::vector<ParkedCar> all = park(map, noSolids());
+    REQUIRE(all.size() == 660);
+    constexpr Vec2 kStart{0.0F, 100.0F};
+    for (const std::optional<Vec2> start : {std::optional<Vec2>{}, std::optional<Vec2>{kStart}}) {
+        const std::vector<ParkedCar> kept = keepUnderCap(all, 60, start);
+        REQUIRE(kept.size() == 60);
+        // Take each kept car out of the list, one at a time. The next in line
+        // takes its place, and nobody else moves.
+        for (const ParkedCar& lost : kept) {
+            std::vector<ParkedCar> fewer = all;
+            std::erase_if(fewer, [&](const ParkedCar& c) { return sameCar(c, lost); });
+            REQUIRE(fewer.size() == all.size() - 1);
+            const std::vector<ParkedCar> now = keepUnderCap(fewer, 60, start);
+            CHECK(now.size() == 60);
+            CHECK(countMissing(kept, now) == 1); // only the lost car itself
+            CHECK(countMissing(now, kept) == 1); // only the car that came in for it
+        }
+        // Without a car that the cap left out anyway, nothing changes.
+        std::vector<ParkedCar> fewer = all;
+        const auto unused =
+            std::ranges::find_if(fewer, [&](const ParkedCar& c) { return !contains(kept, c); });
+        REQUIRE(unused != fewer.end());
+        fewer.erase(unused);
+        CHECK(std::ranges::equal(keepUnderCap(fewer, 60, start), kept, sameCar));
+    }
+
+    // The same through the whole placement: a pole at the curb takes a place.
+    const ParkingRules rules{.slotChance = 1.0F, .maxCars = 60, .start = kStart};
+    const std::vector<ParkedCar> before = park(map, noSolids(), rules);
+    CollisionMap onePole = noSolids();
+    onePole.addCircle(before[30].center, 0.1F);
+    const std::vector<ParkedCar> after = park(map, onePole, rules);
+    CHECK(after.size() == 60);
+    CHECK_FALSE(contains(after, before[30]));
+    CHECK(countMissing(before, after) == 1);
+    CHECK(countMissing(after, before) == 1);
+}
+
+TEST_CASE("the cap keeps the car closest to the start") {
+    const std::vector<ParkedCar> all = park(tenStreets(), noSolids());
+    int wouldBeLost = 0;
+    for (int i = 0; i < 20; ++i) {
+        const Vec2 start{-95.0F + (10.0F * static_cast<float>(i)), 20.0F * static_cast<float>(i)};
+        CAPTURE(i);
+        const ParkedCar& closest = closestCar(all, start);
+        CHECK(contains(keepUnderCap(all, 60, start), closest));
+        if (!contains(keepUnderCap(all, 60, std::nullopt), closest)) {
+            ++wouldBeLost;
+        }
+        // Even a cap of one car keeps it.
+        const std::vector<ParkedCar> one = keepUnderCap(all, 1, start);
+        REQUIRE(one.size() == 1);
+        CHECK(sameCar(one.front(), closest));
+    }
+    CHECK(wouldBeLost > 10); // so the start really makes a difference here
+
+    // A start that is not a number counts as no start.
+    const std::vector<ParkedCar> plain = keepUnderCap(all, 60, std::nullopt);
+    CHECK(std::ranges::equal(keepUnderCap(all, 60, Vec2{std::nanf(""), 0.0F}), plain, sameCar));
+    // With room for all cars, every car stays.
+    CHECK(keepUnderCap(all, all.size(), std::nullopt).size() == all.size());
+    CHECK(keepUnderCap({}, 60, Vec2{}).empty());
 }
 
 TEST_CASE("the same map and seed give the same cars, in the same order") {
@@ -567,6 +659,15 @@ TEST_CASE("time parked car placement for the whole city" * doctest::skip()) {
                         << ms << " ms");
     CHECK(cars.size() <= kMaxParkedCars);
     checkCars(cars, map, solids);
+
+    // A new player finds a car close to the default start (#327).
+    const std::optional<Vec2> spot = findSpawnPoint(map, solids, {0.0F, 0.0F});
+    REQUIRE(spot);
+    const std::vector<ParkedCar> inGame =
+        placeParkedCars(map, solids, kHalfSize, kParkedCarSeed, ParkingRules{.start = spot});
+    const float distance = lengthOf(sub(closestCar(inGame, *spot).center, *spot));
+    MESSAGE("the closest parked car is " << distance << " m from the start");
+    CHECK(distance <= 30.0F);
 }
 
 // How many of the paths of AI cars in the city run through a parked car. It
@@ -578,9 +679,10 @@ TEST_CASE("count the city's paths that run through a parked car" * doctest::skip
     REQUIRE(loaded.map);
     const CityMap& map = *loaded.map;
     const CollisionMap solids = makeCollisionMap(map, placeCityProps(map));
+    const ParkingRules rules{.start = findSpawnPoint(map, solids, {0.0F, 0.0F})};
     // Each seed parks the cars in other slots. Seed 1 is the game's.
     for (const std::uint32_t seed : {kParkedCarSeed, 2U, 3U}) {
-        const std::vector<ParkedCar> cars = placeParkedCars(map, solids, kCarHalfSize, seed);
+        const std::vector<ParkedCar> cars = placeParkedCars(map, solids, kCarHalfSize, seed, rules);
         const Routes routes(map, buildLanes(map, cars, kCarHalfSize),
                             [&solids](const TurnedBox& box) {
                                 return solids.overlapsBox(box, SolidFilter::CarBlockers);
