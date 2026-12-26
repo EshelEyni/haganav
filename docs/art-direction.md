@@ -19,7 +19,8 @@ with a few strong colors that matter for play.
 
 1. **Daylight is the default.** Do not make the city dark to make it feel serious. Night can come later as a time of day.
 2. **Muted, not candy.** No bright greens, pure whites or saturated primaries in the world.
-   Bright color is reserved for things the player must spot: police lights, the player (on foot or in their car), the HUD.
+   Bright color is reserved for things the player must spot: police lights, the player (on foot or in their car),
+   cash on the ground, the stripe on a weapon spot, the HUD.
 3. **Grit everywhere.** No large flat fills. Every surface gets texture: speckle, stains, patches, cracks, grime.
 4. **Real places, own style.** Geometry comes from OpenStreetMap. Details come from how Israeli towns really look.
    Nothing comes from another game: no copied art, HUD, icons, fonts or layouts.
@@ -108,10 +109,22 @@ People on the street (see [People on the street](#people-on-the-street)):
 | Hair | `#3f3128` `#2a2a2e` `#6b6259` (gray) `#5a4a32` |
 | Shoes | `#2a2a2e` |
 
+Weapons, cash and dead people (M6, see [Weapons](#weapons), [Cash on the ground](#cash-on-the-ground)
+and [Dead people](#dead-people)):
+
+| Part | Color |
+| --- | --- |
+| Submachine gun | `#2b2e36` (dark metal) |
+| Shot line | `#fff6c8` |
+| Dust where a shot hits a wall | the wall's own color |
+| Cash on the ground | `#e3b94a` (the cash color of the HUD) |
+| Stripe on a weapon spot | `#c8641c` (the player accent) |
+| Stain under a dead person | `#3b2522` |
+
 Car details: headlights `#fff6c8`, tail lights `#d23030`, taxi roof sign `#ffd400`.
 Police cars: body `#f2f4f7` with a `#1f4fd1` stripe.
 
-Reserved accents: the player `#c8641c` (the shirt on foot, and the stripe on the player's car), police light bar blue `#2c6cff` and red `#ff3b3b`.
+Reserved accents: the player `#c8641c` (the shirt on foot, the stripe on the player's car, the stripe on a weapon spot, and the aim mark), police light bar blue `#2c6cff` and red `#ff3b3b`.
 
 The tables list the main colors. Texture generators may add a few nearby shades for variety.
 They must not add a new hue.
@@ -160,17 +173,17 @@ No sprite, art, character or pose comes from another game.
   Each part reads its own bits of the person's look number, so the picks do not line up.
   No pedestrian ever wears the player accent `#c8641c`.
   Side faces are up to 25% darker than faces that look straight up, as on the player.
-- Knocked down: a car faster than 3 m/s knocks a person down.
+- Knocked down: a car faster than 3 m/s, and up to 10 m/s, knocks a person down.
   The person tips backward around the line across its feet, and ends flat on its back.
   The head points away from the way the person faced. Its limbs rest in the neutral pose while it falls and lies.
   The light follows the turned faces, so the chest of a lying person is lit like the top of a standing one.
-  The person lies still for 3 s, then gets up.
-- Family-friendly: a knocked-down person is never hurt. It lies flat and then gets up.
-  There is no blood and there are no injury marks.
+  The person lies still for 3 s, then gets up unhurt. A person who is only knocked down has no stain.
+- Killed (M6): bullets can kill a person. So can any car faster than 10 m/s (36 km/h), and AI cars count too.
+  The user chose both (#334). See [Dead people](#dead-people).
 - Shadows: pedestrians cast no sun shadow, like the player.
 - Under a tree canopy a pedestrian is hidden, as a parked car is (#77). It gets no faint copy.
   Only the player and the player's car get one.
-- Near a wall: a person who is knocked down lies flat about 2.3 m long, so the head could land inside a building.
+- Near a wall: a person who is knocked down or killed lies flat about 2.3 m long, so the head could land inside a building.
   So the figure turns as it falls, the smallest turn that keeps it clear: 45, 90, 135 or 180 degrees.
   It turns back as the person gets up. In a gap too narrow for any way, the person only tips as far as fits.
 - Only the pedestrians in view are drawn: at most 60, the ones closest to the middle of the view.
@@ -178,6 +191,18 @@ No sprite, art, character or pose comes from another game.
 - Far out, when the view is taller than 300 m (a camera about 280 m up), no pedestrian is drawn.
   A person is then under 3 pixels wide. Higher up, the corners of the view would also reach the ring where people appear,
   so they would pop in and out in plain view.
+
+### Dead people
+
+Dead people arrive in M6. The user chose that people can die, and that a small dark stain lies under them (#334).
+The color, the sizes and the times here are defaults. The user can change them.
+
+- A dead person falls flat, exactly as a knocked-down person does, and does not get up.
+- It lies there for up to 20 s. Then it goes away. It may go sooner when it is out of view.
+- A small dark stain lies flat on the ground under the person. Its color is `#3b2522`, and it is about 0.6 m wide.
+  The drawn person is 0.78 m across at the shoulders. So place the stain where a part of it shows past the body.
+- The stain goes away together with the person.
+- There is no other blood: no splashes, and no marks on people, cars or walls.
 
 ## Cars
 
@@ -201,7 +226,7 @@ No model, sprite, name or look comes from another game. No car shows a real bran
   runs front to back along the middle of the hood and the roof. The windows stay dark.
   The user chose a bold orange stripe over the roof and hood (#150).
   The width is a design detail, not the user's choice: about 0.6 m, a third of the car's width.
-  The stripe goes away when the player gets out. So only the car the player drives ever shows the accent.
+  The stripe goes away when the player gets out. So no other car ever shows the accent.
 - **AI cars** (M5) look just like parked cars: the same shapes, the same size and the same 10 colors.
   They never show the stripe.
 - Shadows: every car casts a sun shadow into the one shadow mask, by the rule in [Light and shadow](#light-and-shadow).
@@ -230,6 +255,40 @@ No model, sprite, name or look comes from another game. No car shows a real bran
     unclassified and plain roads. Not links, service roads, shared streets or highways.
 - HUD: nothing new in M4. Cars have no names. Real brands are trademarks, and made-up names add nothing yet.
   While the player drives, the minimap arrow follows the car.
+
+## Weapons
+
+Weapons arrive in M6. The user chose one weapon, a submachine gun, and that the player buys the gun and its ammo
+at marked spots (#334). The looks below are defaults. The user can change them.
+
+- **The gun** is a plain submachine gun, made in code from a few boxes. It is dark metal, `#2b2e36`.
+  - It copies no real gun, and no gun from another game.
+  - The Uzi is a famous Israeli gun and a brand. Our gun must not look like it or be named after it.
+  - It has no brand and no model name. In Hebrew it is just **תת-מקלע** ("submachine gun").
+- **A shot** is a thin, pale, straight line, `#fff6c8`. It shows for 3 simulation steps (0.05 s).
+  Where it hits a wall, there is a small puff of dust in the wall's own color.
+  A person who is hit gives no splash (see [Dead people](#dead-people)).
+- **The aim mark** is a small open ring in the player accent `#c8641c`.
+  It shows only while the player holds a gun on foot. It is part of the [HUD](#hud).
+- **A weapon spot** is a small open crate on the sidewalk, with a stripe in the player accent `#c8641c`.
+  The rest of the crate is muted, like the world around it.
+  The minimap shows each spot as a small square in the cash color `#e3b94a`.
+
+## Cash on the ground
+
+Dropped cash arrives in M6. The user chose that people drop a few shekels, and that the player picks them up.
+The look is a default. The user can change it.
+
+- It is a small stack of plain notes in the cash color `#e3b94a`, the same as the cash in the HUD.
+- The notes have no print: no number, no face and no text. They are not a copy of a real bank note.
+
+## Clinics
+
+From M6, cars can hurt the player: a fast hit on foot, or a hard crash while driving.
+A player whose health runs out wakes up at a clinic. The user chose both rules (#334). The marker is a default.
+
+- The minimap marks a clinic with a white dot and the letter **מ**, for **מרפאה** ("clinic").
+- Never use a red cross or a red Star of David, on the minimap or anywhere else. Both signs are protected by law.
 
 ## Color grade
 
@@ -267,7 +326,16 @@ The street-name labels over the map are drawn after the grade too, so they stay 
 | Bottom right | Round minimap of the real streets, north up | M2.5 |
 | Bottom center | The OpenStreetMap credit. It is always visible. | M2 (already in) |
 | Top right | Cash in shekels | M6 |
-| Bottom left | One status panel: chase lights (**מרדף**, five siren lights), then health and armor bars | M6 and M7 |
+| Bottom left | One status panel, from top to bottom: chase lights (**מרדף**, five siren lights), the health bar (**חיים**, as in the mockup), the ammo count (**תחמושת**) | M6 (health and ammo), M7 (chase lights) |
+| At the mouse cursor | The aim mark, only while the player holds a gun on foot | M6 |
+
+The status panel in M6:
+
+- Ammo goes under health. It does not go beside the cash.
+  Cash and ammo together in a top corner is a layout that other games are known for.
+- There is no armor bar in M6, because nothing gives armor yet. The mockup shows one, and its colors stay in the table below.
+
+The place of the ammo count, the aim mark and the missing armor bar are defaults. The user can change them.
 
 The area name is the city's Hebrew name from the map file (`city.name_he`).
 Later, the map pipeline may add neighborhoods from OpenStreetMap (`place=neighbourhood`).
@@ -282,14 +350,15 @@ Sizes are in pixels on a 1280 × 800 window. Scale them with the window height.
 | Panels (behind the plate and the status panel) | fill `rgba(18, 20, 30, 0.72)`, border `rgba(255, 255, 255, 0.12)` 1.5 px, corner radius 10 px |
 | Street-name plate | fill `#24467a`, inner border `#f4f1ea` 2 px, street name `#ffffff` (bold, 24 px) |
 | Area name | `#d8dbe6` (14 px) |
-| Labels (chase, health, armor) | `#e8e8ee` (bold, 13 px) |
+| Labels (chase, health, ammo, armor) and the ammo count | `#e8e8ee` (bold, 13 px) |
 | Cash | `#e3b94a`, with a 6 px outline of `#141018` (heavy, 44 px) |
 | Chase lights | socket `rgba(18, 20, 30, 0.75)`. Lit blue: dome `#79a6ff`, glow `#3b7bff`. Lit red: dome `#ff6b6b`, glow `#ff3b3b`. Unlit dome `#3a3d4a`. |
 | Health bar | 12 segments, top-to-bottom gradient `#8fc46a` → `#4a8a3c` |
-| Armor bar | 12 segments, gradient `#8fb4d6` → `#3d6390` |
+| Armor bar (not in M6) | 12 segments, gradient `#8fb4d6` → `#3d6390` |
 | Empty bar segment | gradient `#2b2e3a` → `#22242e` |
 | Minimap | background `rgba(150, 140, 120, 0.92)`. Main roads `#3b3f47` 4 px, minor roads `#6b6f78` 2.2 px. Screen view box `rgba(255, 255, 255, 0.25)`. Ring: `#141018` 5 px under `#c9a645` 2 px. |
-| Minimap markers | player: arrow `#c8641c` with a `#141018` outline. Police: dot `#3b7bff`. North: `N` in `#ffffff` with a `#141018` outline. |
+| Minimap markers | player: arrow `#c8641c` with a `#141018` outline. Police: dot `#3b7bff`. Weapon spot: small square `#e3b94a`. Clinic: dot `#ffffff` with the letter **מ** in `#141018`. North: `N` in `#ffffff` with a `#141018` outline. |
+| Aim mark | small open ring `#c8641c` |
 | OSM credit | `rgba(255, 255, 255, 0.75)` (12 px), with a thin dark edge `rgba(20, 16, 24, 0.59)`: the text drawn 1 px off in four directions, under the text, so it stays readable on light ground |
 
 The HUD blues and reds are a little lighter than the world's police colors, so they read well on the dark panels.
