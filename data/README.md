@@ -14,3 +14,10 @@ Map data © OpenStreetMap contributors, ODbL. See <https://www.openstreetmap.org
 The format is described in `docs/map-format.md`.
 The game loads `rosh-haayin.json` by default when no `--map` is given.
 Running the pipeline again uses the cached download in `tools/.cache/`. Add `--refresh` to download fresh OSM data.
+
+A fresh download also changes the roads and buildings. To update only the clinics and hospitals, run this.
+It makes one small request and leaves the rest of the file as it is:
+
+```
+cd tools; python -m mapgen --city rosh-haayin --places-only --refresh
+```

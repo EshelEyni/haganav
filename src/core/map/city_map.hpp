@@ -86,6 +86,21 @@ struct LandUse {
     std::vector<Vec2> polygon; // counter-clockwise, at least 3 points
 };
 
+enum class PlaceKind : std::uint8_t {
+    Clinic,
+    Hospital,
+};
+
+// A spot the game needs to find, such as a clinic. It has no name on purpose:
+// the names of clinics are mostly brands.
+struct MapPlace {
+    // An OSM node, way or relation id. OSM counts each of the three on its
+    // own, so two places can share a number.
+    std::int64_t osmId = 0;
+    PlaceKind kind = PlaceKind::Clinic;
+    Vec2 point; // often inside a building, so it is not a spot to stand on
+};
+
 // A directed edge in the road graph.
 struct RoadEdge {
     std::size_t from = 0; // index into RoadGraph::nodes
@@ -108,6 +123,7 @@ struct CityMap {
     std::vector<MapBuilding> buildings;
     std::vector<LandUse> landuse;
     RoadGraph graph;
+    std::vector<MapPlace> places; // empty if the file has no list
 };
 
 // Either a loaded map, or an error message. Never both.

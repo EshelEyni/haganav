@@ -13,6 +13,7 @@ using haganav::core::LandUseKind;
 using haganav::core::loadCityMap;
 using haganav::core::MapLoadResult;
 using haganav::core::parseCityMap;
+using haganav::core::PlaceKind;
 
 namespace {
 
@@ -58,6 +59,11 @@ std::string replaced(std::string text, std::string_view from, std::string_view t
 // Returns kSmallMap with the first `from` replaced by `to`.
 std::string smallMapWith(std::string_view from, std::string_view to) {
     return replaced(std::string(kSmallMap), from, to);
+}
+
+// Returns kSmallMap with a top-level "places" field that holds `value`.
+std::string smallMapWithPlaces(std::string_view value) {
+    return smallMapWith("\"version\": 2", "\"version\": 2, \"places\": " + std::string(value));
 }
 
 // Checks that parsing fails and that the error contains `expected`.
@@ -213,6 +219,50 @@ TEST_CASE("land use rules are checked") {
                "landuse[0]: unknown kind \"swamp\"");
     checkError(parseCityMap(smallMapWith("[[3, 3], [4, 3], [4, 4]]", "[[3, 3], [4, 3]]")),
                "landuse[0]: \"polygon\" needs at least 3 points");
+}
+
+TEST_CASE("places load with their kind and point") {
+    const auto result = parseCityMap(smallMapWithPlaces(
+        R"([{"osm_id": 7, "kind": "clinic", "point": [1.5, -2.5]},
+            {"osm_id": 8, "kind": "hospital", "point": [10, 10]}])")); // on the edge: inside
+    INFO("error was: " << result.error);
+    REQUIRE(result.map);
+    const auto& places = result.map->places;
+    REQUIRE(places.size() == 2);
+    CHECK(places[0].osmId == 7);
+    CHECK(places[0].kind == PlaceKind::Clinic);
+    CHECK(places[0].point.x == doctest::Approx(1.5F));
+    CHECK(places[0].point.y == doctest::Approx(-2.5F));
+    CHECK(places[1].osmId == 8);
+    CHECK(places[1].kind == PlaceKind::Hospital);
+}
+
+TEST_CASE("a file with no places list, or an empty one, has no places") {
+    for (const std::string& text : {std::string(kSmallMap), smallMapWithPlaces("[]")}) {
+        const auto result = parseCityMap(text);
+        INFO("error was: " << result.error);
+        REQUIRE(result.map);
+        CHECK(result.map->places.empty());
+    }
+}
+
+TEST_CASE("place rules are checked") {
+    const auto parse = [](std::string_view places) {
+        return parseCityMap(smallMapWithPlaces(places));
+    };
+    checkError(parse("7"), "places: must be an array");
+    checkError(parse("null"), "places: must be an array");
+    checkError(parse("[7]"), "places[0]: expected an object");
+    checkError(parse(R"([{"kind": "clinic", "point": [1, 2]}])"),
+               "places[0]: missing field \"osm_id\"");
+    checkError(parse(R"([{"osm_id": 7, "point": [1, 2]}])"), "places[0]: missing field \"kind\"");
+    checkError(parse(R"([{"osm_id": 7, "kind": "clinic"}])"), "places[0]: missing field \"point\"");
+    checkError(parse(R"([{"osm_id": 7, "kind": "bakery", "point": [1, 2]}])"),
+               "places[0]: unknown kind \"bakery\"");
+    checkError(parse(R"([{"osm_id": 7, "kind": "clinic", "point": [1]}])"),
+               "places[0].point: expected an array of 2 numbers");
+    checkError(parse(R"([{"osm_id": 7, "kind": "clinic", "point": [1, 10.5]}])"),
+               "places[0]: point is outside city.bounds");
 }
 
 TEST_CASE("graph rules are checked") {
