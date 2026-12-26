@@ -313,6 +313,170 @@ TEST_CASE("the player turns to the aim before the first shot, and never fires si
     CHECK(world.shotsFired() > 5);
 }
 
+namespace {
+
+// Runs `steps` steps with no button down, and returns how many shots left.
+std::uint64_t shotsWhileIdle(World& world, int steps, const InputState& input = {}) {
+    const std::uint64_t before = world.shotsFired();
+    for (int i = 0; i < steps; ++i) {
+        world.update(input);
+        CHECK(world.checkInvariants().empty());
+    }
+    return world.shotsFired() - before;
+}
+
+} // namespace
+
+TEST_CASE("a quick click behind the player fires one shot at the clicked point") {
+    World world;
+    world.giveWeapon(kAmmoPack);
+    REQUIRE(world.playerFacing() == 0.0F); // east
+    InputState walk;                       // what the player does after the click
+    Vec2 click{-20.0F, 0.0F};
+    int clickSteps = 1;
+    SUBCASE("a click of one step") {
+    }
+    SUBCASE("a click that is a little longer") {
+        clickSteps = 8;
+    }
+    SUBCASE("the player runs sideways while they turn") {
+        // Close by, so the old direction would miss the point by far. The way
+        // to the point turns while they run, so the turn takes longer too.
+        click = {-3.0F, 0.0F};
+        walk.move = {0.0F, 1.0F};
+        walk.run = true;
+    }
+    for (int i = 0; i < clickSteps; ++i) {
+        world.update(fireAt(click));
+    }
+    REQUIRE(world.shotsFired() == 0);
+    for (int i = 0; i < kClickMemorySteps && world.shotsFired() == 0; ++i) {
+        world.update(walk);
+    }
+    REQUIRE(world.shotsFired() == 1);
+    const Shot shot = world.shots().back();
+    CHECK(angleBetween(angleOf(shot.from, shot.to), angleOf(shot.from, click)) <=
+          (kMinSpread * kPi / 180.0F) + 0.001F);
+    CHECK(angleBetween(world.playerFacing(), angleOf(shot.from, click)) <=
+          kFireFacingSlack + 0.001F);
+    // Only one, however long the player waits.
+    CHECK(shotsWhileIdle(world, 2 * kSimHz) == 0);
+    CHECK(world.weapon().ammo == kAmmoPack - 1);
+}
+
+TEST_CASE("a click whose point the player walks onto still fires toward it") {
+    World world;
+    world.giveWeapon(kAmmoPack);
+    // Just outside the player's circle. A few steps west put them on it.
+    world.update(fireAt({-kPlayerRadius - 0.05F, 0.0F}));
+    InputState west;
+    west.move = {-1.0F, 0.0F};
+    west.run = true;
+    bool onPoint = false;
+    for (int i = 0; i < kClickMemorySteps && world.shotsFired() == 0; ++i) {
+        world.update(west);
+        onPoint = onPoint || distanceBetween(world.playerPosition(),
+                                             {-kPlayerRadius - 0.05F, 0.0F}) < kPlayerRadius;
+        if (!onPoint) {
+            continue;
+        }
+        // It never fires the way the player happens to face half way round.
+        for (const Shot& shot : world.shots()) {
+            CHECK(std::abs(std::sin(angleOf(shot.from, shot.to))) < 0.05F);
+        }
+    }
+    CHECK(onPoint);
+    CHECK(world.shotsFired() == 1);
+}
+
+TEST_CASE("a click that the player cannot fire is forgotten") {
+    const Vec2 west{-50.0F, 0.0F};
+    World world;
+    SUBCASE("a click with no gun") {
+        world.update(fireAt(west));
+        world.giveWeapon(kAmmoPack);
+    }
+    SUBCASE("a click with no ammo") {
+        world.giveWeapon(0);
+        world.update(fireAt(west));
+        world.giveWeapon(kAmmoPack);
+    }
+    SUBCASE("the player loses the gun while they turn") {
+        world.giveWeapon(kAmmoPack);
+        world.update(fireAt(west));
+        world.setWeapon({});
+        world.update({});
+        world.giveWeapon(kAmmoPack);
+    }
+    SUBCASE("the player loses the ammo while they turn") {
+        world.giveWeapon(kAmmoPack);
+        world.update(fireAt(west));
+        world.setWeapon({.hasGun = true});
+        world.update({});
+        world.giveWeapon(kAmmoPack);
+    }
+    SUBCASE("the free camera") {
+        world.giveWeapon(kAmmoPack);
+        world.update(fireAt(west));
+        world.setFreeCamera(true);
+        world.update({});
+        world.setFreeCamera(false);
+    }
+    SUBCASE("a car") {
+        world.giveWeapon(kAmmoPack);
+        const Vec2 car = world.carPosition(kNearCar);
+        world.placePlayer({car.x + kCarHalfSize.y + 1.0F, car.y});
+        // Behind the player, whichever way they face.
+        const float behind = world.playerFacing() + kPi;
+        const Vec2 at = world.playerPosition();
+        world.update(
+            fireAt({at.x + (30.0F * std::cos(behind)), at.y + (30.0F * std::sin(behind))}));
+        InputState press;
+        press.enterExit = true;
+        world.update(press);
+        REQUIRE(world.playerCar() == kNearCar);
+        world.update(press);
+        REQUIRE_FALSE(world.playerCar());
+    }
+    REQUIRE(world.shotsFired() == 0);
+    CHECK(shotsWhileIdle(world, 2 * kSimHz) == 0);
+    CHECK(world.weapon().ammo == kAmmoPack);
+}
+
+TEST_CASE("a click is forgotten after a while") {
+    World world;
+    // A gun that has to wait longer than the player remembers the click.
+    world.setWeapon({.hasGun = true, .ammo = kAmmoPack, .stepsUntilShot = kClickMemorySteps + 5});
+    world.update(fireAt({50.0F, 0.0F}));
+    CHECK(shotsWhileIdle(world, 2 * kSimHz) == 0);
+}
+
+TEST_CASE("a held button that has fired leaves no click behind") {
+    World world;
+    world.giveWeapon(kAmmoPack);
+    for (int i = 0; i < 2 * kShotSteps; ++i) {
+        world.update(fireAt({50.0F, 0.0F}));
+    }
+    REQUIRE(world.shotsFired() == 2);
+    // Still down, the aim jumps behind the player. Then the button goes up.
+    world.update(fireAt({-50.0F, 0.0F}));
+    CHECK(shotsWhileIdle(world, kSimHz) == 0);
+}
+
+TEST_CASE("clicks faster than the gun never beat its rate") {
+    World world;
+    world.giveWeapon(kAmmoPack);
+    const Vec2 east{50.0F, 0.0F};
+    // Down for one step, up for one step. checkInvariants() checks the gaps.
+    for (int i = 0; i < 5 * kShotSteps; ++i) {
+        world.update(i % 2 == 0 ? fireAt(east) : InputState{});
+        CHECK(world.checkInvariants().empty());
+    }
+    CHECK(world.shotsFired() == 5);
+    // The last click still waits for the gun. It fires once, on time.
+    CHECK(shotsWhileIdle(world, kSimHz) == 1);
+}
+
 TEST_CASE("the player faces the aim for half a second after the last shot, and can walk away") {
     World world;
     world.giveWeapon(kAmmoPack);

@@ -76,19 +76,38 @@ void World::turnAndFire(const InputState& input) {
     std::erase_if(shots_, [](const Shot& shot) { return shot.age >= kShotShownSteps; });
 
     const bool inControl = !playerCar_ && !freeCamera_; // on foot, and the keys reach the player
-    const bool wantsToFire = inControl && weapon_.hasGun && input.fire;
     if (!inControl || !weapon_.hasGun) {
         aimHoldLeft_ = 0;
     }
+    if (!inControl || !weapon_.hasGun || weapon_.ammo <= 0) {
+        clickLeft_ = 0; // forget it now, or it would fire after the next ammo pack
+    } else if (input.fire && !pressFired_) {
+        clickPoint_ = input.aimPoint;
+        clickLeft_ = kClickMemorySteps;
+    }
+    if (!input.fire) {
+        pressFired_ = false; // the button is up, so the next press is a new one
+    }
+    // The button is up, but its click still waits for its one shot.
+    const bool clickWaits = !input.fire && clickLeft_ > 0;
+    const bool wantsToFire = inControl && weapon_.hasGun && (input.fire || clickWaits);
 
     // Where to look: at the aim point, or for a while at the last one, or
     // else the way the player walks.
     std::optional<Vec2> aim;
     if (wantsToFire) {
-        aim = aimFrom(playerPosition_, input.aimPoint);
+        // A click keeps its point, not its direction, because the player may
+        // walk on while they turn.
+        aim = aimFrom(playerPosition_, clickWaits ? clickPoint_ : input.aimPoint);
+        if (clickWaits && !aim) {
+            aim = lastAim_; // the player walked onto the point: keep the last way to it
+        }
         lastAim_ = aim;
     } else if (aimHoldLeft_ > 0) {
         aim = lastAim_;
+    }
+    if (clickWaits) {
+        --clickLeft_;
     }
     if (aimHoldLeft_ > 0) {
         --aimHoldLeft_;
@@ -106,6 +125,8 @@ void World::turnAndFire(const InputState& input) {
             stepWeapon(weapon_, trigger, fireWay, weaponRandom_)) {
         fireShot(*direction);
         aimHoldLeft_ = kAimHoldSteps;
+        clickLeft_ = 0; // one click, one shot
+        pressFired_ = input.fire;
     }
 }
 

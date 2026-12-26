@@ -72,6 +72,12 @@ inline constexpr float kFireFacingSlack = 0.2F;
 // player can walk any way meanwhile.
 inline constexpr int kAimHoldSteps = kSimHz / 2;
 
+// How long the player remembers a quick click after the button is up: 0.5 s.
+// The shot leaves as soon as the player faces the point. A half turn takes
+// about 15 steps. It takes up to 29 when the player starts to run right after
+// a click close by, because the way to the point then turns too.
+inline constexpr int kClickMemorySteps = kSimHz / 2;
+
 // How many steps a shot stays in World::shots(). The renderer draws it then.
 inline constexpr int kShotShownSteps = 3;
 
@@ -577,6 +583,12 @@ private:
     // player keeps facing it. Empty after shots with no aim point.
     std::optional<Vec2> lastAim_;
     int aimHoldLeft_ = 0;
+    // A click that has not fired yet, because the player still turns or the
+    // gun still waits: its aim point, and for how many more steps it counts.
+    std::optional<Vec2> clickPoint_;
+    int clickLeft_ = 0;
+    // True once the button that is down now has fired a shot.
+    bool pressFired_ = false;
     std::vector<Shot> shots_;
     std::uint64_t shotsFired_ = 0;
     std::uint64_t peopleHit_ = 0;
