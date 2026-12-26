@@ -1104,6 +1104,8 @@ std::vector<ZoneVerdict> judgeZone(std::span<const ZoneCar> cars) {
     // True if car k can drive off while car `other` stands where it is, and
     // `other` cannot hit it after that (see "Queues" in the header).
     const auto leavesBehind = [&](std::size_t k, std::size_t other) {
+        // Car `other` may stand off its line, and at a slant. So car k needs
+        // as much room as beside a car on a detour.
         const std::array<Vec2, 2> body{cars[other].rear, cars[other].front};
         if (tracksConflict(cars[k].ahead, body, kDetourConflictGap)) {
             return false; // too close to drive past it
