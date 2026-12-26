@@ -11,6 +11,7 @@ from .projection import LocalProjection
 @dataclass
 class OsmData:
     nodes: dict[int, tuple[float, float]] = field(default_factory=dict)  # id -> (lat, lon)
+    node_tags: dict[int, dict] = field(default_factory=dict)  # only nodes that have tags
     ways: dict[int, dict] = field(default_factory=dict)
     relations: dict[int, dict] = field(default_factory=dict)
     timestamp: str = ""
@@ -22,6 +23,8 @@ class OsmData:
             kind = e.get("type")
             if kind == "node":
                 osm.nodes[e["id"]] = (e["lat"], e["lon"])
+                if e.get("tags"):
+                    osm.node_tags[e["id"]] = e["tags"]
             elif kind == "way":
                 osm.ways[e["id"]] = e
             elif kind == "relation":

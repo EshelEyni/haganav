@@ -20,6 +20,7 @@ Turns OpenStreetMap data into a Haganav map file. It works for any city in `mapg
 cd tools
 python -m mapgen --city rosh-haayin            # download (or reuse the cache)
 python -m mapgen --city rosh-haayin --refresh  # download again
+python -m mapgen --city rosh-haayin --places-only  # change only the clinics and hospitals
 ```
 
 - Raw Overpass data is cached in `tools/.cache/<city>-<hash>.json` (git-ignored). The hash comes from the query, so a new query gets a new file. You can delete that folder at any time.
