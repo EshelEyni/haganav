@@ -3,6 +3,7 @@
 #include "core/combat/weapon.hpp"
 #include "core/headless.hpp"
 #include "core/map/city_map.hpp"
+#include "core/people/pedestrian_size.hpp"
 #include "core/people/pedestrians.hpp"
 #include "core/player.hpp"
 
@@ -128,8 +129,8 @@ TEST_CASE("the JSON summary has the key fields") {
     // Nor knockdowns.
     CHECK(json.find("\"knockdowns\":0,") != std::string::npos);
     // Nor shots: the script fires only in the last part of the cycle.
-    CHECK(json.find("\"shots_fired\":0,\"people_hit\":0,\"kills\":0,\"cash\":200,") !=
-          std::string::npos);
+    CHECK(json.find("\"shots_fired\":0,\"people_hit\":0,\"kills\":0,\"kills_by_ai_cars\":0,"
+                    "\"cash\":200,") != std::string::npos);
     CHECK(json.find("\"camera\":[") != std::string::npos);
     CHECK(json.find("\"player\":[") != std::string::npos);
     CHECK(json.find("\"crate\":[") != std::string::npos);
@@ -154,7 +155,9 @@ TEST_CASE("the report counts the people who were hit and killed") {
     HeadlessReport report;
     report.peopleHit = 5;
     report.kills = 2;
-    CHECK(toJson(report).find("\"people_hit\":5,\"kills\":2,") != std::string::npos);
+    report.killsByAiCars = 1;
+    CHECK(toJson(report).find("\"people_hit\":5,\"kills\":2,\"kills_by_ai_cars\":1,") !=
+          std::string::npos);
 
     World world(sampleMap());
     world.giveWeapon(kAmmoPack);
@@ -176,6 +179,32 @@ TEST_CASE("the report counts the people who were hit and killed") {
     CHECK(run.kills == 0);
     world.update(InputState{});
     CHECK(runHeadless(world, 0).kills == 1);
+    CHECK(runHeadless(world, 0).killsByAiCars == 0); // the player shot them
+}
+
+TEST_CASE("the report counts the people whom AI cars killed") {
+    World world(sampleMap());
+    world.update(InputState{});
+    std::size_t person = 0;
+    while (!world.pedestrianActive(person)) {
+        ++person;
+    }
+    std::size_t car = 0;
+    while (!world.carIsTraffic(car)) {
+        ++car;
+    }
+    // The sample map has no lanes for AI cars, so take one out of the pool by
+    // hand. On open ground, it drives east into the person, 2 cm ahead of it.
+    const Vec2 at{60.0F, 40.0F};
+    world.placePedestrian(person, at);
+    const Vec2 behind{at.x - kPedestrianRadius - 0.02F - kCarHalfSize.x, at.y};
+    world.activateCar(car, behind, 0.0F, 0);
+    world.placeCar(car, behind, 0.0F, {12.0F, 0.0F});
+    world.update(InputState{});
+    const HeadlessReport run = runHeadless(world, 0);
+    CHECK(run.kills == 1);
+    CHECK(run.killsByAiCars == 1);
+    CHECK(run.knockdowns == 0);
 }
 
 TEST_CASE("the report holds the player's cash at the end") {

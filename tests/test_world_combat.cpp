@@ -9,6 +9,7 @@
 #include "core/map/city_props.hpp"
 #include "core/map/plants.hpp"
 #include "core/map/walls_and_lamps.hpp"
+#include "core/people/car_awareness.hpp"
 #include "core/people/pedestrian_size.hpp"
 #include "core/player.hpp"
 #include "core/world.hpp"
@@ -1063,4 +1064,74 @@ TEST_CASE("the player buys nothing in a car or in free camera") {
     CHECK_FALSE(world.weapon().hasGun);
     CHECK(world.cash() == kStartCash);
     CHECK_FALSE(world.lastBuy());
+}
+
+TEST_CASE("a player with no gun and no cash earns a new gun with a car") {
+    // The way back to a gun (#347): take a parked car, hit people with it,
+    // pick up what they drop, and buy.
+    World world(sampleMap());
+    REQUIRE_FALSE(world.weaponSpots().empty());
+    world.setWallet(Wallet{.startCash = 0});
+    world.update({}); // the first step fills the streets
+    InputState press;
+    press.enterExit = true;
+    const Vec2 parked = world.carPosition(kNearCar);
+    const float heading = world.carHeading(kNearCar);
+    world.placePlayer({parked.x - (std::sin(heading) * (kCarHalfSize.y + 0.6F)),
+                       parked.y + (std::cos(heading) * (kCarHalfSize.y + 0.6F))});
+    world.update(press);
+    REQUIRE(world.playerCar() == kNearCar);
+
+    // An open spot, far from every sidewalk. One person after the other
+    // stands there, and the car comes from the west with the gas down.
+    const Vec2 spot{60.0F, 40.0F};
+    const auto onTheGround = [&world] {
+        int sum = 0;
+        for (const CashDrop& drop : world.cashDrops()) {
+            sum += drop.amount;
+        }
+        return sum;
+    };
+    InputState gas;
+    gas.drive.throttle = 1.0F;
+    std::uint64_t hits = 0;
+    while (onTheGround() < kGunPrice) {
+        const std::optional<std::size_t> person = somePerson(world);
+        REQUIRE(person);
+        world.placePedestrian(*person, spot);
+        world.placeCar(kNearCar, {spot.x - kCarHalfSize.x - kPedestrianRadius - 0.3F, spot.y}, 0.0F,
+                       {kCarKillSpeed + 2.0F, 0.0F});
+        for (int i = 0; i < kSimHz / 4 && world.kills() == hits; ++i) {
+            world.update(gas);
+        }
+        ++hits;
+        REQUIRE(world.kills() == hits);
+        // Even the smallest drops pay for a gun after ten people.
+        REQUIRE(hits <= 10);
+    }
+    CHECK(world.cash() == 0); // nothing can be picked up from a car
+
+    // Stop a little past the spot, get out, and walk back over the cash.
+    world.placeCar(kNearCar, {spot.x + 5.0F, spot.y}, 0.0F);
+    world.update(press);
+    REQUIRE_FALSE(world.playerCar());
+    for (int i = 0; i < 5 * kSimHz && !world.cashDrops().empty(); ++i) {
+        const Vec2 to = world.cashDrops().front().position;
+        const Vec2 at = world.playerPosition();
+        const float way = distanceBetween(at, to);
+        InputState walk;
+        walk.move = {(to.x - at.x) / way, (to.y - at.y) / way};
+        world.update(walk);
+    }
+    CHECK(world.cashDrops().empty());
+    CHECK(world.cash() >= kGunPrice);
+
+    world.placePlayer(world.weaponSpots()[0]);
+    CHECK_FALSE(world.weapon().hasGun);
+    InputState buy;
+    buy.buy = true;
+    world.update(buy);
+    CHECK(world.weapon().hasGun);
+    CHECK(world.weapon().ammo == kAmmoPack);
+    CHECK_FALSE(reports(world.checkInvariants(), "the cash does not add up"));
 }

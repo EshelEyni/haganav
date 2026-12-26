@@ -1550,16 +1550,22 @@ TEST_CASE("two AI cars that stand pressed together crash when one keeps pushing 
     CHECK(reported);
 }
 
-TEST_CASE("the player's car squeezes a person into a waiting AI car, into the next: no crash") {
+TEST_CASE("the player's car hits a person into a waiting AI car, into the next: no crash") {
     // The case behind the rule for people in kCrashExcuseSteps. The player's
     // car hits a person at a waiting AI car's rear bumper. It never touches
     // that car itself, but it shoves it into the car ahead. Only the
     // person's touch shows that the player started it. A shoved AI car keeps
     // its brake fully down once it is closer than kStandstillGap to the car
-    // ahead (#261). So the player's car must hit at 11 m/s or more. At 8 m/s
-    // the back car moved only 1.8 m, and stopped short of the front one.
-    for (const float hit : {14.0F, 20.0F, 25.0F}) {
+    // ahead (#261). So a hit slower than kCarKillSpeed shoves it less than
+    // 2 m, and the two AI cars stand only 1 m apart here. That is closer than
+    // they would wait, but they do not back up.
+    // A hit faster than kCarKillSpeed kills the person in that same step
+    // (#347). Then the player's car drives on into the AI car itself. That
+    // must fail no rule either, up to top speed.
+    for (const float hit : {8.0F, 9.0F, 14.0F, kCarTopSpeed}) {
         CAPTURE(hit);
+        const bool kills = hit > kCarKillSpeed;
+        const float apart = kills ? kStandstillGap : 1.0F;
         World world(stripCity());
         world.placePlayer({0.0F, kStripDepth / 2.0F});
         world.update(InputState{});
@@ -1568,12 +1574,12 @@ TEST_CASE("the player's car squeezes a person into a waiting AI car, into the ne
             world.deactivateCar(i);
         }
         // Two AI cars stand on the south street, going east: `back`, and
-        // `front` kStandstillGap ahead of it. A parked car stands in the
+        // `front` that is `apart` ahead of it. A parked car stands in the
         // lane kStandstillGap ahead of `front`, so both wait.
         const float carLength = 2.0F * kCarHalfSize.x;
         const std::optional<std::size_t> back = world.startTrafficCar(0, kStripHalf, 1);
         const std::optional<std::size_t> front =
-            world.startTrafficCar(0, kStripHalf + carLength + kStandstillGap, 2);
+            world.startTrafficCar(0, kStripHalf + carLength + apart, 2);
         REQUIRE(back);
         REQUIRE(front);
         const Vec2 forward = facingOf(world.carHeading(*back));
@@ -1606,7 +1612,7 @@ TEST_CASE("the player's car squeezes a person into a waiting AI car, into the ne
 
         // A person stands at the back car's rear bumper. The player's car
         // comes from behind at `hit`, 0.3 m from them, with the gas held
-        // down for 3 s.
+        // down for 5 s.
         const std::size_t person = somePeople(world, 1).front();
         const Vec2 at = sub(world.carPosition(*back),
                             scaled(forward, kCarHalfSize.x + kPedestrianRadius + 0.002F));
@@ -1620,7 +1626,7 @@ TEST_CASE("the player's car squeezes a person into a waiting AI car, into the ne
         std::vector<std::string> allBroken;
         InputState gas;
         gas.drive.throttle = 1.0F;
-        for (int i = 0; i < 3 * kSimHz; ++i) {
+        for (int i = 0; i < 5 * kSimHz; ++i) {
             const std::vector<std::string> broken = step(gas);
             reported = reported || reports(broken, crashOf(*back, *front));
             touchedBack = touchedBack || carsTouch(world, mine, *back);
@@ -1635,9 +1641,12 @@ TEST_CASE("the player's car squeezes a person into a waiting AI car, into the ne
                        << (world.trafficContactSteps() - contactsBefore) << ", player touched it "
                        << touchedBack);
         CAPTURE(allBroken);
-        // The player's car never touched the back car, but the back car hit
-        // the front one.
-        REQUIRE_FALSE(touchedBack);
+        CHECK(world.kills() == (kills ? 1 : 0));
+        CHECK(world.killsByAiCars() == 0);
+        // The person stayed between the player's car and the back car, or
+        // died and left the way free. In both cases the back car hit the
+        // front one.
+        REQUIRE(touchedBack == kills);
         REQUIRE(world.trafficContactSteps() > contactsBefore);
         CHECK_FALSE(reported);
         CHECK(allBroken.empty());

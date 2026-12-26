@@ -526,7 +526,8 @@ std::vector<CarView> World::viewCars(std::span<const std::size_t> moving) const 
     for (const std::size_t i : moving) {
         views.push_back({.box = {cars_.position(i), kCarHalfSize, cars_.heading(i)},
                          .velocity = cars_.velocity(physics_, i),
-                         .turnRate = physics_.angularVelocity(cars_.body(i))});
+                         .turnRate = physics_.angularVelocity(cars_.body(i)),
+                         .aiDriver = cars_.isTraffic(i)});
     }
     return views;
 }
@@ -917,8 +918,10 @@ void World::checkPedestrians(std::vector<std::string>& broken) const {
             report(i, "is dead but still walks");
         }
     }
-    // The same rule as for the player: no car may sink into a person. A
-    // city has thousands of cars, so all the people are checked in one pass
+    // The same rule as for the player: no car may sink into a person. It
+    // cannot see a hit that kills: removeDead() took that person away in the
+    // same step. Slower hits are still checked.
+    // A city has thousands of cars, so all the people are checked in one pass
     // over them (see Cars::overlapDepths()).
     const std::vector<float> depths = cars_.overlapDepths(places, kPedestrianRadius);
     const std::optional<TurnedBox> playerBox = playerCarBox();

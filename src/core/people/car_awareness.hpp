@@ -7,8 +7,8 @@
 //   no car stands on it and no car will reach it soon.
 // - What threatens the person? A fast car, or the running player, that is
 //   close. The brain steps out of its path.
-// - Was the person knocked down? A car that hits a person fast knocks them
-//   over. They lie still for a moment, then get up unhurt.
+// - Did a car hit the person? A fast hit knocks them over. They lie still for
+//   a moment, then get up unhurt. A very fast hit kills them (#347).
 //
 // The world gathers the cars, and Pedestrians applies the rules to each
 // person. This is pure logic with no raylib and no Box2D.
@@ -28,6 +28,7 @@ struct CarView {
     TurnedBox box;
     Vec2 velocity;         // meters per second
     float turnRate = 0.0F; // radians per second, counter-clockwise
+    bool aiDriver = false; // an AI car. The people treat every car the same.
 };
 
 // --- Crossing clear -----------------------------------------------------------
@@ -103,11 +104,16 @@ struct ThreatSource {
 // for all the people, so the memory is reused.
 void threatsNear(std::span<const ThreatSource> sources, Vec2 position, std::vector<Threat>& out);
 
-// --- Knocked down -------------------------------------------------------------
+// --- Hit by a car -------------------------------------------------------------
 
 // A car that hits a person faster than this knocks them down. A slower
 // touch only pushes them.
 inline constexpr float kKnockSpeed = 3.0F; // meters per second
+
+// A car that hits a person faster than this kills them, whoever drives it.
+// It is 36 km/h. Only main and tertiary streets and ramps let AI cars go that
+// fast.
+inline constexpr float kCarKillSpeed = 10.0F; // meters per second
 
 // A person touches a car when a circle this much bigger than their own
 // touches the car's box. Box2D keeps bodies a hair apart, so a touch needs
@@ -121,10 +127,19 @@ inline constexpr float kKnockTouchMargin = 0.05F; // meters
 // It is the speed of that point of the car, so a spinning car's swinging
 // end counts too. A person who moves away from the car makes the hit
 // softer by their speed. A person who walks or runs into a car never makes
-// it harder: only the car can knock someone down.
+// it harder: only the car can knock someone down or kill them.
 [[nodiscard]] std::optional<float> hitSpeed(const CarView& car, Vec2 person, Vec2 personVelocity);
 
-// True if any car in `cars` hits the person faster than kKnockSpeed.
-[[nodiscard]] bool knocksDown(std::span<const CarView> cars, Vec2 person, Vec2 personVelocity);
+// A hit fast enough to knock a person down.
+struct CarHit {
+    float speed = 0.0F;   // meters per second, see hitSpeed()
+    bool byAiCar = false; // the car that hit has an AI driver
+};
+
+// The fastest hit on the person by any car in `cars`, or nullopt if none is
+// faster than kKnockSpeed. Two cars can hit one person in the same step. Then
+// the faster hit is the one that counts.
+[[nodiscard]] std::optional<CarHit> hardestHit(std::span<const CarView> cars, Vec2 person,
+                                               Vec2 personVelocity);
 
 } // namespace haganav::core
