@@ -63,7 +63,14 @@ jobs:
         run: cmake --build --preset asan
 
       - name: Unit tests under ASan
-        run: ctest --preset asan
+        # The runner has 4 processor cores, so 4 test programs run at once.
+        run: ctest --preset asan --parallel 4
+
+      # Shows what to speed up or split next, before the job gets too slow.
+      - name: Slowest test cases
+        if: always()
+        shell: bash
+        run: grep -aE '^[0-9.]+ s. ' build/asan/Testing/Temporary/LastTest.log | sort -rn | head -n 20 || true
 
   lint:
     name: lint

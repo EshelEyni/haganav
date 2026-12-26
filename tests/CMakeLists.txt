@@ -69,7 +69,64 @@ add_executable(haganav_tests
 target_link_libraries(haganav_tests PRIVATE haganav_core doctest::doctest)
 haganav_set_warnings(haganav_tests)
 
-add_test(NAME haganav_tests COMMAND haganav_tests)
+# CTest runs the test cases of each test file in a process of its own. So
+# "ctest --parallel 4" can run four files at once. The asan job in CI needs
+# that: there, all the tests in one process take up to 19 minutes (#367).
+#
+# Three files are too slow to be one process. Their test cases are split into
+# parts. Each number below is the first test case of a part, counted from 1 in
+# the order of the file. A skipped test case does not count. A part ends where
+# the next one starts, and the last part has no end. So a new test case always
+# lands in some part, and no number has to change. If one part gets much slower
+# than the others, move the numbers.
+set(parts_of_test_traffic 1 10 16 21 29 37 42 45)
+set(parts_of_test_traffic_junctions 1 48 54 61 63)
+set(parts_of_test_pedestrians 1 10)
+
+get_target_property(test_files haganav_tests SOURCES)
+list(REMOVE_ITEM test_files test_main.cpp) # it holds main(), and no test case
+foreach(file IN LISTS test_files)
+    cmake_path(GET file STEM name)
+    # The filter is a pattern: it matches the end of the file's full path.
+    # --duration prints the time of each test case. CTest keeps the output in
+    # Testing/Temporary/LastTest.log, and CI lists the slowest ones from there.
+    set(run_file haganav_tests "--source-file=*${file}" --duration=true)
+    if(NOT DEFINED parts_of_${name})
+        add_test(NAME ${name} COMMAND ${run_file})
+        continue()
+    endif()
+
+    set(part 0)
+    set(starts ${parts_of_${name}})
+    while(starts)
+        list(POP_FRONT starts first)
+        math(EXPR part "${part} + 1")
+        set(range "--first=${first}")
+        if(starts)
+            list(GET starts 0 next)
+            if(NOT next GREATER first)
+                message(FATAL_ERROR "parts_of_${name}: ${next} comes after ${first}")
+            endif()
+            math(EXPR last "${next} - 1")
+            list(APPEND range "--last=${last}")
+        endif()
+        add_test(NAME ${name}.part${part} COMMAND ${run_file} ${range})
+        # A higher cost starts earlier. A slow part that starts last would
+        # keep the other processor cores waiting at the end.
+        set_tests_properties(${name}.part${part} PROPERTIES COST 1)
+    endwhile()
+    if(NOT parts_of_${name} MATCHES "^1(;|$)")
+        message(FATAL_ERROR "parts_of_${name} must start with 1")
+    endif()
+endforeach()
+
+# A pattern that matches no test case would pass without running anything. So
+# this test counts: all files together must hold every test case.
+add_test(NAME every_test_case_has_a_ctest_entry
+    COMMAND "${CMAKE_COMMAND}"
+        "-DHAGANAV_TESTS_EXE=$<TARGET_FILE:haganav_tests>"
+        "-DTEST_FILES=${test_files}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/count_test_cases.cmake")
 
 # Tests read sample files (such as data/sample_map.json) from this folder.
 # u8: a UTF-8 path, so a folder with non-ASCII letters works (see src/CMakeLists.txt).
