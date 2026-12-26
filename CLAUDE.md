@@ -37,7 +37,7 @@ Every agent in this repo follows this file. Read it fully before you start work.
 
 | Folder | What goes there |
 | --- | --- |
-| `src/core/` | Pure game logic. **No raylib.** Box2D is allowed. Everything here is unit-testable. |
+| `src/core/` | Pure game logic. **No raylib.** Box2D is allowed. Everything here is unit-testable. `traffic/` holds the AI cars, and `people/` the pedestrians. |
 | `src/game/` | The raylib layer: window, input, drawing. Keep it thin. |
 | `src/main.cpp` | Entry point. Parses options, then runs windowed or headless. |
 | `tests/` | doctest unit tests for `src/core/`. |
@@ -73,7 +73,7 @@ On macOS, use the `mac-` presets in any shell (see README.md for the setup):
 ```
 cmake --preset mac-debug
 cmake --build --preset mac-debug
-ctest --preset mac-debug         # about 100 s; mac-release takes about 10 s
+ctest --preset mac-debug         # about 5 minutes; mac-release takes about 30 s
 build/mac-debug/haganav --headless --frames 600
 ```
 
@@ -184,113 +184,126 @@ A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` ru
 - The simulation runs at a fixed 60 Hz (`kSimHz`). It is separate from rendering.
 - Simulation code must be deterministic: no wall-clock time, no unseeded randomness.
 - The renderer may interpolate between the previous and current sim state.
+- In a city, AI cars and pedestrians live in a ring around the camera focus (`spawn_ring.hpp`).
+  At most `kMaxTrafficCars` (40) and `kMaxPedestrians` (60) are active. They appear out of view, and they leave far away.
+  Only the first step also fills the streets in view. The seeds are fixed (`kTrafficSeed`, `kPedestrianSeed`).
+- AI cars follow lanes through the road graph (`src/core/traffic/`):
+  - Each car stops short of whatever is ahead of it (`gap.hpp`).
+    A car that stood 15 s behind something that does not move leaves once it is out of view. So does a stranded car.
+  - Cars take turns at junctions (`junctions.hpp`). A junction is a node where AI cars use three or more arms.
+    An arm is a stretch of road between two nodes, with its lanes both ways. Two stretches that lead to the same next node
+    are two arms (#286). Each junction has a zone. A car waits at its stop line, 4 m before the zone,
+    until no car in the zone is in its way, and its way out has room. Main roads go first. Then it is first come, first served.
+    A car from a minor road stops giving way to main roads after 8 s (`kJunctionWatchdogSteps`).
+    A car that goes in commits: it never stops for these rules again. Another car goes in before a committed car
+    that is still far only if it gets there 2.5 s earlier (`kFirstSeconds`, #276).
+    A car does not wait for a committed car whose queue waits for it, if it can leave that car behind for good (#310).
+    Otherwise both may stand for good. That is better than a crash. See "Queues" in `junctions.hpp`.
+  - Cars take turns in the same way where two of them have no room to pass:
+    - a bend of a narrow street: a run of corners that turns more than about 15 degrees (`kBendZoneDegrees`, #255, #274).
+      At a node, only a bend that a car can turn through both ways counts.
+    - a tight stretch, where two lanes lie closer than `kTightLaneGap` (2.2 m, #275).
+    - two streets that cross on a bridge (#318). The map is flat, so those cars would meet.
+    To list the last two kinds, run `haganav_tests --no-skip` with `--test-case="*close to the oncoming lane*"`
+    or `--test-case="*lanes that cross on a bridge*"`.
+    The rules are stricter in such a zone. See "Room to wait" and `JunctionZone::noPassing()` in `junctions.hpp`.
+  - A detour (`detour.hpp`) takes a car around a car that stands still for good, or brings a stranded car back onto its lane.
+    A car stands still for good if it is parked, if the player left it, if it is stranded,
+    or if it stands behind such a car and finds no way around it.
+    A detour through a zone waits for its turn there (#246). A car that waits for that turn, or stands on its detour,
+    for 10 s (`kDetourGiveUpSteps`) gives it up (#242). If it was on its way, it is stranded until it finds a new way.
+  - Two AI cars that block each other for good untie the knot: one of them backs up (`kKnotWaitSteps` in `traffic.hpp`).
+- Pedestrians walk the sidewalks (`src/core/people/`). They wait at a crossing until no car is on it and none comes within 4 s.
+  They dodge fast cars and the running player. A car that hits a person faster than `kKnockSpeed` (3 m/s) knocks them down.
+  They lie for 3 s and get up unhurt. The player on foot never knocks anyone down,
+  and never gets out of a car on top of a person.
 - Headless mode (`--headless --frames N`) runs N sim steps with no window. It must not call raylib.
   It checks world invariants and exits non-zero if any break.
   The player follows a fixed script, `scriptedInput(frame, world)`. One cycle (`kScriptCycleFrames`) is 41 s:
   - On foot, 22 s: walk a square, run a square, then run out one way and back.
     The run out often hits a wall. Each cycle runs out a different way.
-  - Seek, 6 s: run straight at the nearest parked car (never an AI car), and press E once a car is within `kEnterRange` (1.5 m).
+  - Seek, 6 s: run to a parked car by the shortest free way, around solids and AI cars that stand still (`nextSeekPoint()`).
+    With no free way within `kSeekReach` (150 m), run straight at the nearest parked car.
+    Press E once a car is within `kEnterRange` (1.5 m).
   - Drive, 10 s: full throttle, a hard right turn at speed (the car slides), 1 s more of that turn with the
     handbrake pulled (the car drifts), the brake (it stops, then reverses), and the gas with a hard left turn.
     The car often hits a wall. A player still on foot keeps seeking.
   - Stop, 3 s: both pedals, and E. The game lets the player out once the car is slower than `kMaxExitSpeed` (2 m/s).
-  The script only reads the world (is the player in a car, where are the cars). So it stays deterministic.
+  The script only reads the world (is the player in a car, where are the cars, what is in the way). So it stays deterministic.
   CI runs 3600 frames (60 s), so every CI run does one full cycle.
   After every step, headless mode checks the player on foot:
   - It is never inside a solid. The player may sink up to `kSolidOverlapTolerance` (5 cm) into a wall. Box2D sweeps the walking or running player along its path (`kPlayerSafetyFactor`), so it really stops about 5 mm in. Anything deeper fails.
   - It never moves faster than a run (`fasterThanRun()`), measured by the distance it moved in the last step.
-    A moving body (a car or the crate) may push the player faster. After a push from a nearby moving body,
+    A moving body (a car, a pedestrian or the crate) may push the player faster. After a push from a nearby moving body,
     the player may move at a run plus the push speed, for 1 s (`kPushMemorySteps`).
-    A gap too narrow for the player once threw it out faster than a run (#266). Box2D pushed it out of both
-    sides at once, and the pushes added up along the gap. So `makeCollisionMap()` fills every gap where two
-    faces of buildings, garden walls or the city edge face each other, at most 30 degrees apart (`kNarrowGapCos`),
-    closer than `kNarrowGapWidth` (0.92 m). The fill is solid for people and cars, and it is not drawn
-    (`CollisionMap::closeNarrowGaps()`). Trunks and poles get no fill: a round solid cannot throw the player.
-    A `--player-at` spot in such a gap is solid now, so the player starts at the closest free spot.
+    A gap too narrow for the player once threw it out faster than a run (#266). So `CollisionMap::closeNarrowGaps()` fills
+    each gap narrower than `kNarrowGapWidth` (0.92 m) between two nearly parallel faces. The fill is solid, and it is not drawn.
+    With `--player-at` in such a gap, the player starts at the closest free spot.
   - The player's controls never ask for more than a run ("player controls ask for more than a run").
     They get the same push allowance, because after a push they start from the pushed speed.
   - It stays inside the play area, and its walk cycle stays in range.
   While the player drives, the on-foot checks are skipped. The player's position is then the car's,
   and the car checks cover it. The player is on foot with its body on, or in exactly one existing car with its body off.
-  After every step, headless mode also checks each active car. An inactive traffic car is out of the world, so it gets no checks:
+  After every step, headless mode also checks each active car. An inactive traffic car is out of the world, and its body is off:
   - It stays inside the play area, and its position and heading are finite.
   - It is never inside a solid. Its box, made `kSolidOverlapTolerance` smaller on every side, must not touch one.
     Only buildings, garden walls and the city edge count. Trunks and poles do not, because a car drives through them
     (`SolidFilter::CarBlockers`).
     Box2D sweeps a moving car along its path (`kCarSafetyFactor`). The sweep needs Box2D's contact recycling off,
-    and the `PhysicsWorld` constructor turns it off.
+    and the `PhysicsWorld` constructor turns it off. The sweep misses a car that turns against a wall's corner,
+    and a car that another car rams into a wall (#287). So after each step, `Cars::afterStep()` moves a car that is more than
+    `kCarMaxSink` (1 cm) inside a solid back out, by at most `kCarMaxPushOut` (0.5 m).
   - It never moves faster than `kCarTopSpeed` + `kCarSpeedTolerance` (30 + 3.5 m/s), measured by the distance it moved in the last step.
-  - It never sinks into the player on foot by more than `kCarOverlapTolerance` (5 cm) ("a car sinks into the player").
-    `Cars::overlapDepth()` takes any circle, so pedestrians use the same check ("a car sinks into pedestrian N").
-    Every car is a Box2D bullet, so Box2D sweeps a fast car against moving bodies too, such as a person.
-    A car at top speed then stops at a person's side. Box2D does not sweep a bullet against another bullet, so car against car is not swept.
-    A person is light. Box2D lets a light body squeezed between two heavy cars sink into one of them.
-    So the player's car can push a person deep into another car, and the player started that pile-up.
-    For `kPlayerHitExcuseSteps` (0.5 s) after the moving player's car touches a person, only the player's car counts for them.
-    Any other car may sink into them then. The time is short, so an AI car that later presses a knocked-down person is still reported.
+  - It never sinks into a person by more than `kCarOverlapTolerance` (5 cm)
+    ("a car sinks into the player", "a car sinks into pedestrian N").
+    Every car is a Box2D bullet, so Box2D sweeps a fast car against moving bodies too. It stops at a person's side.
+    Box2D does not sweep a bullet against another bullet, so car against car is not swept.
+    The sweep misses a person who moves into the car's way in the same step (#294, #302). So `Cars::stopAtPeople()` then moves
+    a car that ended more than `kPersonRestDepth` (2 cm) inside a person back along its path.
+    The player's car can push a person deep into another car. So for `kPlayerHitExcuseSteps` (0.5 s) after the moving
+    player's car touches a pedestrian, only the player's car counts for them.
   In a city, headless mode also checks the AI cars:
-  - At most `kMaxTrafficCars` (40) are active.
+  - At most `kMaxTrafficCars` are active.
   - None is more than `kTrafficDespawnSlack` (30 m) past the despawn distance ("AI car N is past the despawn ring").
   - A car that is not stranded stays within `kMaxLaneError` (1.5 m) of its lane ("AI car N left its lane").
-    A car that touched something in the last 2 s is excused until it is back on its lane.
-    A car on a detour (`detour.hpp`) is measured from its detour. A detour takes a car around a car that stands still
-    for good (a parked car, a car the player left, a stranded AI car, or a stuck AI car: one that stands behind a still car
-    and finds no way around it), or brings a stranded car back onto its lane.
-    A car that stands on its detour for 10 s (`kDetourGiveUpSteps`) gives it up. It backs up a little if it can,
-    and it is stranded until it finds a new way. A car that waits that long for its turn to start a detour drops it too (#242).
+    A car that touched something in its last 2 s of driving is excused until it is back on its lane. The 2 s only count
+    while the car moves. So a car that is pushed while it waits is still excused when it drives off.
+    A car on a detour is measured from its detour.
     A car's lane is measured as its path. The path moves to the side where a building, a garden wall or the city edge
-    comes closer than half a car plus `kSolidClearance` (0.3 m), by up to `kMaxSolidPush` (2 m), so cars do not scrape it
-    (`clearOfSolids()` in `routes.hpp`, #260). The path's ends never move. To count the city's lane and turn paths that
-    still come that close, run `haganav_tests --no-skip --test-case="*close to a building*"`.
-    Two AI cars that block each other for good (a knot, `kKnotWaitSteps`) untie it: one backs up out of the other's way.
-    A knot is two cars that wait for each other, or a car that waits in front of a stuck AI car.
-    In the first kind, the car with the lower index tries first, then the other. In the second, the stuck car backs up.
-    A car that waits behind a stuck car is not in a knot. It drives around the stuck car.
-    A car that backs up stops if someone comes up behind it.
-    Its center ends within `kYieldLaneError` (1 m) of its lane, or no farther off than it was.
+    comes closer than half a car plus `kSolidClearance` (0.3 m), so cars do not scrape it (`clearOfSolids()` in `routes.hpp`, #260).
+    It moves by up to `kMaxSolidPush` (3.5 m), but never off the street. The ends of a lane move too, together with
+    the turns that meet there (#289). To count the city's lane and turn paths that still come that close,
+    run `haganav_tests --no-skip --test-case="*close to a building*"`.
   - No two AI cars that are not stranded touch ("AI cars N and M crashed").
-    A car is excused for 3 s (`kCrashExcuseSteps`) after the player or the player's car touches it.
-    An excused AI car passes its excuse to every AI car it touches, but only the time it has left.
-    So every excuse in a pile-up ends at most 3 s after the player's last touch. Two excused cars that keep touching
-    do not renew each other (#253). If they still touch then, it is a crash.
-    But a touch that an excuse covers keeps that excuse while both cars stand still (#256). The player's car can shove
-    a waiting queue together, or two cars head-on, and leave them pressed. The touch's time runs down only while
-    one of the two cars moves: one step for each step faster than `kCarStopSpeed`, and one step for each 8.3 mm
-    of a slower push. So a car that drives on and keeps pressing still crashes once that time runs out, even a slow one.
-    A car that presses with the gas but cannot move the other car at all is not reported while the touch lasts.
-    The time belongs to the touch, and no car passes it on.
-    People on foot cannot push a car: not alone, not in a line or crowd (#237),
-    and not the player through a pedestrian, or a pedestrian through the player (#239).
-    But the player's car can squeeze a pedestrian into an AI car and shove it into the next one.
-    So a pedestrian whom the moving player's car touched in the last 0.5 s (`kPlayerHitExcuseSteps`) counts as the player.
-    Their touch excuses a car for 3 s too. A touch from any other pedestrian excuses nothing.
-    The player's car can also shove a car that nobody drives (a parked car, or a car the player left) into an AI car (#258).
-    So such a car counts as the player's car for 0.5 s (`kPlayerPushExcuseSteps`) after the moving player's car touches it.
-    Its touch excuses an AI car for a fresh 3 s. An AI car never counts this way. The player's touch excuses it, and it passes on only the time it has left.
-  - AI cars take turns at a sharp bend of a narrow street (#255). There the lanes lie closer than `kConflictGap` (2.4 m),
-    so two cars have no room to pass. A bend that turns more than `kBendZoneDegrees` (20°) gets a bend zone (`junctions.hpp`),
-    inside a lane or at a node with two arms. The junction rules make the cars take turns there.
-    A car waits at its stop line, 12 m from the bend, while a car comes round the bend the other way.
-    A bend zone acts like a junction zone in every other way too. No new AI car appears within 14.2 m of a bend's center.
-    Rule 2 of `junctions.hpp` (the way out must be clear) holds a car at its stop line while any car slower than 2 m/s
-    stands on its way through the bend, or up to 8 m past it. A parked car or a car the player left counts too.
-  - A car that stands still for good near a junction or bend zone does not close its lane (#246).
-    A detour (to pass a still car, or to bring a stranded car back) may run into the zones the car is about to cross.
-    The car then waits where it stands and asks the junction rules with its detour's track.
-    It drives only once the rules let it in, so no car that crosses its way is in the zone with it.
-    A car on a detour counts as in the way of another car when their tracks come closer than `kDetourConflictGap` (2.9 m).
-    Two cars on lanes need only `kConflictGap` (2.4 m).
-    A held car may plan a detour too. A car that rule 2 holds because a still car stands on its way out drives around that car.
-    A detour into a zone needs room on its way out (rule 2). If its way out fills while it waits, the car gives the detour up.
-    Before a car starts a detour, a forecast of its whole way must fit past everything that stands still for good.
-    The forecast may also stray at most `kMaxDetourSwing` (1.1 m) from the path. The real car swings a little wider.
+    Boxes within `kTrafficTouchMargin` (1 cm) count as touching.
+    A crash that the player started is excused. `kCrashExcuseSteps` in `traffic.hpp` explains these rules:
+    - A car is excused for 3 s (`kCrashExcuseSteps`) after the player or the player's car touches it.
+      A pedestrian counts as the player for 0.5 s after the moving player's car touches them (`kPlayerHitExcuseSteps`).
+      So does a car that nobody drives (`kPlayerPushExcuseSteps`, #258). A touch from any other pedestrian excuses nothing.
+    - An excused AI car passes its excuse to every AI car it touches, but only the time it has left (#253).
+      So every excuse in a pile-up ends at most 3 s after the player's last touch.
+    - A touch that an excuse covers keeps that excuse while both cars stand still (#256). Its time runs down only while
+      one of the two cars moves. So a car that drives on and keeps pressing still crashes, even a slow one.
+      A car that presses but cannot move the other car at all is not reported while the touch lasts.
+    - A hit excuses a car, or passes an excuse on, even if Box2D parts the two again inside the same step (#283). A near miss does not.
+    - People on foot cannot push a car, not even in a crowd or through each other (`Cars::limitApproaches()`, #237, #239).
+  And it checks the pedestrians:
+  - At most `kMaxPedestrians` are active. Each one stays inside the play area, and never inside a solid
+    (the same 5 cm as for the player).
+  - Their controls never ask for more than `kPedestrianRunSpeed` (4.5 m/s) ("controls ask for more than a run").
+  - A person who walks, waits or crosses stays within `kSidewalkReach` (0.8 m) of the sidewalk lines and crossings
+    ("pedestrian N left the sidewalk"). A person who was pushed in the last 2 s (`kPushedMemorySteps`) is excused.
+  - None is more than `kDespawnSlack` (10 m) past the despawn distance ("pedestrian N is past the despawn ring").
   From the default start, a run of a full cycle must touch a wall on foot and drive a car.
   Otherwise it fails with "the player never touched a solid in a full script cycle"
-  or "the player never drove in a full script cycle". In a city with AI lanes, it must also see an AI car,
-  or it fails with "no traffic in a full script cycle". With `--player-at`, `main()` prints a note instead.
+  or "the player never drove in a full script cycle". In a city, it must also see an AI car and a pedestrian,
+  or it fails with "no traffic in a full script cycle" or "no pedestrians in a full script cycle".
+  With `--player-at`, `main()` prints a note instead.
 - Headless mode prints one line: `HEADLESS_RESULT`, then JSON. The JSON holds `ok`, the frame counts,
   `wall_contact_frames` (steps on foot that touch a solid), `drive_frames` (steps in a car),
   `pedestrians` and `traffic_cars` (active at the end) with their `peak_` counts,
+  `knockdowns` (times a car knocked a person down), `traffic_contacts` (steps that end with two AI cars touching, excused or not),
+  `junction_timeouts` (times the 8 s junction rule let a car in),
   the final `"camera":[x,y]` and `"player":[x,y]`, the test-scene `"crate"` (or `null`), and the `violations`.
 
 ### Tests
@@ -420,7 +433,7 @@ If the reviewer requests changes, the implementer fixes them and asks for a new 
 - **M5. Traffic and pedestrians** — AI cars on the road graph, people on sidewalks.
 - **M6. Weapons, health and cash** — cash in shekels shows in the HUD. It moved here from M4.
 - **M7. Wanted level and police chase**.
-- **M8. Polish** — sound, day and night.
+- **M8. Polish** — sound, day and night, and the rarer traffic bugs that M5 left open.
 
 Every rendering change follows `docs/art-direction.md`.
 

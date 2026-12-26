@@ -68,6 +68,17 @@ std::size_t Pedestrians::activeCount() const {
         std::ranges::count_if(slots_, [](const Slot& slot) { return slot.active; }));
 }
 
+std::optional<std::size_t> Pedestrians::indexOf(b2BodyId body) const {
+    // The pool is small, and only a shot asks. So a plain search is fast
+    // enough. Cars::indexOf() needs a map: there are thousands of cars.
+    const auto found = std::ranges::find_if(
+        slots_, [body](const Slot& slot) { return B2_ID_EQUALS(slot.body, body); });
+    if (found == slots_.end()) {
+        return std::nullopt;
+    }
+    return static_cast<std::size_t>(found - slots_.begin());
+}
+
 float Pedestrians::controlSpeed(std::size_t i) const {
     const Vec2 control = slots_.at(i).control;
     return std::hypot(control.x, control.y);

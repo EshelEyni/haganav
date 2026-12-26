@@ -5,6 +5,7 @@
 #include <box2d/box2d.h>
 
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -37,6 +38,13 @@ enum class BodyStart : std::uint8_t {
 struct NearSolid {
     Vec2 out;         // a unit vector that points from the solid to the circle's center
     float gap = 0.0F; // meters from the circle's edge to the solid, below 0 if they overlap
+};
+
+// The first thing on the way of a ray (see PhysicsWorld::castRay()).
+struct RayHit {
+    b2BodyId body{}; // the body that was hit
+    Vec2 point;      // where the ray meets its edge
+    Vec2 normal;     // a unit vector that points straight out of that edge
 };
 
 // A body that Box2D moved in the last step, and where it ended up.
@@ -273,6 +281,15 @@ public:
     // center: there is no clear way out of it, and Box2D pushes the body out
     // anyway. Empty for a value that is not finite.
     [[nodiscard]] std::vector<NearSolid> solidsNear(Vec2 center, float radius, float margin) const;
+
+    // What a straight line from `from` to `to` hits first: a wall, a trunk, a
+    // car, a person, any shape on any body. std::nullopt if the way is free.
+    // Asking changes nothing, so a sleeping car sleeps on. A shot uses it.
+    // - A body that is turned off is not there, so the ray goes through.
+    // - A shape that holds the start of the ray is skipped. So a ray from
+    //   the player's center never hits the player.
+    // - A value that is not finite, or a line with no length, hits nothing.
+    [[nodiscard]] std::optional<RayHit> castRay(Vec2 from, Vec2 to) const;
 
     // Every body that Box2D moved in the last step(): each awake body that
     // can move. Box2D lists them itself as it steps. So with thousands of

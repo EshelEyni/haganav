@@ -1,17 +1,26 @@
+#include "core/camera_rig.hpp"
 #include "core/car.hpp"
 #include "core/cars.hpp"
 #include "core/collision_map.hpp"
+#include "core/map/parked_cars.hpp"
 #include "core/math.hpp"
+#include "core/people/pedestrian_size.hpp"
+#include "core/people/pedestrians.hpp"
+#include "core/people/walk_network.hpp"
 #include "core/physics_world.hpp"
 #include "core/player.hpp"
+#include "core/spawn_ring.hpp"
 
 #include <doctest/doctest.h>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <limits>
 #include <numbers>
+#include <optional>
+#include <span>
 #include <vector>
 
 using namespace haganav::core;
@@ -636,6 +645,193 @@ TEST_CASE("pushOutOfSolids moves a sunk car out the short way, and nothing else"
     physics.step(kStep);
     REQUIRE(physics.touchesAnything(person));
     CHECK(physics.pushOutOfSolids(person, 0.0F, 1.0F) == 0.0F);
+}
+
+TEST_CASE("castRay stops at the first thing on its way") {
+    // Five things stand apart from each other, each on its own line north of
+    // the start line y = 0. Static shapes come first (see addStaticBody()).
+    PhysicsWorld physics;
+    const b2BodyId wall = physics.addStaticBox({0.0F, 10.0F}, {2.0F, 0.5F});
+    const b2BodyId props = physics.addStaticBody();
+    REQUIRE(physics.addCircleShape(props, {10.0F, 10.0F}, 0.25F, kPropCategory)); // a trunk
+    const b2BodyId car = physics.addCarBody({20.0F, 10.0F}, 0.0F, kCarHalfSize, kCarDensity, false);
+    const b2BodyId turned =
+        physics.addCarBody({30.0F, 10.0F}, kPi / 2.0F, kCarHalfSize, kCarDensity, false);
+    const b2BodyId person = physics.addDynamicCircle({40.0F, 10.0F}, kPedestrianRadius);
+
+    struct Shot {
+        b2BodyId target{};
+        float x = 0.0F;     // the ray runs north along this line
+        float faceY = 0.0F; // where the target's south side is
+    };
+    const std::array<Shot, 5> shots{{{wall, 0.0F, 9.5F},
+                                     {props, 10.0F, 9.75F},
+                                     {car, 20.0F, 10.0F - kCarHalfSize.y},
+                                     {turned, 30.0F, 10.0F - kCarHalfSize.x},
+                                     {person, 40.0F, 10.0F - kPedestrianRadius}}};
+    for (const Shot& shot : shots) {
+        CAPTURE(shot.x);
+        const std::optional<RayHit> hit = physics.castRay({shot.x, 0.0F}, {shot.x, 40.0F});
+        REQUIRE(hit);
+        CHECK(B2_ID_EQUALS(hit->body, shot.target));
+        CHECK(hit->point.x == doctest::Approx(shot.x));
+        CHECK(hit->point.y == doctest::Approx(shot.faceY));
+        // The side that was hit faces south, back to the start.
+        CHECK(hit->normal.x == doctest::Approx(0.0F));
+        CHECK(hit->normal.y == doctest::Approx(-1.0F));
+        // A ray that ends just short of the target hits nothing.
+        CHECK_FALSE(physics.castRay({shot.x, 0.0F}, {shot.x, shot.faceY - 0.01F}));
+    }
+    // The ray only looked. The cars still sleep, also after the next step.
+    CHECK_FALSE(physics.awake(car));
+    CHECK_FALSE(physics.awake(turned));
+    physics.step(kStep);
+    CHECK_FALSE(physics.awake(car));
+    CHECK_FALSE(physics.awake(turned));
+
+    // A ray along the row, from either end, stops at the closest thing.
+    const std::optional<RayHit> fromWest = physics.castRay({-10.0F, 10.0F}, {50.0F, 10.0F});
+    REQUIRE(fromWest);
+    CHECK(B2_ID_EQUALS(fromWest->body, wall));
+    CHECK(fromWest->point.x == doctest::Approx(-2.0F));
+    const std::optional<RayHit> fromEast = physics.castRay({50.0F, 10.0F}, {-10.0F, 10.0F});
+    REQUIRE(fromEast);
+    CHECK(B2_ID_EQUALS(fromEast->body, person));
+    CHECK(fromEast->point.x == doctest::Approx(40.0F + kPedestrianRadius));
+    // Between the trunk and the car, the trunk is closest going west.
+    const std::optional<RayHit> fromMiddle = physics.castRay({15.0F, 10.0F}, {-10.0F, 10.0F});
+    REQUIRE(fromMiddle);
+    CHECK(B2_ID_EQUALS(fromMiddle->body, props));
+
+    // A free way, and a ray that points away from everything.
+    CHECK_FALSE(physics.castRay({5.0F, 0.0F}, {5.0F, 40.0F}));
+    CHECK_FALSE(physics.castRay({0.0F, 0.0F}, {0.0F, -40.0F}));
+}
+
+TEST_CASE("castRay skips the shape that it starts in") {
+    // Box2D's closest-ray call does this today. A shot counts on it: it
+    // starts at the player's center, and must not hit the player. This test
+    // fails if a new Box2D version changes it.
+    PhysicsWorld physics;
+    const b2BodyId wall = physics.addStaticBox({5.0F, 0.0F}, {0.5F, 5.0F});
+    const b2BodyId player = physics.addDynamicCircle({0.0F, 0.0F}, kPlayerRadius);
+    // From the center, and from a spot inside, near the edge.
+    for (const float startX : {0.0F, 0.4F, -0.4F}) {
+        CAPTURE(startX);
+        const std::optional<RayHit> hit = physics.castRay({startX, 0.0F}, {20.0F, 0.0F});
+        REQUIRE(hit);
+        CHECK(B2_ID_EQUALS(hit->body, wall));
+        CHECK(hit->point.x == doctest::Approx(4.5F));
+        // With nothing else on the way, the ray hits nothing at all.
+        CHECK_FALSE(physics.castRay({startX, 0.0F}, {startX, 20.0F}));
+        // A ray that ends inside the circle it starts in hits nothing.
+        CHECK_FALSE(physics.castRay({startX, 0.0F}, {startX, 0.1F}));
+    }
+    // From outside, the same circle is hit.
+    const std::optional<RayHit> outside = physics.castRay({-3.0F, 0.0F}, {20.0F, 0.0F});
+    REQUIRE(outside);
+    CHECK(B2_ID_EQUALS(outside->body, player));
+}
+
+TEST_CASE("castRay goes through a body that is turned off") {
+    PhysicsWorld physics;
+    const b2BodyId wall = physics.addStaticBox({10.0F, 0.0F}, {0.5F, 5.0F});
+    const b2BodyId car = physics.addCarBody({5.0F, 0.0F}, 0.0F, kCarHalfSize, kCarDensity, false);
+    const auto hitBody = [&physics] {
+        const std::optional<RayHit> hit = physics.castRay({0.0F, 0.0F}, {20.0F, 0.0F});
+        return hit ? hit->body : b2_nullBodyId;
+    };
+    CHECK(B2_ID_EQUALS(hitBody(), car));
+    physics.setEnabled(car, false);
+    CHECK(B2_ID_EQUALS(hitBody(), wall));
+    physics.setEnabled(car, true);
+    CHECK(B2_ID_EQUALS(hitBody(), car));
+    // A body that was never on is not there either.
+    physics.addDynamicCircle({1.0F, 0.0F}, kPedestrianRadius, 1.0F, BodyStart::Off);
+    CHECK(B2_ID_EQUALS(hitBody(), car));
+}
+
+TEST_CASE("castRay hits nothing for a bad value or a line with no length") {
+    PhysicsWorld physics;
+    physics.addStaticBox({0.0F, 0.0F}, {5.0F, 5.0F});
+    for (const float bad : {kNaN, kInfinity, -kInfinity}) {
+        CAPTURE(bad);
+        CHECK_FALSE(physics.castRay({bad, 0.0F}, {0.0F, 0.0F}));
+        CHECK_FALSE(physics.castRay({-10.0F, bad}, {0.0F, 0.0F}));
+        CHECK_FALSE(physics.castRay({-10.0F, 0.0F}, {bad, 0.0F}));
+        CHECK_FALSE(physics.castRay({-10.0F, 0.0F}, {0.0F, bad}));
+    }
+    // Both ends are finite here, but the way between them is not.
+    constexpr float kHuge = std::numeric_limits<float>::max();
+    CHECK_FALSE(physics.castRay({-kHuge, 0.0F}, {kHuge, 0.0F}));
+    // No length, outside the box, on its edge and inside it.
+    CHECK_FALSE(physics.castRay({-10.0F, 0.0F}, {-10.0F, 0.0F}));
+    CHECK_FALSE(physics.castRay({-5.0F, 0.0F}, {-5.0F, 0.0F}));
+    CHECK_FALSE(physics.castRay({1.0F, 1.0F}, {1.0F, 1.0F}));
+    // The same ray with good numbers does hit.
+    CHECK(physics.castRay({-10.0F, 0.0F}, {0.0F, 0.0F}));
+}
+
+TEST_CASE("Cars and Pedestrians find the index of their own bodies, and of no others") {
+    PhysicsWorld physics;
+    const b2BodyId wall = physics.addStaticBox({50.0F, 0.0F}, {0.5F, 5.0F});
+    Cars cars;
+    cars.add(physics, std::vector{ParkedCar{.center = {0.0F, 0.0F}, .heading = 0.0F, .look = 1},
+                                  ParkedCar{.center = {10.0F, 0.0F}, .heading = 0.0F, .look = 2}});
+    cars.addTrafficPool(physics, 3, {0.0F, 20.0F});
+    // One sidewalk, 200 m long, and people who walk on it.
+    WalkLink link{.from = 0,
+                  .to = 1,
+                  .kind = WalkLinkKind::Sidewalk,
+                  .points = {{-100.0F, -20.0F}, {100.0F, -20.0F}},
+                  .length = 200.0F};
+    Pedestrians people(physics, WalkNetwork{link.points, {link}}, {0.0F, -40.0F});
+    const b2BodyId player = physics.addDynamicCircle({0.0F, 30.0F}, kPlayerRadius);
+
+    // Every car, parked and traffic, finds its own index. No person does.
+    REQUIRE(cars.count() == 5);
+    for (std::size_t i = 0; i < cars.count(); ++i) {
+        CAPTURE(i);
+        CHECK(cars.indexOf(cars.body(i)) == i);
+        CHECK_FALSE(people.indexOf(cars.body(i)));
+    }
+
+    // Put the people on the sidewalk, and shoot a ray at each of them.
+    const auto nothingNear = [](Vec2, float) { return false; };
+    const auto noLimit = [](std::span<const Vec2>, std::span<Vec2>) {};
+    people.beforeStep(physics, {{0.0F, -20.0F}, kCameraStartDistance}, nothingNear, noLimit, {},
+                      kStep);
+    physics.step(kStep);
+    people.afterStep(physics, {}, kStep);
+    REQUIRE(people.activeCount() > 5);
+    for (std::size_t i = 0; i < people.count(); ++i) {
+        if (!people.active(i)) {
+            continue;
+        }
+        CAPTURE(i);
+        // They stand along the line, so a short ray from the south meets
+        // nobody else on its way.
+        const Vec2 at = people.position(i);
+        const std::optional<RayHit> hit = physics.castRay({at.x, at.y - 0.4F}, at);
+        REQUIRE(hit);
+        CHECK(people.indexOf(hit->body) == i);
+        CHECK_FALSE(cars.indexOf(hit->body));
+    }
+
+    // Any other body belongs to neither.
+    for (const b2BodyId other : {wall, player, b2_nullBodyId}) {
+        CHECK_FALSE(cars.indexOf(other));
+        CHECK_FALSE(people.indexOf(other));
+    }
+    // A second physics world numbers its bodies the same way. Its bodies
+    // are still not ours, even with the same number.
+    PhysicsWorld elsewhere;
+    elsewhere.addStaticBox({50.0F, 0.0F}, {0.5F, 5.0F});
+    for (int k = 0; k < physics.bodyCount(); ++k) {
+        const b2BodyId foreign = elsewhere.addDynamicCircle({0.0F, 0.0F}, 0.3F);
+        CHECK_FALSE(cars.indexOf(foreign));
+        CHECK_FALSE(people.indexOf(foreign));
+    }
 }
 
 TEST_CASE("kSolidLookout reaches past the distance where Box2D makes a contact") {

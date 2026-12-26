@@ -22,6 +22,7 @@ add_executable(haganav_tests
     test_fixed_timestep.cpp
     test_frame_stats.cpp
     test_headless.cpp
+    test_health.cpp
     test_input.cpp
     test_label_font.cpp
     test_lanes.cpp
@@ -62,6 +63,7 @@ add_executable(haganav_tests
     test_walk_network.cpp
     test_walker.cpp
     test_walls_and_lamps.cpp
+    test_weapon.cpp
     test_world.cpp
 )
 target_link_libraries(haganav_tests PRIVATE haganav_core doctest::doctest)

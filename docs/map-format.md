@@ -25,7 +25,8 @@ The game (`src/core/map/`) reads it.
   "roads": [ ... ],
   "buildings": [ ... ],
   "landuse": [ ... ],
-  "graph": { ... }
+  "graph": { ... },
+  "places": [ ... ]
 }
 ```
 
@@ -39,6 +40,7 @@ The game (`src/core/map/`) reads it.
 | `buildings` | array | Building objects. |
 | `landuse` | array | Land use area objects. |
 | `graph` | object | The road graph for AI drivers. |
+| `places` | array | Optional. Place objects, such as clinics. A missing list means "none". |
 
 ## `city`
 
@@ -118,6 +120,23 @@ Every edge's `road` is drivable.
 Every node can reach every other node along the edges, so an AI car never gets stuck (the graph is strongly connected).
 On a one-way road, every edge follows the point order: `from` comes before `to` in the road's `points`.
 A closed one-way loop, such as a roundabout, can still have edges `a → b` and `b → a`, one on each half.
+
+## `places[]`
+
+Spots the game needs to find. The list is optional, so older version 2 files stay valid.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `osm_id` | int | OSM node, way or relation id. OSM numbers these three separately, so two places can share an id. |
+| `kind` | string | OSM `amenity` value: `"clinic"` or `"hospital"`. |
+| `point` | `[x, y]` | The node, or the middle of the box around an area. Inside `bounds`. |
+
+A point often lies inside a building. It is not always a spot where a person can stand.
+
+Places have no name. The names of Israeli clinics are mostly brands of the health funds.
+
+`mapgen --places-only` changes only this list. Then the places are newer than `osm_timestamp`,
+which is the time of the roads and buildings.
 
 ## Versions
 

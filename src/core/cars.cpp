@@ -452,12 +452,12 @@ std::optional<std::size_t> Cars::indexOf(b2BodyId body) const {
     if (found == byBody_.end()) {
         return std::nullopt;
     }
-    // Box2D reuses the number of a destroyed body. The generation tells an
-    // old body from a new one with the same number.
-    if (cars_[found->second].body.generation != body.generation) {
-        return std::nullopt;
+    // Box2D reuses the number of a destroyed body, and every physics world
+    // counts from 1. The rest of the id tells such bodies apart.
+    if (B2_ID_EQUALS(cars_[found->second].body, body)) {
+        return found->second;
     }
-    return found->second;
+    return std::nullopt;
 }
 
 bool Cars::moved(std::size_t i) const {
