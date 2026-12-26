@@ -63,6 +63,12 @@ jobs:
         run: cmake --build --preset asan
 
       - name: Unit tests under ASan
+        env:
+          # ASan notes who called each malloc and free. On Windows that is slow:
+          # the default of 30 callers costs a third of the test time. With 5, a
+          # test took 20% less time (#367). ASan still finds the same bugs. Its
+          # report just shows 5 callers of the malloc, instead of up to 30.
+          ASAN_OPTIONS: malloc_context_size=5
         # The runner has 4 processor cores, so 4 test programs run at once.
         run: ctest --preset asan --parallel 4
 
