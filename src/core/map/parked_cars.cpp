@@ -54,6 +54,7 @@ constexpr std::uint32_t kRoadSalt = 0x9E3779B9U;
 // - The car at (-11.9,-937.3) must stay. A parked car moves the lanes of its
 //   road. Without this one, AI cars swing 1.66 m wide of the sharp turn at
 //   (-171.0,-1024.3), and they may only be 1.5 m off (kMaxLaneError).
+//   Issue #371 is about such turns.
 // If you change the number, run the skipped tests "*through a parked car*" and
 // "AI cars drive the whole city*" again. Many numbers fail one of them.
 constexpr std::uint32_t kCapSalt = 0xCA9CA9CDU;
