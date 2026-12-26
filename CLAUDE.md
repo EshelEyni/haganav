@@ -193,6 +193,10 @@ A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` ru
   - Cars take turns at junctions (`junctions.hpp`). Each junction has a zone. A car waits at its stop line, 4 m before the zone,
     until no car in the zone is in its way, and its way out has room. Main roads go first. Then it is first come, first served.
     A car from a minor road stops giving way to main roads after 8 s (`kJunctionWatchdogSteps`).
+    A car that goes in commits: it never stops for these rules again. Another car goes in before a committed car
+    that is still far only if it gets there 2.5 s earlier (`kFirstSeconds`, #276).
+    A car does not wait for a committed car whose queue waits for it, if it can leave that car behind for good (#310).
+    Otherwise both may stand for good. That is better than a crash. See "Queues" in `junctions.hpp`.
   - Cars take turns in the same way where two of them have no room to pass:
     - a bend of a narrow street: a run of corners that turns more than about 15 degrees (`kBendZoneDegrees`, #255, #274),
     - a tight stretch, where two lanes lie closer than `kTightLaneGap` (2.2 m, #275),
@@ -263,9 +267,10 @@ A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` ru
     while the car moves. So a car that is pushed while it waits is still excused when it drives off.
     A car on a detour is measured from its detour.
     A car's lane is measured as its path. The path moves to the side where a building, a garden wall or the city edge
-    comes closer than half a car plus `kSolidClearance` (0.3 m), by up to `kMaxSolidPush` (2 m), so cars do not scrape it
-    (`clearOfSolids()` in `routes.hpp`, #260). The path's ends never move. To count the city's lane and turn paths that
-    still come that close, run `haganav_tests --no-skip --test-case="*close to a building*"`.
+    comes closer than half a car plus `kSolidClearance` (0.3 m), so cars do not scrape it (`clearOfSolids()` in `routes.hpp`, #260).
+    It moves by up to `kMaxSolidPush` (3.5 m), but never off the street. The ends of a lane move too, together with
+    the turns that meet there (#289). To count the city's lane and turn paths that still come that close,
+    run `haganav_tests --no-skip --test-case="*close to a building*"`.
   - No two AI cars that are not stranded touch ("AI cars N and M crashed").
     Boxes within `kTrafficTouchMargin` (1 cm) count as touching.
     A crash that the player started is excused. `kCrashExcuseSteps` in `traffic.hpp` explains these rules:
@@ -425,7 +430,7 @@ If the reviewer requests changes, the implementer fixes them and asks for a new 
 - **M5. Traffic and pedestrians** — AI cars on the road graph, people on sidewalks.
 - **M6. Weapons, health and cash** — cash in shekels shows in the HUD. It moved here from M4.
 - **M7. Wanted level and police chase**.
-- **M8. Polish** — sound, day and night.
+- **M8. Polish** — sound, day and night, and the rarer traffic bugs that M5 left open.
 
 Every rendering change follows `docs/art-direction.md`.
 
