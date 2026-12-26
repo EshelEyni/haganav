@@ -9,6 +9,7 @@
 
 #include <raylib.h>
 
+#include <span>
 #include <string>
 #include <vector>
 
@@ -27,7 +28,9 @@ class Hud {
 public:
     // `font` is not owned. It must outlive the HUD. It may be null or not
     // valid: then the plate is hidden, because only that font has Hebrew.
-    Hud(const core::CityMap& map, const TextFont* font);
+    // `weaponSpots` get a marker on the minimap, and so do the clinics and
+    // hospitals of the map. The HUD keeps its own copy of both.
+    Hud(const core::CityMap& map, std::span<const core::Vec2> weaponSpots, const TextFont* font);
 
     // Draws in 2D, after the 3D scene. `player` is the player's ground
     // position: the plate names its street, and the minimap centers on it.
@@ -39,12 +42,16 @@ private:
     void drawPlate(core::Vec2 player, float scale) const;
     void drawMinimap(const Camera3D& camera, core::Vec2 player, float facing, float scale) const;
 
+    void drawMarkers(Vector2 center, core::Vec2 player, float scale) const;
+
     const TextFont* font_; // non-owning, may be null
     core::StreetIndex streets_;
     // Per road: its Hebrew name in visual order, ready to draw, or empty.
     // Worked out once here, so drawing a frame does no text reordering.
     std::vector<std::string> streetNames_;
     std::string areaName_; // the city's Hebrew name, in visual order
+    std::vector<core::Vec2> weaponSpots_;
+    std::vector<core::Vec2> clinics_;
     core::MinimapImage image_;
     UniqueTexture streetMap_; // the baked street map (see core::fitMinimapImage)
 };

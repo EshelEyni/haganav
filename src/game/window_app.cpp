@@ -1,5 +1,6 @@
 #include "game/window_app.hpp"
 
+#include "core/art/pickup_mesh.hpp"
 #include "core/art/shot_mesh.hpp"
 #include "core/camera_rig.hpp"
 #include "core/car_figures.hpp"
@@ -306,11 +307,15 @@ int runWindowed(core::World& world, const core::CityMap* map, const core::CityPr
         } else {
             TraceLog(LOG_WARNING, "label font not found: street names are hidden");
         }
-        cityHud.emplace(*map, font ? &*font : nullptr);
+        cityHud.emplace(*map, world.weaponSpots(), font ? &*font : nullptr);
     }
     // The dust of a shot has the color of the wall it hit.
     const core::WallColors wallColors =
         map != nullptr ? core::WallColors(*map, props) : core::WallColors{};
+    // The weapon spots never move. The test scene has none.
+    const std::vector<core::WeaponCrate> weaponCrates =
+        map != nullptr ? core::placeWeaponCrates(*map, world.weaponSpots())
+                       : std::vector<core::WeaponCrate>{};
     core::FixedTimestep timestep;
     // Keeps the parked cars' meshes from one frame to the next.
     core::CarFigureBuilder carFigures;
@@ -356,6 +361,7 @@ int runWindowed(core::World& world, const core::CityMap* map, const core::CityPr
             core::pedestriansInView(world, alpha, view);
         core::buildPedestrianFigures(people, pedestrians);
         const core::MeshData shots = core::buildShotMesh(world.shots(), wallColors);
+        const core::MeshData pickups = core::buildPickupMesh(weaponCrates, world.cashDrops(), view);
 
         BeginDrawing();
         ClearBackground(kSky);
@@ -369,6 +375,7 @@ int runWindowed(core::World& world, const core::CityMap* map, const core::CityPr
             // The stains lie on the ground, so they go under the shadows.
             city->draw(camera, cars.shadows, core::buildStains(people));
             BeginMode3D(camera);
+            drawTriangles(pickups); // no shadow falls on them, so they are easy to spot
             drawTriangles(cars.parked);
             pedestrianBuffer.draw(pedestrians);
             drawTriangles(cars.playerCar);
@@ -385,6 +392,7 @@ int runWindowed(core::World& world, const core::CityMap* map, const core::CityPr
             // The test scene has no sun shadows.
             BeginMode3D(camera);
             drawWorld(world, alpha);
+            drawTriangles(pickups);
             drawTriangles(cars.parked);
             pedestrianBuffer.draw(pedestrians); // empty: the test scene has none
             drawTriangles(cars.playerCar);
