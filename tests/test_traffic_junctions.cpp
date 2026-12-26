@@ -602,6 +602,25 @@ TEST_CASE("two roads to the same next node are two arms (#286)") {
         REQUIRE(zones.zoneOf(corner));
         CHECK(zones.zones()[*zones.zoneOf(corner)].bend);
     }
+    SUBCASE("no bend zone where cars can turn only one way") {
+        // The block's far corner is sharper now. The turn on the inside of
+        // the corner is too tight for a car, so no two cars meet there.
+        CityMap map = loopCity(kNarrowWidth);
+        const Vec2 a = map.graph.nodes[kLoopA];
+        const Vec2 far{-80.0F, -90.0F};
+        const std::size_t corner = map.graph.nodes.size();
+        map.graph.nodes.push_back(far);
+        const std::size_t west = map.graph.edges.size(); // A to the corner, then back
+        addRoad(map, kLoopA, corner, {a, {far.x, a.y}, far});
+        const std::size_t east = map.graph.edges.size();
+        addRoad(map, kLoopA, corner, {a, {a.x, -65.0F}, far});
+        const Routes routes = routesOf(map);
+        REQUIRE_FALSE(routes.waysOn(west).empty()); // out on the west street, back on the east one
+        REQUIRE(routes.waysOn(east).empty());       // the other way round
+        const JunctionZones zones(map, routes);
+        CHECK_FALSE(zones.zoneOf(corner));
+        CHECK(zones.zoneOf(kLoopA)); // still a junction
+    }
 }
 
 TEST_CASE("crossZone finds where a straight path enters and leaves a zone") {
@@ -1868,8 +1887,19 @@ TEST_CASE("a sharp bend of a narrow street gets a bend zone, at a node or inside
     SUBCASE("a corner that turns less than kBendZoneDegrees gets no zone") {
         // This corner turns about 11 degrees. The nodes still turn sharply.
         const CityMap map = loopCity(kNarrowWidth, {Vec2{-5.0F, 5.0F}});
-        const JunctionZones zones(map, routesOf(map));
-        CHECK(zones.zones().size() == 3);
+        const Routes routes = routesOf(map);
+        const JunctionZones zones(map, routes);
+        CHECK(zones.zones().size() == 1);
+        CHECK(zones.zoneOf(kLoopB));
+        // At A and C the streets now meet at about 40 degrees. The turn on
+        // the inside is too tight for a car, so cars go round there one way
+        // only. No two cars meet, and these nodes need no zone (#286).
+        CHECK(routes.waysOn(edgeOf(map, kLoopB, kLoopA)).empty() !=
+              routes.waysOn(edgeOf(map, kLoopC, kLoopA)).empty());
+        CHECK(routes.waysOn(edgeOf(map, kLoopB, kLoopC)).empty() !=
+              routes.waysOn(edgeOf(map, kLoopA, kLoopC)).empty());
+        CHECK_FALSE(zones.zoneOf(kLoopA));
+        CHECK_FALSE(zones.zoneOf(kLoopC));
         CHECK(zones.bendsOf(edgeOf(map, kLoopC, kLoopA)).empty());
     }
 

@@ -123,6 +123,20 @@ std::vector<Vec2> turnBack(const Routes& routes, std::size_t edge, const WayOn& 
     return pointsOf(turnPath(routes, *in, *out, through));
 }
 
+// True if the turn from the end of `edge` into `next` is wide enough for a
+// car. Routes::waysOn() leaves out a turn that is too tight. It lists only
+// turns between lanes with a real path. So a turn from or into a one-point
+// lane counts as wide enough, to be safe.
+bool canTurn(const Routes& routes, std::size_t edge, std::size_t next) {
+    const auto onePoint = [&routes](std::size_t e) {
+        const std::optional<LaneTrim> trim = routes.trim(e);
+        return trim && !(trim->start < trim->end);
+    };
+    return onePoint(edge) || onePoint(next) ||
+           std::ranges::any_of(routes.waysOn(edge),
+                               [next](const WayOn& way) { return way.to == next; });
+}
+
 // A stretch of a lane path, in meters along it.
 struct LaneStretch {
     float from = 0.0F;
@@ -514,6 +528,16 @@ JunctionZones::JunctionZones(const CityMap& map, const Routes& routes)
         for (const std::size_t next : routes.outEdges(n)) {
             if (!aiLane(next) || routes.reverseOf(e) == next) {
                 continue; // closed to AI cars, or a U-turn
+            }
+            // Two cars meet in a bend only where cars can turn both ways. At
+            // the corner of a small block, one way can be too tight. A zone
+            // there would only make cars wait, and with a still car nearby,
+            // they could wait for good (#286).
+            const std::optional<std::size_t> nextBack = routes.reverseOf(next);
+            const std::optional<std::size_t> back = routes.reverseOf(e);
+            if (!nextBack || !back || !canTurn(routes, e, next) ||
+                !canTurn(routes, *nextBack, *back)) {
+                continue;
             }
             const std::span<const Vec2> out = lanes[next].points;
             if (in.size() < 2 || out.size() < 2) {

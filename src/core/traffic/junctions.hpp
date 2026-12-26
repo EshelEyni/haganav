@@ -7,8 +7,8 @@
 // --- Zones ---
 // Each junction node has a zone: a circle around the node. A junction node
 // is a node where AI cars come in or go out on 3 or more arms. An arm is a
-// road, not the next node: two roads that both lead to the same next node
-// are two arms (#286). The two lanes of one road are one arm. The circle's
+// stretch of road between two nodes, with its lanes both ways. Two stretches
+// that lead to the same next node are two arms (#286). The circle's
 // radius is the node's setback (routes.hpp) plus kZoneMargin. Where a zebra
 // crossing lies farther out, the circle reaches past the zebra instead.
 // Each car stops kStopLineGap before the circle's edge: at its "stop line".
@@ -275,6 +275,9 @@ inline constexpr float kStopLineGap = 4.0F; // meters
 // zone belongs to that node, and it reaches into both lanes. It leaves out
 // the corners of a street that is wide enough to pass. A bend that runs
 // through two such nodes can still be missed.
+//
+// The node gets no bend zone if the turn is too tight for a car in one
+// direction, as at the corner of a small block. Then no two cars meet there.
 //
 // A bend zone sits in the same list as the junction zones. So everything
 // that keeps away from a junction zone keeps away from a bend zone too:
