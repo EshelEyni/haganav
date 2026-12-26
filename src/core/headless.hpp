@@ -44,6 +44,8 @@ struct HeadlessReport {
     // How many times the junction watchdog let an AI car in (see
     // junctions.hpp). The test scene has no traffic, so 0.
     std::uint64_t junctionTimeouts = 0;
+    // How many shots the player fired in the run (see World::shotsFired()).
+    std::uint64_t shotsFired = 0;
     Vec2 finalCameraFocus;
     Vec2 finalPlayerPosition;
     std::optional<Vec2> finalCratePosition; // empty in city mode

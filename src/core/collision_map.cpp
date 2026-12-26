@@ -230,6 +230,99 @@ bool touchesBox(const SolidPolygon& solid, const BoxFrame& frame,
     return frame.distance(ring[0]) <= 0.0F || insidePolygon(ring, corners[0]);
 }
 
+// A straight line that starts at `from` and runs `length` meters along the
+// unit vector `along`. A place on it is one number: meters from the start.
+struct Line {
+    Vec2 from;
+    Vec2 along;
+    float length = 0.0F;
+
+    [[nodiscard]] Vec2 at(float meters) const { return add(from, scaled(along, meters)); }
+};
+
+// A part of a Line that is inside a solid, in meters from its start.
+struct Stretch {
+    float begin = 0.0F;
+    float end = 0.0F;
+};
+
+// `cuts` are the places where the line crosses a solid's outline. Between two
+// cuts, the line is all inside or all outside, so one point in the middle
+// tells which. Each piece that is inside goes into `stretches`.
+template <class IsInside>
+void addPiecesInside(const Line& line, std::vector<float> cuts, IsInside isInside,
+                     std::vector<Stretch>& stretches) {
+    cuts.push_back(0.0F);
+    cuts.push_back(line.length);
+    std::ranges::sort(cuts);
+    for (std::size_t i = 0; i + 1 < cuts.size(); ++i) {
+        const float begin = std::clamp(cuts[i], 0.0F, line.length);
+        const float end = std::clamp(cuts[i + 1], 0.0F, line.length);
+        if (end > begin && isInside(line.at((begin + end) / 2.0F))) {
+            stretches.push_back({begin, end});
+        }
+    }
+}
+
+void addStretchesInside(const SolidPolygon& solid, const Line& line,
+                        std::vector<Stretch>& stretches) {
+    const std::span<const Vec2> ring = solid.ring;
+    const Vec2 left = leftOf(line.along);
+    std::vector<float> cuts;
+    for (std::size_t i = 0; i < ring.size(); ++i) {
+        const Vec2 a = sub(ring[i], line.from);
+        const Vec2 b = sub(ring[(i + 1) % ring.size()], line.from);
+        // How far each end of the edge is to the left of the line. The edge
+        // crosses the line if one end is on the left and the other is not.
+        // An end that is exactly on the line counts as "not left" for both of
+        // its edges. So a corner on the line is never counted by half.
+        const float sideA = dot(a, left);
+        const float sideB = dot(b, left);
+        if ((sideA > 0.0F) != (sideB > 0.0F)) {
+            const float part = sideA / (sideA - sideB); // the way from a to b
+            cuts.push_back(dot(lerp(a, b, part), line.along));
+        }
+    }
+    addPiecesInside(
+        line, std::move(cuts), [ring](Vec2 p) { return insidePolygon(ring, p); }, stretches);
+}
+
+void addStretchesInside(const SolidCircle& solid, const Line& line,
+                        std::vector<Stretch>& stretches) {
+    // The line comes closest to the center at `middle`, `off` meters away.
+    // Pythagoras gives how far before and after it the circle's edge is.
+    const Vec2 center = sub(solid.center, line.from);
+    const float middle = dot(center, line.along);
+    const float off = dot(center, leftOf(line.along));
+    const float halfSquared = (solid.radius * solid.radius) - (off * off);
+    if (!(halfSquared > 0.0F)) {
+        return; // the line misses the circle, or just touches it
+    }
+    const float half = std::sqrt(halfSquared);
+    const float begin = std::clamp(middle - half, 0.0F, line.length);
+    const float end = std::clamp(middle + half, 0.0F, line.length);
+    if (end > begin) {
+        stretches.push_back({begin, end});
+    }
+}
+
+// The length of all stretches together. Where some overlap, that part counts
+// once. After the sort, each stretch only adds what lies past the ones
+// before it.
+float coveredLength(std::vector<Stretch>& stretches) {
+    std::ranges::sort(stretches, {}, &Stretch::begin);
+    float covered = 0.0F;
+    float reached = 0.0F;
+    for (const Stretch& stretch : stretches) {
+        const float begin = std::max(stretch.begin, reached);
+        if (stretch.end > begin) {
+            covered += stretch.end - begin;
+            reached = stretch.end;
+        }
+    }
+    return covered;
+}
+
 } // namespace
 
 std::array<Vec2, 4> boxCorners(const TurnedBox& box) {
@@ -486,6 +579,53 @@ bool CollisionMap::overlapsBox(const TurnedBox& box, SolidFilter filter) const {
         }
     });
     return hit;
+}
+
+float CollisionMap::lengthInside(Vec2 from, Vec2 to) const {
+    const Vec2 way = sub(to, from);
+    const float length = lengthOf(way);
+    // If an end is not finite, neither is the length.
+    if (!std::isfinite(length)) {
+        return std::numeric_limits<float>::quiet_NaN();
+    }
+    if (!(length > 0.0F)) {
+        return 0.0F;
+    }
+    const Line line{.from = from, .along = scaled(way, 1.0F / length), .length = length};
+    std::vector<Stretch> stretches;
+
+    // The city edge: everything outside the bounds is solid. The line can
+    // cross it only at the four lines that the bounds lie on. A division by
+    // zero gives infinity or NaN: such a line never crosses that side.
+    std::vector<float> cuts;
+    for (const float cut :
+         {(boundsMin_.x - from.x) / line.along.x, (boundsMax_.x - from.x) / line.along.x,
+          (boundsMin_.y - from.y) / line.along.y, (boundsMax_.y - from.y) / line.along.y}) {
+        if (std::isfinite(cut)) {
+            cuts.push_back(cut);
+        }
+    }
+    const GrowingBox city{boundsMin_, boundsMax_};
+    addPiecesInside(
+        line, std::move(cuts), [&city](Vec2 p) { return !city.contains(p); }, stretches);
+
+    // As in overlapsBox(), check only the solids listed in the cells that the
+    // line's box touches. A solid listed in several cells is checked again,
+    // but coveredLength() counts each meter only once.
+    GrowingBox bounds;
+    bounds.add(from);
+    bounds.add(to);
+    grid_.forCells(bounds, [&](const Cell& cell) {
+        for (const std::size_t i : cell.polygons) {
+            if (polygons_[i].box.overlaps(bounds)) {
+                addStretchesInside(polygons_[i], line, stretches);
+            }
+        }
+        for (const std::size_t i : cell.circles) {
+            addStretchesInside(circles_[i], line, stretches);
+        }
+    });
+    return coveredLength(stretches);
 }
 
 CollisionMap makeCollisionMap(const CityMap& map, const CityProps& props) {

@@ -703,3 +703,61 @@ TEST_CASE("a trunk near a wall gets no fill, and the player running past it neve
         CHECK(reach > 5.0F); // the player really got to the trunk
     }
 }
+
+TEST_CASE("lengthInside measures how much of a line is inside solids") {
+    CollisionMap solids({-50.0F, -50.0F}, {50.0F, 50.0F});
+    solids.addPolygon(kLShape);
+    solids.addCircle({-20.0F, 0.0F}, 0.5F);
+
+    // Straight through one arm of the L, which is 8 m wide, either way.
+    CHECK(solids.lengthInside({15.0F, -5.0F}, {15.0F, 30.0F}) == doctest::Approx(8.0F));
+    CHECK(solids.lengthInside({15.0F, 30.0F}, {15.0F, -5.0F}) == doctest::Approx(8.0F));
+    // Through both arms, with the free corner between them: (18, 0) to
+    // (0, 18) leaves the L at (10, 8) and comes back in at (8, 10).
+    CHECK(solids.lengthInside({20.0F, -2.0F}, {-2.0F, 20.0F}) ==
+          doctest::Approx(16.0F * std::numbers::sqrt2_v<float>));
+    // The line stops 1 m inside, or starts and ends inside.
+    CHECK(solids.lengthInside({15.0F, -5.0F}, {15.0F, 1.0F}) == doctest::Approx(1.0F));
+    CHECK(solids.lengthInside({2.0F, 2.0F}, {2.0F, 5.0F}) == doctest::Approx(3.0F));
+    // Through the middle of the trunk, and off its middle.
+    CHECK(solids.lengthInside({-30.0F, 0.0F}, {-10.0F, 0.0F}) == doctest::Approx(1.0F));
+    CHECK(solids.lengthInside({-30.0F, 0.3F}, {-10.0F, 0.3F}) == doctest::Approx(0.8F));
+    CHECK(solids.lengthInside({-30.0F, 0.6F}, {-10.0F, 0.6F}) == 0.0F);
+    CHECK(solids.lengthInside({-20.0F, 0.0F}, {-10.0F, 0.0F}) == doctest::Approx(0.5F));
+
+    // Free ways: the empty corner of the L, a line that stops at the wall,
+    // one that points away from it, and one with no length.
+    CHECK(solids.lengthInside({10.0F, 10.0F}, {30.0F, 30.0F}) == 0.0F);
+    CHECK(solids.lengthInside({15.0F, -5.0F}, {15.0F, 0.0F}) == doctest::Approx(0.0F));
+    CHECK(solids.lengthInside({15.0F, -5.0F}, {15.0F, -30.0F}) == 0.0F);
+    CHECK(solids.lengthInside({2.0F, 2.0F}, {2.0F, 2.0F}) == 0.0F);
+    // Through the L's corner point (20, 0) only, with nothing inside.
+    CHECK(solids.lengthInside({15.0F, -5.0F}, {25.0F, 5.0F}) == doctest::Approx(0.0F));
+
+    // Through two corners of a diamond, exactly. Then past its tip only.
+    CollisionMap diamond({-50.0F, -50.0F}, {50.0F, 50.0F});
+    diamond.addPolygon(std::vector<Vec2>{{-5.0F, 0.0F}, {0.0F, -5.0F}, {5.0F, 0.0F}, {0.0F, 5.0F}});
+    CHECK(diamond.lengthInside({-9.0F, 0.0F}, {20.0F, 0.0F}) == doctest::Approx(10.0F));
+    CHECK(diamond.lengthInside({0.0F, 20.0F}, {0.0F, -9.0F}) == doctest::Approx(10.0F));
+    CHECK(diamond.lengthInside({-9.0F, 5.0F}, {20.0F, 5.0F}) == doctest::Approx(0.0F));
+
+    // Everything outside the bounds is solid.
+    CHECK(solids.lengthInside({40.0F, -20.0F}, {57.0F, -20.0F}) == doctest::Approx(7.0F));
+    CHECK(solids.lengthInside({-60.0F, 40.0F}, {60.0F, 40.0F}) == doctest::Approx(20.0F));
+    CHECK(solids.lengthInside({60.0F, 0.0F}, {70.0F, 0.0F}) == doctest::Approx(10.0F));
+
+    // Overlapping solids count once. A long line passes many grid cells, and
+    // a solid listed in several of them counts once too.
+    solids.addPolygon(
+        std::vector<Vec2>{{12.0F, -1.0F}, {18.0F, -1.0F}, {18.0F, 4.0F}, {12.0F, 4.0F}});
+    CHECK(solids.lengthInside({15.0F, -5.0F}, {15.0F, 30.0F}) == doctest::Approx(9.0F));
+    CollisionMap wide({-200.0F, -200.0F}, {200.0F, 200.0F});
+    wide.addPolygon(
+        std::vector<Vec2>{{-150.0F, -5.0F}, {150.0F, -5.0F}, {150.0F, 5.0F}, {-150.0F, 5.0F}});
+    CHECK(wide.lengthInside({-190.0F, 0.0F}, {190.0F, 0.0F}) == doctest::Approx(300.0F));
+
+    // A broken value gives NaN, so a check can report it.
+    CHECK(std::isnan(solids.lengthInside({std::nanf(""), 0.0F}, {1.0F, 0.0F})));
+    CHECK(std::isnan(
+        solids.lengthInside({0.0F, 0.0F}, {std::numeric_limits<float>::infinity(), 0.0F})));
+}

@@ -26,6 +26,7 @@ struct Options {
 
     // Where the player starts. Empty means the usual start.
     std::optional<Vec2> playerAt; // --player-at X,Y: ground point in map meters
+    bool armed = false;           // --armed: the player starts with the gun and full ammo
 };
 
 // --bench draws at most this many timed frames. The cap stops a typo such
@@ -40,7 +41,8 @@ struct ParseResult {
 
 // Parses the arguments AFTER the program name.
 // Supported: --headless, --frames N, --map PATH, --test-scene, --screenshot PATH,
-// --look-at X,Y, --camera-height H, --bench N, --player-at X,Y, --help.
+// --look-at X,Y, --camera-height H, --bench N, --player-at X,Y, --armed,
+// --help.
 [[nodiscard]] ParseResult parseOptions(std::span<const std::string_view> args);
 
 [[nodiscard]] std::string_view usageText();

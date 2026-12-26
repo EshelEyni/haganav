@@ -1,12 +1,15 @@
 #pragma once
 
+#include "core/art/mulberry32.hpp"
 #include "core/camera_rig.hpp"
 #include "core/cars.hpp"
 #include "core/collision_map.hpp"
+#include "core/combat/weapon.hpp"
 #include "core/fixed_timestep.hpp"
 #include "core/input.hpp"
 #include "core/map/city_map.hpp"
 #include "core/map/city_props.hpp"
+#include "core/map/garden_wall.hpp"
 #include "core/map/parked_cars.hpp"
 #include "core/math.hpp"
 #include "core/people/pedestrians.hpp"
@@ -55,6 +58,45 @@ inline constexpr Vec2 kTestPlayerStart{0.0F, 0.0F};
 // side, must not touch a solid (see World::checkInvariants()).
 inline constexpr float kSolidOverlapTolerance = 0.05F;
 
+// The gun's random numbers start from this seed. The gun has its own stream,
+// so a shot never changes what the people or the traffic do next.
+inline constexpr std::uint32_t kWeaponSeed = 4;
+
+// A shot leaves only when the player faces the aim to within this angle, in
+// radians: about 11 degrees. So the gun never fires sideways.
+inline constexpr float kFireFacingSlack = 0.2F;
+
+// How long the player keeps facing the aim after the last shot: 0.5 s. The
+// player can walk any way meanwhile.
+inline constexpr int kAimHoldSteps = kSimHz / 2;
+
+// How many steps a shot stays in World::shots(). The renderer draws it then.
+inline constexpr int kShotShownSteps = 3;
+
+// How much of a shot's path may lie inside a solid before checkInvariants()
+// complains, in meters. Box2D stops the shot and the CollisionMap measures
+// it, and the two round a little differently. Box2D also leaves out
+// triangles that are too thin for it. Every garden wall is thicker than this.
+inline constexpr float kShotSolidTolerance = 0.1F;
+static_assert(kShotSolidTolerance < kWallThickness,
+              "a shot through a garden wall must break the rule");
+
+// What a shot hit.
+enum class ShotTarget : std::uint8_t {
+    Nothing, // it flew its whole range
+    Solid,   // a building, a wall, a trunk, a pole or the city edge, or the test crate
+    Car,
+    Person,
+};
+
+// One shot of the gun. It is a straight line, and it arrives in the same step.
+struct Shot {
+    Vec2 from; // the player's center
+    Vec2 to;   // where it stopped
+    ShotTarget target = ShotTarget::Nothing;
+    int age = 0; // steps since it was fired, 0 to kShotShownSteps - 1
+};
+
 // The whole game state. It runs in one of two modes:
 // - Test scene: some box buildings, walls, a few parked cars, and one
 //   bouncing physics crate.
@@ -81,12 +123,12 @@ public:
     // velocity of the player on foot, or drives the player's car. In a
     // city, AI cars and pedestrians far from the camera leave, new ones
     // appear, each AI car's agent drives it, and each person's brain picks
-    // a velocity. Then physics moves everything, and the camera glides
-    // toward the player.
+    // a velocity. Then physics moves everything. At the end of the step the
+    // player turns and fires, and the camera glides toward the player.
     // While the player drives, the camera looks a little ahead of the car
     // and rises as it speeds up (see "The driving camera" in camera_rig.hpp).
     // In free camera the move input pans the camera. The player gets no move
-    // and no drive input then, and E does nothing.
+    // and no drive input then, and E and the gun do nothing.
     void update(const InputState& input);
 
     [[nodiscard]] std::uint64_t tick() const { return tick_; }
@@ -185,6 +227,9 @@ public:
     // True if car `i` takes part in the world (see Cars::active()). Only
     // active cars are drawn. Parked cars are always active.
     [[nodiscard]] bool carActive(std::size_t i) const { return cars_.active(i); }
+    // True if Box2D moves car `i` in each step. A parked car sleeps until
+    // something touches it. Tests use it.
+    [[nodiscard]] bool carAwake(std::size_t i) const { return physics_.awake(cars_.body(i)); }
     // True if car `i` is a traffic car: one of the kMaxTrafficCars slots
     // after the parked cars (see Cars::addTrafficPool()).
     [[nodiscard]] bool carIsTraffic(std::size_t i) const { return cars_.isTraffic(i); }
@@ -306,6 +351,29 @@ public:
     // kPushMemorySteps steps. checkInvariants() allows this extra speed.
     [[nodiscard]] float playerPushAllowance() const { return pushMemory_.speed; }
 
+    // The player's gun (see weapon.hpp). The player starts without one.
+    // On foot, with the gun in hand and `fire` on, the player turns to the
+    // aim point and shoots. With no aim point, or one inside the player's own
+    // circle, the player shoots the way they face, and still turns the way
+    // they walk. There are no shots in a car or in free camera.
+    [[nodiscard]] const Weapon& weapon() const { return weapon_; }
+    // Gives the player the gun, and `ammo` shots on top of what they have.
+    void giveWeapon(int ammo) { core::giveWeapon(weapon_, ammo); }
+    // Replaces the gun's whole state. The game never does this. Tests use it
+    // to break the gun's rules.
+    void setWeapon(const Weapon& state) { weapon_ = state; }
+
+    // The newest shots, oldest first. Each one stays for kShotShownSteps steps.
+    [[nodiscard]] std::span<const Shot> shots() const { return shots_; }
+    // How many shots the player has fired since the world began.
+    [[nodiscard]] std::uint64_t shotsFired() const { return shotsFired_; }
+
+    // True if a shot from `from` would get to `to`. A person whose circle
+    // holds `to` is the target, so they are not in the way. Anything else
+    // is: a solid, a car, or another person. The range of the gun does not
+    // matter here. False for a point that is not finite.
+    [[nodiscard]] bool lineIsFree(Vec2 from, Vec2 to) const;
+
     // The physics crate exists only in the test scene.
     [[nodiscard]] std::optional<Vec2> cratePosition() const;
     [[nodiscard]] Vec2 previousCratePosition() const { return previousCratePosition_; }
@@ -361,6 +429,9 @@ private:
 
     // Adds the pedestrian invariants to `broken` (see checkInvariants()).
     void checkPedestrians(std::vector<std::string>& broken) const;
+
+    // Adds the gun's invariants to `broken` (see checkInvariants()).
+    void checkGun(std::vector<std::string>& broken) const;
 
     // Add the player's invariants to `broken`, on foot or in car `car`.
     void checkPlayerOnFoot(std::vector<std::string>& broken) const;
@@ -427,8 +498,9 @@ private:
     void limitPeople(std::span<const Vec2> centers, std::span<Vec2> velocities);
 
     // The player on foot, before the physics step: the controls set the
-    // body's velocity and the facing. In a city, limitPeople() may slow
-    // that velocity again, once the pedestrians have chosen theirs.
+    // body's velocity. In a city, limitPeople() may slow that velocity
+    // again, once the pedestrians have chosen theirs. The facing comes later,
+    // in turnAndFire().
     void controlPlayer(Vec2 walk, bool run);
 
     // The player on foot, after the physics step: the position, the push
@@ -439,6 +511,15 @@ private:
     // The player in car `car`, after the physics step: the player's
     // position and facing follow the car.
     void ridePlayer(std::size_t car);
+
+    // The last part of a step, once everything has moved: the player on foot
+    // turns to the aim, or else the way they walk. Then the gun fires, if it
+    // can. It lives in world_combat.cpp, as every function about the gun.
+    void turnAndFire(const InputState& input);
+
+    // Fires one shot from the player's center along `direction` (length 1).
+    // It only looks along the line. So it moves nothing and wakes nothing.
+    void fireShot(Vec2 direction);
 
     std::vector<Building> buildings_;
     PhysicsWorld physics_;
@@ -456,6 +537,19 @@ private:
     // per second. It is the result of approachVelocity(), before physics.
     float playerControlSpeed_ = 0.0F;
     PushMemory pushMemory_;
+    Weapon weapon_;
+    Mulberry32 weaponRandom_{kWeaponSeed};
+    // The direction to the last aim point, and for how many more steps the
+    // player keeps facing it. Empty after shots with no aim point.
+    std::optional<Vec2> lastAim_;
+    int aimHoldLeft_ = 0;
+    std::vector<Shot> shots_;
+    std::uint64_t shotsFired_ = 0;
+    // The step of the last shot, and how many steps before it the shot
+    // before was. checkInvariants() checks the gap. World counts it on its
+    // own, so a fault in the Weapon's own countdown shows up too.
+    std::uint64_t lastShotTick_ = 0;
+    std::optional<std::uint64_t> lastShotGap_; // empty until the second shot
     bool freeCamera_ = false;
     std::optional<CollisionMap> solids_;
     CityColliders colliders_;

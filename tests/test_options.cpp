@@ -209,3 +209,11 @@ TEST_CASE("--player-at X,Y is parsed as a ground point") {
     CHECK_FALSE(parse({"--player-at", "a,b"}).options); // not numbers
     CHECK(haganav::core::usageText().find("--player-at X,Y") != std::string_view::npos);
 }
+
+TEST_CASE("--armed is parsed and is in the help text") {
+    CHECK_FALSE(parse({}).options->armed); // without it, the player has no gun
+    const auto result = parse({"--armed", "--test-scene"});
+    REQUIRE(result.options);
+    CHECK(result.options->armed);
+    CHECK(haganav::core::usageText().find("--armed") != std::string_view::npos);
+}
