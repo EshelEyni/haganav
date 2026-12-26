@@ -1,5 +1,5 @@
-// The part of World that deals with the gun, the people it hits and the cash
-// they drop. A class may spread its functions over several .cpp files. The
+// The part of World that deals with the gun, the people it hits, the cash
+// they drop and what it buys. A class may spread its functions over several .cpp files. The
 // header still lists them all, and the linker puts them together. world.cpp
 // was long enough already.
 
@@ -8,6 +8,7 @@
 #include "core/combat/fallen.hpp"
 #include "core/combat/health.hpp"
 #include "core/combat/weapon.hpp"
+#include "core/combat/weapon_spots.hpp"
 #include "core/fixed_timestep.hpp"
 #include "core/people/pedestrian_size.hpp"
 #include "core/physics_world.hpp"
@@ -191,6 +192,18 @@ void World::removeDead() {
 void World::pickUpCash() {
     if (!playerCar_) {
         pickUp(wallet_, cashDrops_.takeNear(playerPosition_, kCashReach));
+    }
+}
+
+bool World::atWeaponSpot() const {
+    return !playerCar_ && std::ranges::any_of(weaponSpots_, [this](Vec2 spot) {
+        return std::hypot(spot.x - playerPosition_.x, spot.y - playerPosition_.y) <= kBuyReach;
+    });
+}
+
+void World::buyAtSpot() {
+    if (atWeaponSpot()) {
+        lastBuy_ = BuyReport{.answer = buyGunOrAmmo(wallet_, weapon_), .tick = tick_};
     }
 }
 

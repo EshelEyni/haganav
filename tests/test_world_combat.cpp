@@ -3,6 +3,7 @@
 #include "core/combat/cash.hpp"
 #include "core/combat/health.hpp"
 #include "core/combat/weapon.hpp"
+#include "core/combat/weapon_spots.hpp"
 #include "core/fixed_timestep.hpp"
 #include "core/map/city_map.hpp"
 #include "core/map/city_props.hpp"
@@ -957,4 +958,109 @@ TEST_CASE("cash that the player cannot reach is reported") {
     World outside;
     outside.dropCash({kTestAreaHalfSize + 1.0F, 0.0F}, 25);
     CHECK(reports(outside.checkInvariants(), rule));
+}
+
+TEST_CASE("the start cash buys the gun and 180 shots, and then the player is broke") {
+    World world(sampleMap());
+    REQUIRE_FALSE(world.weaponSpots().empty());
+    world.placePlayer(world.weaponSpots()[0]);
+    CHECK(world.atWeaponSpot());
+    CHECK_FALSE(world.lastBuy());
+    InputState buy;
+    buy.buy = true;
+
+    constexpr std::array<int, 3> kCashLeft{100, 60, 20};
+    for (std::size_t press = 0; press < kCashLeft.size(); ++press) {
+        const std::uint64_t tick = world.tick();
+        world.update(buy);
+        CHECK(world.weapon().hasGun);
+        CHECK(world.weapon().ammo == kAmmoPack * static_cast<int>(press + 1));
+        CHECK(world.cash() == kCashLeft.at(press));
+        REQUIRE(world.lastBuy());
+        CHECK(world.lastBuy()->answer == BuyAnswer::Bought);
+        CHECK(world.lastBuy()->tick == tick);
+        world.update({}); // no press, so nothing is bought
+        CHECK(world.cash() == kCashLeft.at(press));
+        CHECK(world.lastBuy()->tick == tick);
+    }
+    world.update(buy);
+    CHECK(world.weapon().ammo == 180);
+    CHECK(world.cash() == 20);
+    CHECK(world.lastBuy()->answer == BuyAnswer::TooLittleCash);
+    CHECK(world.checkInvariants().empty());
+}
+
+TEST_CASE("the player buys within 1 m of a weapon spot, and no farther") {
+    World world(sampleMap());
+    REQUIRE_FALSE(world.weaponSpots().empty());
+    const Vec2 spot = world.weaponSpots()[0];
+    InputState buy;
+    buy.buy = true;
+    world.placePlayer({spot.x + 1.01F, spot.y});
+    CHECK_FALSE(world.atWeaponSpot());
+    world.update(buy);
+    CHECK_FALSE(world.weapon().hasGun);
+    CHECK(world.cash() == kStartCash);
+    CHECK_FALSE(world.lastBuy()); // no spot, so nobody answered
+    world.placePlayer({spot.x + 0.99F, spot.y});
+    CHECK(world.atWeaponSpot());
+    world.update(buy);
+    CHECK(world.weapon().hasGun);
+}
+
+TEST_CASE("cash picked up at a weapon spot pays in the same step") {
+    World world(sampleMap());
+    REQUIRE_FALSE(world.weaponSpots().empty());
+    world.placePlayer(world.weaponSpots()[0]);
+    world.setWallet(Wallet{.startCash = 90});
+    world.dropCash(world.playerPosition(), 10);
+    InputState buy;
+    buy.buy = true;
+    world.update(buy);
+    CHECK(world.weapon().hasGun);
+    CHECK(world.cash() == 0);
+    CHECK(world.checkInvariants().empty());
+}
+
+TEST_CASE("the player with full ammo buys nothing") {
+    World world(sampleMap());
+    REQUIRE_FALSE(world.weaponSpots().empty());
+    world.placePlayer(world.weaponSpots()[0]);
+    world.giveWeapon(kMaxAmmo);
+    InputState buy;
+    buy.buy = true;
+    world.update(buy);
+    CHECK(world.weapon().ammo == kMaxAmmo);
+    CHECK(world.cash() == kStartCash);
+    REQUIRE(world.lastBuy());
+    CHECK(world.lastBuy()->answer == BuyAnswer::AmmoFull);
+}
+
+TEST_CASE("the player buys nothing in a car or in free camera") {
+    World world(sampleMap());
+    REQUIRE_FALSE(world.weaponSpots().empty());
+    REQUIRE(world.carCount() > 0);
+    const Vec2 spot = world.weaponSpots()[0];
+    InputState buy;
+    buy.buy = true;
+
+    world.placePlayer(spot);
+    world.setFreeCamera(true);
+    world.update(buy);
+    CHECK(world.cash() == kStartCash);
+    world.setFreeCamera(false);
+
+    // Get into a car, and stand with it right on the spot.
+    world.placeCar(kNearCar, {spot.x, spot.y - 2.0F}, 0.0F);
+    InputState press;
+    press.enterExit = true;
+    world.update(press);
+    REQUIRE(world.playerCar() == kNearCar);
+    world.placeCar(kNearCar, spot, 0.0F);
+    world.update(buy);
+    REQUIRE(distanceBetween(world.playerPosition(), spot) < kBuyReach);
+    CHECK_FALSE(world.atWeaponSpot());
+    CHECK_FALSE(world.weapon().hasGun);
+    CHECK(world.cash() == kStartCash);
+    CHECK_FALSE(world.lastBuy());
 }

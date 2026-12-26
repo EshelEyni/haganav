@@ -3,6 +3,7 @@
 #include "core/map/mesh_helpers.hpp"
 #include "core/map/prop_geometry.hpp"
 #include "core/map/street_details.hpp"
+#include "core/map/street_index.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -39,8 +40,7 @@ bool onAsphalt(const CityMap& map, Vec2 p) {
         }
         const float reach = (road.width / 2.0F) + kPlayerRadius;
         for (std::size_t i = 0; i + 1 < road.points.size(); ++i) {
-            // A segment from p to p is just the point p.
-            if (distanceBetweenSegments(p, p, road.points[i], road.points[i + 1]) < reach) {
+            if (distanceToSegment(p, road.points[i], road.points[i + 1]) < reach) {
                 return true;
             }
         }
@@ -48,8 +48,8 @@ bool onAsphalt(const CityMap& map, Vec2 p) {
     });
 }
 
-// Adds the sidewalk spots of one road that lie within the search radius.
-void addSidewalkSpots(const Road& road, Vec2 near, std::vector<Candidate>& candidates) {
+// Adds the sidewalk spots of one road that lie within `radius` of `near`.
+void addSidewalkSpots(const Road& road, Vec2 near, float radius, std::vector<Vec2>& spots) {
     const float sidewalk = streetStyle(road).sidewalk;
     if (!(sidewalk > 0.0F)) {
         return; // no sidewalk on this road
@@ -57,7 +57,7 @@ void addSidewalkSpots(const Road& road, Vec2 near, std::vector<Candidate>& candi
     // The curb covers the inner kCurbWidth of the sidewalk. The spot is in
     // the middle of what is left.
     const float offset = (road.width / 2.0F) + ((kCurbWidth + sidewalk) / 2.0F);
-    const float reach = kSpawnSearchRadius + offset;
+    const float reach = radius + offset;
     for (std::size_t i = 0; i + 1 < road.points.size(); ++i) {
         const Vec2 a = road.points[i];
         const Vec2 b = road.points[i + 1];
@@ -78,11 +78,11 @@ void addSidewalkSpots(const Road& road, Vec2 near, std::vector<Candidate>& candi
             const Vec2 onLine = lerp(a, b, static_cast<float>(s) / static_cast<float>(steps));
             for (const float side : {1.0F, -1.0F}) {
                 const Vec2 spot = add(onLine, scaled(left, side * offset));
-                const float d2 = distanceSquared(spot, near);
                 // A NaN distance fails "<=", so a broken spot is never kept.
-                // That matters: sorting with NaN keys is undefined behavior.
-                if (d2 <= kSpawnSearchRadius * kSpawnSearchRadius) {
-                    candidates.push_back({spot, d2});
+                // That matters: closestStandingSpot() sorts by distance, and
+                // sorting with NaN keys is undefined behavior.
+                if (distanceSquared(spot, near) <= radius * radius) {
+                    spots.push_back(spot);
                 }
             }
         }
@@ -91,21 +91,39 @@ void addSidewalkSpots(const Road& road, Vec2 near, std::vector<Candidate>& candi
 
 } // namespace
 
-std::optional<Vec2> findSpawnPoint(const CityMap& map, const CollisionMap& solids, Vec2 near) {
-    std::vector<Candidate> candidates;
+std::vector<Vec2> sidewalkSpots(const CityMap& map, Vec2 near, float radius) {
+    std::vector<Vec2> spots;
     for (const Road& road : map.roads) {
-        addSidewalkSpots(road, near, candidates);
+        addSidewalkSpots(road, near, radius, spots);
     }
-    // stable_sort keeps spots with the same distance in the order they were
-    // made, which is map order. So the answer never depends on luck.
+    return spots;
+}
+
+bool canStandAt(const CityMap& map, const CollisionMap& solids, Vec2 spot) {
+    // The collision check is fast, so it goes first.
+    return !solids.overlaps(spot, kSpawnClearance) && !onAsphalt(map, spot);
+}
+
+std::optional<Vec2> closestStandingSpot(const CityMap& map, const CollisionMap& solids,
+                                        std::span<const Vec2> spots, Vec2 near) {
+    std::vector<Candidate> candidates;
+    candidates.reserve(spots.size());
+    for (const Vec2 spot : spots) {
+        candidates.push_back({spot, distanceSquared(spot, near)});
+    }
+    // stable_sort keeps spots with the same distance in the order they came.
+    // So the answer never depends on luck.
     std::ranges::stable_sort(candidates, {}, &Candidate::distanceSquared);
     for (const Candidate& candidate : candidates) {
-        // The collision check is fast, so it goes first.
-        if (!solids.overlaps(candidate.spot, kSpawnClearance) && !onAsphalt(map, candidate.spot)) {
+        if (canStandAt(map, solids, candidate.spot)) {
             return candidate.spot;
         }
     }
     return std::nullopt;
+}
+
+std::optional<Vec2> findSpawnPoint(const CityMap& map, const CollisionMap& solids, Vec2 near) {
+    return closestStandingSpot(map, solids, sidewalkSpots(map, near, kSpawnSearchRadius), near);
 }
 
 std::optional<Vec2> findFreeSpot(Vec2 near, const SpotBlocked& blocked) {

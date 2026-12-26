@@ -17,6 +17,7 @@ add_library(haganav_core STATIC
     core/combat/fallen.cpp
     core/combat/health.cpp
     core/combat/weapon.cpp
+    core/combat/weapon_spots.cpp
     core/drawn_height.cpp
     core/fixed_timestep.cpp
     core/frame_stats.cpp
