@@ -7,6 +7,7 @@
 #include "core/fixed_timestep.hpp"
 #include "core/frame_stats.hpp"
 #include "core/hud/minimap.hpp"
+#include "core/hud/status_panel.hpp"
 #include "core/hud/title_lines.hpp"
 #include "core/input.hpp"
 #include "core/map/city_mesh.hpp"
@@ -15,10 +16,12 @@
 #include "core/people/pedestrians_in_view.hpp"
 #include "core/player.hpp"
 #include "core/player_figure.hpp"
+#include "core/text/label_font.hpp"
 #include "game/asset_finder.hpp"
 #include "game/city_renderer.hpp"
 #include "game/grade_pass.hpp"
 #include "game/hud.hpp"
+#include "game/hud_scale.hpp"
 #include "game/street_names.hpp"
 #include "game/triangle_drawing.hpp"
 
@@ -59,23 +62,26 @@ Vector3 toRaylib(core::Vec3 v) {
     return Vector3{v.x, v.y, v.z};
 }
 
-// Draws the title line with the controls hint under it.
+// Draws the debug text: the frame counter, the title line and the controls hint.
 // In a city the street plate holds the top-left corner, so both lines hug
 // the right edge, under the frame counter. They are two short lines because
 // one long line reached back under the plate (issue #126).
-void drawTitleLines(const core::TitleLines& lines, bool besidePlate) {
+// The cash is in the top-right corner. It stays there in the debug view, and
+// all the debug text goes below it.
+void drawDebugText(const core::TitleLines& lines, bool withHud) {
     constexpr int kFontSize = 20;
     constexpr int kMargin = 12;   // from the window edge
     constexpr int kLineStep = 24; // from one line's top to the next one's
-    constexpr int kTopBesidePlate = 40;
+    constexpr int kFpsStep = 28;  // from the frame counter's top to the title's
 
-    const auto drawLine = [besidePlate](const std::string& text, int y) {
-        const int x = besidePlate
-                          ? GetScreenWidth() - MeasureText(text.c_str(), kFontSize) - kMargin
-                          : kMargin;
+    const auto drawLine = [withHud](const std::string& text, int y) {
+        const int x =
+            withHud ? GetScreenWidth() - MeasureText(text.c_str(), kFontSize) - kMargin : kMargin;
         DrawText(text.c_str(), x, y, kFontSize, kHudText);
     };
-    const int top = besidePlate ? kTopBesidePlate : kMargin;
+    const int fpsTop = withHud ? static_cast<int>(core::kCashBottom * hudScale()) : kMargin;
+    DrawFPS(GetScreenWidth() - 100, fpsTop);
+    const int top = withHud ? fpsTop + kFpsStep : kMargin;
     drawLine(lines.title, top);
     drawLine(lines.hint, top + kLineStep);
 }
@@ -150,6 +156,15 @@ std::optional<core::Vec2> aimUnderCursor(const Camera3D& camera) {
     return core::rayGroundHit({ray.position.x, ray.position.y, ray.position.z},
                               {ray.direction.x, ray.direction.y, ray.direction.z},
                               core::kAimHeight);
+}
+
+// The aim mark takes the place of the arrow cursor, so only one of the two shows.
+void showArrowCursor(bool show) {
+    if (show && IsCursorHidden()) {
+        ShowCursor();
+    } else if (!show && !IsCursorHidden()) {
+        HideCursor();
+    }
 }
 
 // Reads the keyboard and the mouse of one drawn frame into an InputState.
@@ -294,20 +309,26 @@ int runWindowed(core::World& world, const core::CityMap* map, const core::CityPr
     // The label font is declared before the label layer, so it is destroyed
     // after it: C++ destroys local variables in reverse order.
     std::optional<TextFont> font;
+    std::optional<TextFont> cashFont;
     std::optional<StreetNameLayer> streetNames;
-    std::optional<Hud> cityHud; // the street plate and the minimap
+    std::optional<Hud> cityHud; // the street plate, the minimap and the status
     if (map != nullptr) {
         city.emplace(*map, props);
         if (const auto fontPath = findAsset("fonts/DejaVuSans.ttf")) {
             constexpr int kFontAtlasSize = 32; // pixels; drawn smaller, so it stays sharp
-            font.emplace(*fontPath, kFontAtlasSize);
+            font.emplace(*fontPath, kFontAtlasSize, core::labelFontCodepoints());
+            // The cash is 44 pixels tall, and 99 on a window 1800 pixels tall.
+            constexpr int kCashAtlasSize = 96;
+            cashFont.emplace(*fontPath, kCashAtlasSize, core::cashFontCodepoints());
         }
         if (font && font->valid()) {
             streetNames.emplace(*map, *font);
         } else {
             TraceLog(LOG_WARNING, "label font not found: street names are hidden");
         }
-        cityHud.emplace(*map, world.weaponSpots(), font ? &*font : nullptr);
+        cityHud.emplace(
+            *map, world.weaponSpots(),
+            HudFonts{.text = font ? &*font : nullptr, .cash = cashFont ? &*cashFont : nullptr});
     }
     // The dust of a shot has the color of the wall it hit.
     const core::WallColors wallColors =
@@ -414,6 +435,14 @@ int runWindowed(core::World& world, const core::CityMap* map, const core::CityPr
             const float facing =
                 core::lerpFacing(world.previousPlayerFacing(), world.playerFacing(), alpha);
             cityHud->draw(camera, player, facing);
+
+            const core::PlayerStatus status = core::playerStatus(world);
+            // A screenshot shows no aim mark. The mouse can be anywhere, so
+            // two shots of the same place would differ.
+            const std::optional<Vector2> cursor =
+                screenshotMode ? std::nullopt : std::optional<Vector2>(GetMousePosition());
+            cityHud->drawStatus(status, cursor);
+            showArrowCursor(!(status.aimMark && cursor));
         }
 
         if (map != nullptr) {
@@ -421,8 +450,7 @@ int runWindowed(core::World& world, const core::CityMap* map, const core::CityPr
         }
         if (showDebugText(world, screenshotMode)) {
             const std::string place = map != nullptr ? map->city.name : std::string("test scene");
-            drawTitleLines(core::makeTitleLines(place, world.tick()), cityHud.has_value());
-            DrawFPS(GetScreenWidth() - 100, 12);
+            drawDebugText(core::makeTitleLines(place, world.tick()), cityHud.has_value());
         }
 
         ++framesDrawn;

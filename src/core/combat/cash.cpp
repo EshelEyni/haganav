@@ -4,6 +4,22 @@
 
 namespace haganav::core {
 
+namespace {
+
+// "12,480"
+std::string withCommas(int amount) {
+    std::string digits = std::to_string(amount);
+    // Put a comma before every third digit, from the back. Working from the
+    // back means that a new comma never moves the places still to come.
+    const std::size_t firstDigit = amount < 0 ? 1 : 0; // skip the minus sign
+    for (std::size_t end = digits.size(); end > firstDigit + 3; end -= 3) {
+        digits.insert(end - 3, ",");
+    }
+    return digits;
+}
+
+} // namespace
+
 int dropAmount(Mulberry32& random) {
     constexpr int kChoices = ((kMaxDrop - kMinDrop) / kDropStep) + 1;
     return kMinDrop + (kDropStep * static_cast<int>(random.below(kChoices)));
@@ -85,14 +101,11 @@ int CashDrops::takeNear(Vec2 position, float radius) {
 }
 
 std::string formatCash(int amount) {
-    std::string digits = std::to_string(amount);
-    // Put a comma before every third digit, from the back. Working from the
-    // back means that a new comma never moves the places still to come.
-    const std::size_t firstDigit = amount < 0 ? 1 : 0; // skip the minus sign
-    for (std::size_t end = digits.size(); end > firstDigit + 3; end -= 3) {
-        digits.insert(end - 3, ",");
-    }
-    return "₪ " + digits;
+    return "₪ " + withCommas(amount);
+}
+
+std::string formatPriceInHebrew(int amount) {
+    return withCommas(amount) + " ₪";
 }
 
 } // namespace haganav::core

@@ -6,6 +6,7 @@
 #include <raylib.h>
 
 #include <filesystem>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -16,9 +17,11 @@ namespace haganav::game {
 // struct, so copying it would free the same texture twice. Copies are deleted.
 class TextFont {
 public:
-    // Loads the font file at `pixelSize`. Check valid() afterwards: if the
-    // file is missing or broken, the font is not usable.
-    TextFont(const std::filesystem::path& file, int pixelSize);
+    // Loads the font file at `pixelSize`, with only the characters in
+    // `characters`. Check valid() afterwards: if the file is missing or
+    // broken, the font is not usable.
+    TextFont(const std::filesystem::path& file, int pixelSize,
+             std::span<const char32_t> characters);
     ~TextFont();
 
     TextFont(const TextFont&) = delete;

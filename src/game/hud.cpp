@@ -42,6 +42,13 @@ constexpr Color kOutline{0x14, 0x10, 0x18, 255};
 constexpr Color kNorth{255, 255, 255, 255};
 constexpr Color kWeaponSpot{0xe3, 0xb9, 0x4a, 255};
 constexpr Color kClinic{255, 255, 255, 255};
+constexpr Color kLabelText{0xe8, 0xe8, 0xee, 255};
+constexpr Color kCash{0xe3, 0xb9, 0x4a, 255};
+constexpr Color kHealthTop{0x8f, 0xc4, 0x6a, 255};
+constexpr Color kHealthBottom{0x4a, 0x8a, 0x3c, 255};
+constexpr Color kEmptyTop{0x2b, 0x2e, 0x3a, 255};
+constexpr Color kEmptyBottom{0x22, 0x24, 0x2e, 255};
+constexpr Color kAimMark{0xc8, 0x64, 0x1c, 255};
 
 // The street-name plate (top left).
 constexpr float kPanelX = 20.0F;
@@ -78,6 +85,25 @@ constexpr float kMarkerOutline = 1.5F;     // dark edge around both
 constexpr float kClinicFontSize = 14.0F;   // of the letter in the dot
 constexpr const char* kClinicLetter = "מ"; // for the Hebrew word for "clinic"
 constexpr int kCircleSegments = 72;
+
+// The cash (top right). Its place is in core/hud/status_panel.hpp.
+constexpr float kCashStroke = 1.0F;    // makes the thin font heavier
+constexpr float kCashOutline = 3.0F;   // what shows of the 6 px line around each letter
+constexpr float kCashLetterGap = 3.0F; // so the outlines do not run into the next letter
+
+// The status panel (bottom left) and the line at a weapon spot. The places of
+// the panel's parts are in core/hud/status_panel.hpp.
+constexpr float kLabelFontSize = 13.0F;
+constexpr float kSegmentRadius = 3.0F;
+constexpr float kSpotFontSize = 16.0F;
+constexpr float kSpotLineHeight = 28.0F;
+constexpr float kSpotLineRise = 27.0F; // from the window's bottom edge, above the map credit
+constexpr float kSpotLinePadding = 14.0F;
+
+// The aim mark at the cursor.
+constexpr float kAimRadius = 9.0F;
+constexpr float kAimWidth = 2.0F;
+constexpr float kAimEdge = 1.0F; // dark edge on both sides of the ring
 
 // The baked street map. 0.4 pixels per meter is about 1.5 times the detail
 // the minimap shows on an 800 pixel tall window, so it stays sharp on bigger
@@ -118,17 +144,81 @@ void drawBoldText(const Font& font, const std::string& text, Vector2 at, float s
                kTextSpacing, color);
 }
 
-// Text with a dark edge: the text in the edge color, moved a little in
-// eight directions, then the text itself on top.
+// Text, its size and the space between its letters. All sizes are in pixels.
+struct TextStyle {
+    float size = 0.0F;
+    float spacing = kTextSpacing;
+};
+
+// Draws the text `copies` times, each one moved by `radius` in another
+// direction. That makes every stroke of the letters thicker by `radius`.
+void drawThickText(const Font& font, const char* text, Vector2 at, TextStyle style, float radius,
+                   int copies, Color color) {
+    const float step = 2.0F * std::numbers::pi_v<float> / static_cast<float>(copies);
+    for (int i = 0; i < copies; ++i) {
+        const float angle = step * static_cast<float>(i);
+        DrawTextEx(font, text,
+                   Vector2{at.x + (radius * std::cos(angle)), at.y + (radius * std::sin(angle))},
+                   style.size, style.spacing, color);
+    }
+}
+
+// Text with a dark edge: thick text in the edge color, then the text itself
+// on top.
 void drawOutlinedText(const Font& font, const char* text, Vector2 at, float size, float edge,
                       Color fill, Color edgeColor) {
-    for (int i = 0; i < 8; ++i) {
-        const float angle = std::numbers::pi_v<float> / 4.0F * static_cast<float>(i);
-        DrawTextEx(font, text,
-                   Vector2{at.x + (edge * std::cos(angle)), at.y + (edge * std::sin(angle))}, size,
-                   kTextSpacing, edgeColor);
-    }
+    drawThickText(font, text, at, TextStyle{.size = size}, edge, 8, edgeColor);
     DrawTextEx(font, text, at, size, kTextSpacing, fill);
+}
+
+// A core::HudBox on the real window.
+Rectangle toRectangle(const core::HudBox& box, float scale) {
+    return Rectangle{box.x * scale, box.y * scale, box.width * scale, box.height * scale};
+}
+
+void drawPanel(Rectangle box, float scale) {
+    drawRoundedBox(box, kPanelRadius * scale, kPanelFill);
+    drawRoundedLine(box, kPanelRadius * scale, kPanelBorderWidth * scale, kPanelBorder);
+}
+
+// A box with round corners whose color runs from `top` down to `bottom`.
+// raylib has round boxes and boxes with two colors, but not both in one. So
+// this makes a fan of triangles around the middle, with rlgl. Each corner of a
+// triangle gets the color for its height, and the GPU blends in between.
+void drawGradientBox(Rectangle box, float radius, Color top, Color bottom) {
+    constexpr int kSteps = 4; // per round corner
+    constexpr float kQuarter = std::numbers::pi_v<float> / 2.0F;
+    // The middles of the four round corners, clockwise on screen from the
+    // bottom right. The angle grows clockwise too, because screen y grows down.
+    const float left = box.x + radius;
+    const float right = box.x + box.width - radius;
+    const float upper = box.y + radius;
+    const float lower = box.y + box.height - radius;
+    const std::array<Vector2, 4> middles{
+        {{right, lower}, {left, lower}, {left, upper}, {right, upper}}};
+    std::array<Vector2, std::size_t{4} * (kSteps + 1)> outline{};
+    for (std::size_t i = 0; i < outline.size(); ++i) {
+        const std::size_t corner = i / (kSteps + 1);
+        const std::size_t step = i % (kSteps + 1);
+        const float angle =
+            kQuarter * (static_cast<float>(corner) + (static_cast<float>(step) / kSteps));
+        outline.at(i) = {middles.at(corner).x + (radius * std::cos(angle)),
+                         middles.at(corner).y + (radius * std::sin(angle))};
+    }
+    const auto vertex = [&](Vector2 at) {
+        const Color color = ColorLerp(top, bottom, (at.y - box.y) / box.height);
+        rlColor4ub(color.r, color.g, color.b, color.a);
+        rlVertex2f(at.x, at.y);
+    };
+    const Vector2 center{box.x + (box.width / 2.0F), box.y + (box.height / 2.0F)};
+    rlBegin(RL_TRIANGLES);
+    for (std::size_t i = 0; i < outline.size(); ++i) {
+        // Counter-clockwise on screen, or the GPU would skip the triangle.
+        vertex(center);
+        vertex(outline.at((i + 1) % outline.size()));
+        vertex(outline.at(i));
+    }
+    rlEnd();
 }
 
 // Draws the part of the baked street map around `focus`, inside a circle.
@@ -284,8 +374,11 @@ UniqueTexture bakeStreetMap(const core::CityMap& map, const core::MinimapImage& 
 
 } // namespace
 
-Hud::Hud(const core::CityMap& map, std::span<const core::Vec2> weaponSpots, const TextFont* font)
-    : font_(font), streets_(map), weaponSpots_(weaponSpots.begin(), weaponSpots.end()),
+Hud::Hud(const core::CityMap& map, std::span<const core::Vec2> weaponSpots, HudFonts fonts)
+    : font_(fonts.text), cashFont_(fonts.cash), streets_(map),
+      healthLabel_(core::toVisualOrder(core::kHealthLabel)),
+      ammoLabel_(core::toVisualOrder(core::kAmmoLabel)),
+      weaponSpots_(weaponSpots.begin(), weaponSpots.end()),
       image_(core::fitMinimapImage(map, kStreetMapPixelsPerMeter, kStreetMapMaxSize)) {
     streetNames_.reserve(map.roads.size());
     for (const core::Road& road : map.roads) {
@@ -324,6 +417,81 @@ void Hud::draw(const Camera3D& camera, core::Vec2 player, float facing) const {
     drawMinimap(camera, player, facing, scale);
 }
 
+void Hud::drawStatus(const core::PlayerStatus& status, std::optional<Vector2> cursor) const {
+    const float scale = hudScale();
+    drawCash(status.cash, scale);
+    drawStatusPanel(status, scale);
+    if (status.spotLine) {
+        drawSpotLine(*status.spotLine, scale);
+    }
+    if (status.aimMark && cursor) {
+        // Last, so nothing hides where the player aims.
+        const float middle = kAimRadius * scale;
+        const float half = kAimWidth * scale / 2.0F;
+        const float edge = half + (kAimEdge * scale);
+        DrawRing(*cursor, middle - edge, middle + edge, 0.0F, 360.0F, kCircleSegments, kOutline);
+        DrawRing(*cursor, middle - half, middle + half, 0.0F, 360.0F, kCircleSegments, kAimMark);
+    }
+}
+
+void Hud::drawCash(const std::string& cash, float scale) const {
+    if (cashFont_ == nullptr || !cashFont_->valid()) {
+        return;
+    }
+    const Font& font = cashFont_->font();
+    const TextStyle style{.size = core::kCashFontSize * scale, .spacing = kCashLetterGap * scale};
+    const float width = MeasureTextEx(font, cash.c_str(), style.size, style.spacing).x;
+    const Vector2 at{static_cast<float>(GetScreenWidth()) - (core::kCashRight * scale) - width,
+                     core::kCashTop * scale};
+    const float stroke = kCashStroke * scale;
+    drawThickText(font, cash.c_str(), at, style, stroke + (kCashOutline * scale), 16, kOutline);
+    drawThickText(font, cash.c_str(), at, style, stroke, 8, kCash);
+}
+
+void Hud::drawStatusPanel(const core::PlayerStatus& status, float scale) const {
+    const core::StatusPanelLayout layout = core::layoutStatusPanel(status.ammo.has_value());
+    drawPanel(toRectangle(layout.panel, scale), scale);
+    for (std::size_t i = 0; i < layout.segments.size(); ++i) {
+        const bool lit = i < status.litSegments;
+        drawGradientBox(toRectangle(layout.segments.at(i), scale), kSegmentRadius * scale,
+                        lit ? kHealthTop : kEmptyTop, lit ? kHealthBottom : kEmptyBottom);
+    }
+    if (font_ == nullptr || !font_->valid()) {
+        return;
+    }
+    const Font& font = font_->font();
+    const float size = kLabelFontSize * scale;
+    const auto drawLabel = [&](const std::string& text, const core::HudBox& box) {
+        drawBoldText(font, text, Vector2{box.x * scale, box.y * scale}, size, kLabelText);
+    };
+    drawLabel(healthLabel_, layout.healthLabel);
+    if (status.ammo && layout.ammo) {
+        drawLabel(ammoLabel_, *layout.ammo);
+        const float width = MeasureTextEx(font, status.ammo->c_str(), size, kTextSpacing).x;
+        drawBoldText(font, *status.ammo,
+                     Vector2{(layout.ammo->right() * scale) - width, layout.ammo->y * scale}, size,
+                     kLabelText);
+    }
+}
+
+void Hud::drawSpotLine(const std::string& line, float scale) const {
+    if (font_ == nullptr || !font_->valid()) {
+        return;
+    }
+    const Font& font = font_->font();
+    const float size = kSpotFontSize * scale;
+    const Vector2 extent = MeasureTextEx(font, line.c_str(), size, kTextSpacing);
+    const float height = kSpotLineHeight * scale;
+    const float width = extent.x + (2.0F * kSpotLinePadding * scale);
+    const Rectangle box{(static_cast<float>(GetScreenWidth()) - width) / 2.0F,
+                        static_cast<float>(GetScreenHeight()) - (kSpotLineRise * scale) - height,
+                        width, height};
+    drawPanel(box, scale);
+    drawBoldText(font, line,
+                 Vector2{box.x + (kSpotLinePadding * scale), box.y + ((height - extent.y) / 2.0F)},
+                 size, kLabelText);
+}
+
 void Hud::drawPlate(core::Vec2 player, float scale) const {
     if (font_ == nullptr || !font_->valid()) {
         return;
@@ -350,8 +518,7 @@ void Hud::drawPlate(core::Vec2 player, float scale) const {
     const Rectangle panel{kPanelX * scale, kPanelY * scale, plate.width + (2.0F * padding),
                           padding + plate.height + bottomBand};
 
-    drawRoundedBox(panel, kPanelRadius * scale, kPanelFill);
-    drawRoundedLine(panel, kPanelRadius * scale, kPanelBorderWidth * scale, kPanelBorder);
+    drawPanel(panel, scale);
     drawRoundedBox(plate, kPlateRadius * scale, kPlateFill);
     const float inset = kPlateBorderInset * scale;
     const Rectangle border{plate.x + inset, plate.y + inset, plate.width - (2.0F * inset),

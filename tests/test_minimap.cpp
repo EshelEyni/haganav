@@ -257,6 +257,29 @@ TEST_CASE("of the places outside the minimap, only the closest gets a marker") {
     CHECK(one[0].y == doctest::Approx(-100.0F / kMinimapRadiusMeters));
 }
 
+TEST_CASE("a place near the edge that is not the closest still gets a marker") {
+    // The minimap shows 330 m. From 287 m on, a marker is held inside the ring.
+    // So a place at 310 m is on the minimap, but its marker sits at the edge.
+    // The code sees them in either order, and each order takes its own branch.
+    const Vec2 near{50.0F, 0.0F};
+    const Vec2 edge{0.0F, -310.0F};
+    const Vec2 outside{0.0F, -331.0F};
+    for (const bool nearFirst : {false, true}) {
+        CAPTURE(nearFirst);
+        const auto markersOf = [&](Vec2 other) {
+            return minimapMarkers({0.0F, 0.0F}, nearFirst ? std::vector<Vec2>{near, other}
+                                                          : std::vector<Vec2>{other, near});
+        };
+        const std::vector<Vec2> markers = markersOf(edge);
+        REQUIRE(markers.size() == 2);
+        CHECK(markers[0].x == doctest::Approx(0.0F));
+        CHECK(markers[0].y == doctest::Approx(kMinimapMarkerReach)); // south is down
+        CHECK(markers[1].x == doctest::Approx(50.0F / kMinimapRadiusMeters));
+        // A little farther out, only the closest one is left.
+        CHECK(markersOf(outside).size() == 1);
+    }
+}
+
 TEST_CASE("the closest marker comes last, so it is drawn on top") {
     const Vec2 near{20.0F, 0.0F};
     const Vec2 middle{0.0F, 100.0F};

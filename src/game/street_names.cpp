@@ -29,11 +29,12 @@ constexpr float kHudBand = 40.0F; // pixels kept free at the top and bottom
 constexpr Color kLabelText{246, 240, 226, 255};
 constexpr Color kLabelBack{28, 30, 40, 180};
 
-// The characters the font needs, as the int list raylib wants. The list
-// itself lives in core, so tests can check it without a window.
-std::vector<int> labelCodepoints() {
+// The characters as the int list raylib wants. The lists themselves live in
+// core (label_font.hpp), so tests can check them without a window.
+std::vector<int> toCodepoints(std::span<const char32_t> characters) {
     std::vector<int> codepoints;
-    for (const char32_t c : core::labelFontCodepoints()) {
+    codepoints.reserve(characters.size());
+    for (const char32_t c : characters) {
         // Every code point fits in an int, so this cast loses nothing.
         codepoints.push_back(static_cast<int>(c));
     }
@@ -42,7 +43,8 @@ std::vector<int> labelCodepoints() {
 
 } // namespace
 
-TextFont::TextFont(const std::filesystem::path& file, int pixelSize) {
+TextFont::TextFont(const std::filesystem::path& file, int pixelSize,
+                   std::span<const char32_t> characters) {
     // We read the file ourselves and give raylib only the bytes. raylib
     // would open the file with a narrow path, which breaks in a folder
     // whose name has letters outside the system code page (see file_io.hpp).
@@ -52,7 +54,7 @@ TextFont::TextFont(const std::filesystem::path& file, int pixelSize) {
     }
     // raylib picks the font parser from the file type, such as ".ttf".
     const std::string fileType = core::pathToUtf8(file.extension());
-    const std::vector<int> codepoints = labelCodepoints();
+    const std::vector<int> codepoints = toCodepoints(characters);
     // raylib copies what it needs, so the bytes may be freed after this call.
     font_ = LoadFontFromMemory(fileType.c_str(), bytes->data(), static_cast<int>(bytes->size()),
                                pixelSize, codepoints.data(), static_cast<int>(codepoints.size()));
