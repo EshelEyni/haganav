@@ -1,6 +1,7 @@
 #include "core/headless.hpp"
 
 #include "core/cars.hpp"
+#include "core/combat/weapon.hpp"
 #include "core/fixed_timestep.hpp"
 #include "core/player.hpp"
 #include "core/seek_route.hpp"
@@ -163,12 +164,54 @@ DriveInput driveInput(std::uint64_t t) {
     return {};
 }
 
+// The closest person the script can shoot at: within kScriptAimReach, and
+// with nothing in the way. std::nullopt if there is none.
+// When two people are equally close, the lower index wins, so the answer is
+// always the same.
+std::optional<Vec2> personToShoot(const World& world, Vec2 from) {
+    std::optional<Vec2> best;
+    float bestDistance = kScriptAimReach;
+    for (std::size_t i = 0; i < world.pedestrianCount(); ++i) {
+        if (!world.pedestrianActive(i)) {
+            continue;
+        }
+        const Vec2 person = world.pedestrianPosition(i);
+        const float distance = std::hypot(person.x - from.x, person.y - from.y);
+        // The line test comes last, because it is slow: it casts a ray. So it
+        // runs only for a person who would be the best so far.
+        if (distance < bestDistance && world.lineIsFree(from, person)) {
+            best = person;
+            bestDistance = distance;
+        }
+    }
+    return best;
+}
+
+// The shoot part, on foot: fire, rest, and so on. The player stands still.
+// `t` is the frame within the part. The aim is new in every frame, so it
+// follows a person who runs away, and moves on when they die.
+InputState shootInput(const World& world, std::uint64_t t) {
+    constexpr std::uint64_t kFireFrames = kSimHz;
+    constexpr std::uint64_t kRestFrames = kSimHz / 2;
+    static_assert(kScriptShootFrames % (kFireFrames + kRestFrames) == 0,
+                  "the last rest must end with the shoot part");
+
+    InputState input;
+    if (t % (kFireFrames + kRestFrames) < kFireFrames) {
+        input.fire = true;
+        // With nobody in view there is no aim point. Then the gun fires the
+        // way the player faces.
+        input.aimPoint = personToShoot(world, world.playerPosition());
+    }
+    return input;
+}
+
 } // namespace
 
 InputState scriptedInput(std::uint64_t frame, const World& world) {
     constexpr std::uint64_t kDriveStart = kScriptOnFootFrames + kScriptSeekFrames;
     constexpr std::uint64_t kStopStart = kDriveStart + kScriptDriveFrames;
-    static_assert(kStopStart + kScriptStopFrames == kScriptCycleFrames,
+    static_assert(kStopStart + kScriptStopFrames + kScriptShootFrames == kScriptCycleFrames,
                   "the parts of the script must fill one cycle exactly");
 
     const std::uint64_t t = frame % kScriptCycleFrames; // the frame within this cycle
@@ -188,10 +231,13 @@ InputState scriptedInput(std::uint64_t frame, const World& world) {
         }
         // In a car before the drive starts: wait, with no pedal pressed.
     } else if (driving) {
-        // The stop. With both pedals down the brake wins, and it only
-        // brakes: it never drives backward. So the car stops and stays put.
+        // The stop, or the shoot part with the player still in the car. With
+        // both pedals down the brake wins, and it only brakes: it never
+        // drives backward. So the car stops and stays put.
         input.drive = DriveInput{.throttle = 1.0F, .brake = 1.0F};
         input.enterExit = true;
+    } else if (t >= kScriptShootStart) {
+        input = shootInput(world, t - kScriptShootStart);
     }
     // On foot in the stop part: stand still. E now would get back in.
 
@@ -216,6 +262,12 @@ HeadlessReport runHeadless(World& world, std::uint64_t frames, const ExtraCheck&
     // The loop runs only while all is well. So it stops after the first
     // broken frame, and never starts when the start itself is broken.
     for (std::uint64_t frame = 0; report.ok && frame < frames; ++frame) {
+        // The script only reads the world, so the gun comes from here. A
+        // shoot part fires about 40 shots, so one pack for the whole run would
+        // be empty in the second cycle.
+        if (frame % kScriptCycleFrames == kScriptShootStart && world.weapon().ammo < kAmmoPack) {
+            world.giveWeapon(kAmmoPack);
+        }
         world.update(scriptedInput(frame, world));
         ++report.framesRun;
         // In a car, the player's position is the car's center, so the wall
@@ -244,14 +296,14 @@ HeadlessReport runHeadless(World& world, std::uint64_t frames, const ExtraCheck&
         report.ok = false;
         report.violations.emplace_back("tick count does not match frames run");
     }
-    // From the default start, the first script cycle reaches a wall and
-    // steals a car. A full cycle with no contact means "not inside a solid"
-    // was never really tested. A full cycle with no drive means the cars
-    // were never really tested. In a city with sidewalks, a full cycle with
-    // no pedestrian means their rules were never really tested, and in a
-    // city with usable lanes, a full cycle with no AI car means the same for
-    // the traffic. Any one of them fails the run. The test scene has no
-    // sidewalks and no lanes.
+    // From the default start, the first script cycle reaches a wall, steals a
+    // car and fires the gun. A full cycle with no contact means "not inside a
+    // solid" was never really tested. A full cycle with no drive means the
+    // cars were never really tested, and one with no shot means the same for
+    // the gun. In a city with sidewalks, a full cycle with no pedestrian means
+    // their rules were never really tested, and in a city with usable lanes, a
+    // full cycle with no AI car means the same for the traffic. Any one of
+    // them fails the run. The test scene has no sidewalks and no lanes.
     if (requireContactAndDrive && report.ok && report.framesRun >= kScriptCycleFrames) {
         if (report.wallContactFrames == 0) {
             report.violations.emplace_back(
@@ -265,6 +317,9 @@ HeadlessReport runHeadless(World& world, std::uint64_t frames, const ExtraCheck&
         }
         if (world.hasTrafficLanes() && report.peakTrafficCars == 0) {
             report.violations.emplace_back("no traffic in a full script cycle");
+        }
+        if (world.shotsFired() == 0) {
+            report.violations.emplace_back("the player never fired in a full script cycle");
         }
         report.ok = report.violations.empty();
     }
