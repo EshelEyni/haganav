@@ -60,6 +60,8 @@ ParseResult parseOptions(std::span<const std::string_view> args) {
             options.headless = true;
         } else if (arg == "--test-scene") {
             options.testScene = true;
+        } else if (arg == "--armed") {
+            options.armed = true;
         } else if (arg == "--map") {
             if (i + 1 >= args.size() || args[i + 1].empty()) {
                 return {std::nullopt, "--map needs a file path"};
@@ -156,7 +158,7 @@ ParseResult parseOptions(std::span<const std::string_view> args) {
 
 std::string_view usageText() {
     return "Usage: haganav [--map PATH | --test-scene] [--headless [--frames N]]\n"
-           "               [--look-at X,Y] [--camera-height H] [--player-at X,Y]\n"
+           "               [--look-at X,Y] [--camera-height H] [--player-at X,Y] [--armed]\n"
            "               [--screenshot PATH [--bench N]] [--help]\n"
            "\n"
            "  --headless   Run the simulation without a window.\n"
@@ -174,6 +176,7 @@ std::string_view usageText() {
            "               Start the player at the free spot closest to (X, Y), in map\n"
            "               meters. Without it, a city starts the player on a sidewalk\n"
            "               near its center.\n"
+           "  --armed      Start the player with the gun and full ammo.\n"
            "  --screenshot PATH\n"
            "               Open a hidden window, save one frame as a PNG file, and quit.\n"
            "  --bench N    With --screenshot: turn vsync off and time N frames before\n"

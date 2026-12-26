@@ -358,6 +358,7 @@ void World::update(const InputState& input) {
     } else {
         stepMovers(input.move, input.run, input.drive);
     }
+    turnAndFire(input);
 
     // The driven car's velocity after the step. On foot and in free camera
     // it counts as zero. The camera then aims right at the player, and the
@@ -609,7 +610,6 @@ void World::controlPlayer(Vec2 walk, bool run) {
         kStep, solids);
     physics_.setVelocity(player_, control);
     playerControlSpeed_ = speedOf(control);
-    playerFacing_ = turnToward(playerFacing_, walk, kStep);
 }
 
 void World::walkPlayer(float pushBefore) {
@@ -990,6 +990,7 @@ std::vector<std::string> World::checkInvariants() const {
     checkCars(broken);
     checkTraffic(broken);
     checkPedestrians(broken);
+    checkGun(broken);
     // Test scene: every building plus four walls plus the crate.
     // City: one static body holds every solid shape, and one body for each
     // pedestrian slot.

@@ -1,0 +1,179 @@
+// The part of World that deals with the gun. A class may spread its functions
+// over several .cpp files. The header still lists them all, and the linker
+// puts them together. world.cpp was long enough already.
+
+#include "core/collision_map.hpp"
+#include "core/combat/weapon.hpp"
+#include "core/fixed_timestep.hpp"
+#include "core/people/pedestrian_size.hpp"
+#include "core/physics_world.hpp"
+#include "core/player.hpp"
+#include "core/world.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <numbers>
+#include <optional>
+#include <span>
+#include <string>
+#include <vector>
+
+namespace haganav::core {
+
+namespace {
+
+constexpr float kStep = static_cast<float>(kSimStepSeconds);
+
+// The way from the player to the aim point, or std::nullopt if there is no
+// clear way: no aim point, a broken one, or one inside the player's own
+// circle. There a tiny move of the mouse would turn the player right around.
+std::optional<Vec2> aimFrom(Vec2 player, std::optional<Vec2> aimPoint) {
+    if (!aimPoint) {
+        return std::nullopt;
+    }
+    const Vec2 way{aimPoint->x - player.x, aimPoint->y - player.y};
+    const float distance = std::hypot(way.x, way.y);
+    // NaN fails both tests, so a broken point gives no aim.
+    if (!std::isfinite(distance) || !(distance > kPlayerRadius)) {
+        return std::nullopt;
+    }
+    return way;
+}
+
+// True if `facing` points along `aim`, to within kFireFacingSlack.
+bool facesAim(float facing, Vec2 aim) {
+    // std::remainder takes off the whole turns, so what is left is the short
+    // way round, from -pi to pi.
+    const float turn =
+        std::remainder(std::atan2(aim.y, aim.x) - facing, 2.0F * std::numbers::pi_v<float>);
+    return std::abs(turn) <= kFireFacingSlack;
+}
+
+// The test scene's boxes as a CollisionMap, so checkGun() can ask both scenes
+// the same question.
+CollisionMap testSceneSolids(std::span<const Building> buildings) {
+    CollisionMap solids({-kTestAreaHalfSize, -kTestAreaHalfSize},
+                        {kTestAreaHalfSize, kTestAreaHalfSize});
+    for (const Building& b : buildings) {
+        solids.addPolygon(boxCorners(TurnedBox{
+            .center = b.center, .halfSize = {b.size.x / 2.0F, b.size.y / 2.0F}, .heading = 0.0F}));
+    }
+    return solids;
+}
+
+} // namespace
+
+void World::turnAndFire(const InputState& input) {
+    for (Shot& shot : shots_) {
+        ++shot.age;
+    }
+    std::erase_if(shots_, [](const Shot& shot) { return shot.age >= kShotShownSteps; });
+
+    const bool inControl = !playerCar_ && !freeCamera_; // on foot, and the keys reach the player
+    const bool wantsToFire = inControl && weapon_.hasGun && input.fire;
+    if (!inControl || !weapon_.hasGun) {
+        aimHoldLeft_ = 0;
+    }
+
+    // Where to look: at the aim point, or for a while at the last one, or
+    // else the way the player walks.
+    std::optional<Vec2> aim;
+    if (wantsToFire) {
+        aim = aimFrom(playerPosition_, input.aimPoint);
+        lastAim_ = aim;
+    } else if (aimHoldLeft_ > 0) {
+        aim = lastAim_;
+    }
+    if (aimHoldLeft_ > 0) {
+        --aimHoldLeft_;
+    }
+    if (inControl) {
+        playerFacing_ = turnToward(playerFacing_, aim.value_or(input.move), kStep);
+    }
+
+    // With no aim point, the shot goes the way the player faces.
+    const Vec2 fireWay = aim.value_or(Vec2{std::cos(playerFacing_), std::sin(playerFacing_)});
+    const bool trigger = wantsToFire && facesAim(playerFacing_, fireWay);
+    // The gun counts down the time to its next shot, so it needs every step,
+    // also in a car.
+    if (const std::optional<Vec2> direction =
+            stepWeapon(weapon_, trigger, fireWay, weaponRandom_)) {
+        fireShot(*direction);
+        aimHoldLeft_ = kAimHoldSteps;
+    }
+}
+
+void World::fireShot(Vec2 direction) {
+    // The ray starts at the player's center, not at the end of the gun. The
+    // gun can stick through a thin garden wall, and then the shot would start
+    // on the far side. The ray never hits the player (see castRay()).
+    const Vec2 from = playerPosition_;
+    Shot shot{.from = from,
+              .to = {from.x + (direction.x * kSmgRange), from.y + (direction.y * kSmgRange)}};
+    if (const std::optional<RayHit> hit = physics_.castRay(shot.from, shot.to)) {
+        shot.to = hit->point;
+        if (cars_.indexOf(hit->body)) {
+            shot.target = ShotTarget::Car;
+        } else if (pedestrians_ && pedestrians_->indexOf(hit->body)) {
+            shot.target = ShotTarget::Person;
+        } else {
+            shot.target = ShotTarget::Solid;
+        }
+    }
+    shots_.push_back(shot);
+
+    if (shotsFired_ > 0) {
+        lastShotGap_ = tick_ - lastShotTick_;
+    }
+    lastShotTick_ = tick_;
+    ++shotsFired_;
+}
+
+bool World::lineIsFree(Vec2 from, Vec2 to) const {
+    if (!isFinite(from) || !isFinite(to)) {
+        return false;
+    }
+    const std::optional<RayHit> hit = physics_.castRay(from, to);
+    if (!hit) {
+        return true;
+    }
+    // The ray stops at the edge of the first thing. That is fine only if it
+    // is the person who stands at `to`.
+    const std::optional<std::size_t> person =
+        pedestrians_ ? pedestrians_->indexOf(hit->body) : std::nullopt;
+    if (!person) {
+        return false;
+    }
+    const Vec2 at = pedestrians_->position(*person);
+    return std::hypot(to.x - at.x, to.y - at.y) <= kPedestrianRadius;
+}
+
+void World::checkGun(std::vector<std::string>& broken) const {
+    const bool ammoOk = weapon_.ammo >= 0 && weapon_.ammo <= kMaxAmmo;
+    if (!ammoOk || (!weapon_.hasGun && weapon_.ammo != 0)) {
+        broken.emplace_back("ammo is out of range");
+    }
+    if (lastShotGap_ && *lastShotGap_ < static_cast<std::uint64_t>(kShotSteps)) {
+        broken.emplace_back("the gun fires too fast");
+    }
+    if (shots_.empty()) {
+        return;
+    }
+    // Box2D said where each shot stopped. Ask the CollisionMap if that can be
+    // right: the two know the same solids, but they do not share any code.
+    // Written as "not within" on purpose: a NaN length is reported.
+    const auto throughSolid = [](const CollisionMap& solids, const Shot& shot) {
+        return !(solids.lengthInside(shot.from, shot.to) <= kShotSolidTolerance);
+    };
+    const bool anyThrough = std::ranges::any_of(shots_, [&](const Shot& shot) {
+        return solids_ ? throughSolid(*solids_, shot)
+                       : throughSolid(testSceneSolids(buildings_), shot);
+    });
+    if (anyThrough) {
+        broken.emplace_back("a shot goes through a solid");
+    }
+}
+
+} // namespace haganav::core

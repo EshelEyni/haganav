@@ -273,6 +273,7 @@ HeadlessReport runHeadless(World& world, std::uint64_t frames, const ExtraCheck&
     report.knockdowns = world.knockdowns();
     report.trafficContacts = world.trafficContactSteps();
     report.junctionTimeouts = world.junctionTimeouts();
+    report.shotsFired = world.shotsFired();
     report.finalCameraFocus = world.cameraFocus();
     report.finalPlayerPosition = world.playerPosition();
     report.finalCratePosition = world.cratePosition();
@@ -291,19 +292,19 @@ std::string toJson(const HeadlessReport& report) {
                                   ? std::format("[{},{}]", jsonNumber(report.finalCratePosition->x),
                                                 jsonNumber(report.finalCratePosition->y))
                                   : std::string("null");
-    return std::format(R"({{"ok":{},"frames_requested":{},"frames_run":{},)"
-                       R"("wall_contact_frames":{},"drive_frames":{},)"
-                       R"("pedestrians":{},"peak_pedestrians":{},)"
-                       R"("traffic_cars":{},"peak_traffic_cars":{},"knockdowns":{},)"
-                       R"("traffic_contacts":{},"junction_timeouts":{},)"
-                       R"("camera":[{},{}],"player":[{},{}],"crate":{},"violations":[{}]}})",
-                       report.ok, report.framesRequested, report.framesRun,
-                       report.wallContactFrames, report.driveFrames, report.pedestrians,
-                       report.peakPedestrians, report.trafficCars, report.peakTrafficCars,
-                       report.knockdowns, report.trafficContacts, report.junctionTimeouts,
-                       jsonNumber(report.finalCameraFocus.x), jsonNumber(report.finalCameraFocus.y),
-                       jsonNumber(report.finalPlayerPosition.x),
-                       jsonNumber(report.finalPlayerPosition.y), crate, violations);
+    return std::format(
+        R"({{"ok":{},"frames_requested":{},"frames_run":{},)"
+        R"("wall_contact_frames":{},"drive_frames":{},)"
+        R"("pedestrians":{},"peak_pedestrians":{},)"
+        R"("traffic_cars":{},"peak_traffic_cars":{},"knockdowns":{},)"
+        R"("traffic_contacts":{},"junction_timeouts":{},"shots_fired":{},)"
+        R"("camera":[{},{}],"player":[{},{}],"crate":{},"violations":[{}]}})",
+        report.ok, report.framesRequested, report.framesRun, report.wallContactFrames,
+        report.driveFrames, report.pedestrians, report.peakPedestrians, report.trafficCars,
+        report.peakTrafficCars, report.knockdowns, report.trafficContacts, report.junctionTimeouts,
+        report.shotsFired, jsonNumber(report.finalCameraFocus.x),
+        jsonNumber(report.finalCameraFocus.y), jsonNumber(report.finalPlayerPosition.x),
+        jsonNumber(report.finalPlayerPosition.y), crate, violations);
 }
 
 } // namespace haganav::core

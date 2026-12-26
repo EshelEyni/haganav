@@ -135,6 +135,15 @@ public:
     [[nodiscard]] bool overlapsBox(const TurnedBox& box,
                                    SolidFilter filter = SolidFilter::All) const;
 
+    // How many meters of the straight line from `from` to `to` lie inside a
+    // solid: a polygon, a circle, or outside the city bounds. Where solids
+    // overlap, each meter counts once. A line that only runs along an edge
+    // has about 0 m inside. NaN if a value is not finite.
+    // World::checkInvariants() uses it to check that no shot flew through a
+    // wall. Box2D found where the shot stopped, so this answer must not come
+    // from Box2D too.
+    [[nodiscard]] float lengthInside(Vec2 from, Vec2 to) const;
+
     [[nodiscard]] std::span<const SolidPolygon> polygons() const { return polygons_; }
     [[nodiscard]] std::span<const SolidCircle> circles() const { return circles_; }
     [[nodiscard]] Vec2 boundsMin() const { return boundsMin_; }

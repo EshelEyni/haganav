@@ -1,5 +1,6 @@
 #include "core/car.hpp"
 #include "core/cars.hpp"
+#include "core/combat/weapon.hpp"
 #include "core/headless.hpp"
 #include "core/map/city_map.hpp"
 #include "core/people/pedestrians.hpp"
@@ -107,11 +108,26 @@ TEST_CASE("the JSON summary has the key fields") {
     CHECK(json.find("\"traffic_cars\":0,\"peak_traffic_cars\":0,") != std::string::npos);
     // Nor knockdowns.
     CHECK(json.find("\"knockdowns\":0,") != std::string::npos);
+    // Nor shots: the script does not fire.
+    CHECK(json.find("\"shots_fired\":0,") != std::string::npos);
     CHECK(json.find("\"camera\":[") != std::string::npos);
     CHECK(json.find("\"player\":[") != std::string::npos);
     CHECK(json.find("\"crate\":[") != std::string::npos);
     CHECK(json.front() == '{');
     CHECK(json.back() == '}');
+}
+
+TEST_CASE("the report counts the shots that the player fired") {
+    World world;
+    world.giveWeapon(kAmmoPack);
+    InputState fire;
+    fire.fire = true;
+    world.update(fire);
+    // The world's tick is one ahead now, so the report is not ok. The count
+    // of the shots does not care.
+    const HeadlessReport report = runHeadless(world, 10);
+    CHECK(report.shotsFired == 1);
+    CHECK(toJson(report).find("\"shots_fired\":1,") != std::string::npos);
 }
 
 TEST_CASE("scripted input walks, runs, pushes, and sometimes zooms") {

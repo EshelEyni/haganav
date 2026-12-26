@@ -1,3 +1,4 @@
+#include "core/combat/weapon.hpp"
 #include "core/file_io.hpp"
 #include "core/headless.hpp"
 #include "core/map/city_map.hpp"
@@ -137,6 +138,9 @@ int run(int argc, char** argv) {
     }
     // The player first, so a camera that follows the player starts over it.
     placeStartPlayer(*world, options);
+    if (options.armed) {
+        world->giveWeapon(core::kMaxAmmo);
+    }
     placeStartCamera(*world, options);
 
     if (options.headless) {
