@@ -688,6 +688,23 @@ TEST_CASE("a scared person does not count on a crossing farther on") {
     CHECK(person.walker.link == 3);
 }
 
+TEST_CASE("a scared person looks past links that are only a few centimeters long") {
+    // They walk east into the node (0, 0), and the shot is behind them. Two very
+    // short links lead to a long street north. The ends of the short links are
+    // hardly farther from the shot, so only a look past them finds the way out.
+    std::vector<Vec2> nodes{
+        {-5.0F, 0.0F}, {0.0F, 0.0F}, {0.0F, 0.05F}, {0.0F, 0.1F}, {0.0F, 30.0F}};
+    std::vector<WalkLink> links{straightLink(nodes, 0, 1), straightLink(nodes, 1, 2),
+                                straightLink(nodes, 2, 3), straightLink(nodes, 3, 4)};
+    const WalkNetwork network(std::move(nodes), std::move(links));
+    Person person = personOn(network, 0, 4.0F, true);
+    person.step(network, heard({-10.0F, 0.0F}));
+    for (int i = 0; i < 2 * kStepsPerSecond; ++i) {
+        person.step(network);
+    }
+    CHECK(person.walker.link == 3);
+}
+
 TEST_CASE("a scared person does not run for a few centimeters") {
     // The street north is 2 m long. Its end is only 0.2 m farther from the shot
     // than the node (0, 0). So they stand at the node.
@@ -701,6 +718,28 @@ TEST_CASE("a scared person does not run for a few centimeters") {
     }
     CHECK(person.walker.link == 0);
     CHECK(lengthOf(person.velocity) == doctest::Approx(0.0F));
+}
+
+TEST_CASE("a scared person does not cross a street for a few centimeters") {
+    // They already wait at a crossing when the shot comes from behind them. The
+    // other side is only 0.2 m farther from the shot. So they stay at the curb,
+    // even when the crossing is clear.
+    std::vector<Vec2> nodes{{-5.0F, 0.0F}, {0.0F, 0.0F}, {0.0F, 2.0F}};
+    std::vector<WalkLink> links{straightLink(nodes, 0, 1),
+                                straightLink(nodes, 1, 2, WalkLinkKind::Crossing)};
+    const WalkNetwork network(std::move(nodes), std::move(links));
+    Person person = personOn(network, 0, 4.0F, true);
+    WalkerSurroundings closed;
+    closed.crossingClear = false;
+    for (int i = 0; i < 2 * kStepsPerSecond; ++i) {
+        person.step(network, closed);
+    }
+    REQUIRE(person.walker.state == WalkerState::WaitToCross);
+    person.step(network, heard({-10.0F, 0.0F}));
+    for (int i = 0; i < 2 * kStepsPerSecond; ++i) {
+        person.step(network);
+        REQUIRE(person.walker.state == WalkerState::WaitToCross);
+    }
 }
 
 TEST_CASE("a scared person stays close to the network, also around corners") {
