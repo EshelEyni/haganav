@@ -748,22 +748,36 @@ void Traffic::judgeJunctions(const PhysicsWorld& physics, const Cars& cars,
         // The track starts half a car before the zone's edge, or at the
         // rear bumper once that is farther on.
         const float trackFrom = std::max(crossing.in - kCarHalfSize.x, car.rear);
+        const float trackTo = crossing.out + kCarHalfSize.x;
         const int topRank = zones_.zones()[at.zone].topRank;
-        // The car's line at a later zone of its group lies as far past its
-        // stop line as that zone's edge lies past the first zone's edge.
-        const float toZoneLine = car.toLine + (crossing.in - car.zones.front().crossing.in);
+        // From the front bumper to this zone's own line, along the path. It
+        // cannot come from `toLine`: the stop line of a car that waits for
+        // its turn to start a detour is right there (kDetourTurnLine), but
+        // the car may still be 20 m from the zone.
+        const float front = car.rear + (2.0F * kCarHalfSize.x);
+        const float toZoneLine = crossing.in - kStopLineGap - front;
+        const float heading = cars.heading(slot.car);
+        const Vec2 halfCar = scaled(Vec2{std::cos(heading), std::sin(heading)}, kCarHalfSize.x);
         zoneCars.push_back(
             {.car = slot.car,
              .fromEdge = zonePass.fromEdge,
-             .track = pathStretch(slot.agent->path, car.stations, trackFrom,
-                                  crossing.out + kCarHalfSize.x),
+             .track = pathStretch(slot.agent->path, car.stations, trackFrom, trackTo),
              .toLine = car.toLine,
+             .secondsToZone =
+                 secondsAlongPath(slot.agent->path, car.stations,
+                                  {.from = front, .to = front + toZoneLine}, car.speed),
              .speed = car.speed,
              .minor = zonePass.fromEdge && zones_.rankOf(*zonePass.fromEdge) < topRank,
              .asking = pass.asking,
              .committed = isCommitted(pass),
              .near = at.place == 0 || zones_.zones()[at.zone].noPassing() ||
                      nearZone(toZoneLine, car.speed),
+             // As of the last step. See "Queues" in junctions.hpp.
+             .waitsFor = slot.waitCar,
+             .rear = sub(cars.position(slot.car), halfCar),
+             .front = add(cars.position(slot.car), halfCar),
+             .ahead = pathStretch(slot.agent->path, car.stations, front, trackTo),
+             .later = car.groupZones().subspan(at.place + 1),
              .inside = car.rear >= trackFrom,
              .askedAt = pass.askedAt,
              .stoodAtLine = pass.stoodAtLine,
