@@ -12,6 +12,7 @@ add_library(haganav_core STATIC
     core/collision_map.cpp
     core/color_grade.cpp
     core/combat/cash.cpp
+    core/combat/fallen.cpp
     core/combat/health.cpp
     core/combat/weapon.cpp
     core/drawn_height.cpp

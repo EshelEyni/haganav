@@ -2,6 +2,7 @@
 
 #include "core/art/mulberry32.hpp"
 #include "core/collision_map.hpp"
+#include "core/combat/health.hpp"
 #include "core/math.hpp"
 #include "core/people/car_awareness.hpp"
 #include "core/people/pedestrian_size.hpp"
@@ -117,13 +118,15 @@ void Pedestrians::beforeStep(PhysicsWorld& physics, SpawnView view, const Blocke
             continue;
         }
         threatsNear(sources, slot.position, threats);
-        WalkerSurroundings around{.threats = threats, .knocked = slot.knocked};
+        WalkerSurroundings around{
+            .threats = threats, .knocked = slot.knocked, .danger = slot.danger};
         // Only a person who waits at a crossing asks if it is clear. The
         // test looks at every car, so the others skip it.
         if (slot.walker.state == WalkerState::WaitToCross) {
             around.crossingClear = crossingClear(slot.walker.link, lookout);
         }
         slot.knocked = false; // the brain hears of a knock once
+        slot.danger.reset();  // and of a shot
         slot.control = stepWalker(slot.walker, network_, slot.position, around, slot.rng, dt);
         slot.facing = slot.walker.facing;
         places.push_back(slot.position);
@@ -226,6 +229,52 @@ bool Pedestrians::crossingClear(std::size_t link, const Lookout& lookout) const 
     return !carComing(lookout.cars, *strip) && !(lookout.carTouches && lookout.carTouches(*strip));
 }
 
+void Pedestrians::harm(std::size_t i, float damage) {
+    // core:: is needed here. Inside the class, plain `harm` means this very
+    // function.
+    core::harm(slots_.at(i).health, damage);
+}
+
+void Pedestrians::hearShot(Vec2 shooter, std::optional<Vec2> hit) {
+    for (Slot& slot : slots_) {
+        if (!slot.active) {
+            continue;
+        }
+        if (distanceBetween(slot.position, shooter) <= kShotHeardRange ||
+            (hit && distanceBetween(slot.position, *hit) <= kHitHeardRange)) {
+            slot.danger = shooter;
+        }
+    }
+}
+
+void Pedestrians::kill(PhysicsWorld& physics, std::size_t i) {
+    Slot& slot = slots_.at(i);
+    if (!slot.active) {
+        return;
+    }
+    freeSlot(physics, slot);
+    ++kills_;
+}
+
+void Pedestrians::forgetPerson(Slot& slot) {
+    slot.control = {};
+    slot.motion = {};
+    slot.pushedStepsLeft = 0;
+    slot.knocked = false;
+    slot.knockStepsLeft = 0;
+    slot.playerHitStepsLeft = 0;
+    slot.health = {}; // full health
+    slot.danger.reset();
+}
+
+void Pedestrians::freeSlot(PhysicsWorld& physics, Slot& slot) {
+    // Turning the body off stops it too. Box2D keeps no speed for a body
+    // that is off.
+    physics.setEnabled(slot.body, false);
+    slot.active = false;
+    forgetPerson(slot);
+}
+
 void Pedestrians::despawn(PhysicsWorld& physics, const SpawnRing& ring, float viewRadius) {
     for (Slot& slot : slots_) {
         if (!slot.active) {
@@ -237,16 +286,7 @@ void Pedestrians::despawn(PhysicsWorld& physics, const SpawnRing& ring, float vi
             distanceBetween(slot.position, spawnCenter_) > viewRadius + kGaveUpViewMargin &&
             gaveUp(slot);
         if (tooFar || lostOutOfView) {
-            // Turning the body off stops it too. Box2D keeps no speed for a
-            // body that is off.
-            physics.setEnabled(slot.body, false);
-            slot.active = false;
-            slot.control = {};
-            slot.motion = {};
-            slot.pushedStepsLeft = 0;
-            slot.knocked = false;
-            slot.knockStepsLeft = 0;
-            slot.playerHitStepsLeft = 0;
+            freeSlot(physics, slot);
         }
     }
 }
@@ -299,12 +339,7 @@ void Pedestrians::spawn(PhysicsWorld& physics, float inner, float outer, const B
         slot.previousFacing = slot.facing;
         slot.walk = WalkState{};
         slot.previousWalk = slot.walk;
-        slot.control = {};
-        slot.motion = {};
-        slot.pushedStepsLeft = 0;
-        slot.knocked = false;
-        slot.knockStepsLeft = 0;
-        slot.playerHitStepsLeft = 0;
+        forgetPerson(slot);
     }
 }
 

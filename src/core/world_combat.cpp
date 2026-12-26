@@ -1,13 +1,17 @@
-// The part of World that deals with the gun. A class may spread its functions
-// over several .cpp files. The header still lists them all, and the linker
-// puts them together. world.cpp was long enough already.
+// The part of World that deals with the gun and the people it hits. A class
+// may spread its functions over several .cpp files. The header still lists
+// them all, and the linker puts them together. world.cpp was long enough
+// already.
 
 #include "core/collision_map.hpp"
+#include "core/combat/fallen.hpp"
+#include "core/combat/health.hpp"
 #include "core/combat/weapon.hpp"
 #include "core/fixed_timestep.hpp"
 #include "core/people/pedestrian_size.hpp"
 #include "core/physics_world.hpp"
 #include "core/player.hpp"
+#include "core/spawn_ring.hpp"
 #include "core/world.hpp"
 
 #include <algorithm>
@@ -114,21 +118,50 @@ void World::fireShot(Vec2 direction) {
               .to = {from.x + (direction.x * kSmgRange), from.y + (direction.y * kSmgRange)}};
     if (const std::optional<RayHit> hit = physics_.castRay(shot.from, shot.to)) {
         shot.to = hit->point;
-        if (cars_.indexOf(hit->body)) {
-            shot.target = ShotTarget::Car;
-        } else if (pedestrians_ && pedestrians_->indexOf(hit->body)) {
+        const std::optional<std::size_t> person =
+            pedestrians_ ? pedestrians_->indexOf(hit->body) : std::nullopt;
+        if (person) {
             shot.target = ShotTarget::Person;
+            pedestrians_->harm(*person, kBulletDamage);
+            ++peopleHit_;
+        } else if (cars_.indexOf(hit->body)) {
+            shot.target = ShotTarget::Car;
         } else {
             shot.target = ShotTarget::Solid;
         }
     }
     shots_.push_back(shot);
+    if (pedestrians_) {
+        // The person who was hit is right at the hit, so they hear it too.
+        const bool hitSomething = shot.target != ShotTarget::Nothing;
+        pedestrians_->hearShot(shot.from,
+                               hitSomething ? std::optional<Vec2>(shot.to) : std::nullopt);
+    }
 
     if (shotsFired_ > 0) {
         lastShotGap_ = tick_ - lastShotTick_;
     }
     lastShotTick_ = tick_;
     ++shotsFired_;
+}
+
+void World::removeDead() {
+    // First the ones who lay there before. So a new one always lies there for
+    // at least one step.
+    fallen_.step(cameraFocus_, viewRadius(cameraDistance_) + kFallenViewMargin);
+    if (!pedestrians_) {
+        return; // the test scene has no pedestrians
+    }
+    for (std::size_t i = 0; i < pedestrians_->count(); ++i) {
+        if (!pedestrians_->active(i) || !isOut(pedestrians_->health(i))) {
+            continue;
+        }
+        fallen_.add({.position = pedestrians_->position(i),
+                     .facing = pedestrians_->facing(i),
+                     .look = pedestrians_->look(i),
+                     .age = stepsFallen(pedestrians_->down(i))});
+        pedestrians_->kill(physics_, i);
+    }
 }
 
 bool World::lineIsFree(Vec2 from, Vec2 to) const {

@@ -1178,6 +1178,27 @@ TEST_CASE("the pedestrian rules catch a broken pedestrian") {
         world.placePedestrian(i, {world.areaMax().x + 10.0F, 0.0F});
         CHECK(reports(world.checkInvariants(), person + " is outside the area or not finite"));
     }
+    SUBCASE("dead, or with health that cannot be") {
+        const auto withHealth = [&world, i](float points) {
+            world.setPedestrianHealth(i, Health{.points = points});
+            return world.checkInvariants();
+        };
+        const std::string rule = person + " is dead but still walks";
+        CHECK(withHealth(0.5F).empty());
+        CHECK(withHealth(kMaxHealth).empty());
+        CHECK(reports(withHealth(0.0F), rule));
+        CHECK(reports(withHealth(-1.0F), rule));
+        CHECK(reports(withHealth(kMaxHealth + 1.0F), rule));
+        CHECK(reports(withHealth(std::nanf("")), rule));
+    }
+    SUBCASE("dead, and lying outside the area") {
+        world.placePlayer({world.areaMax().x - 20.0F, 0.0F}); // so they are in view
+        world.placePedestrian(i, {world.areaMax().x + 10.0F, 0.0F});
+        world.setPedestrianHealth(i, Health{.points = 0.0F});
+        world.update(InputState{});
+        CHECK(
+            reports(world.checkInvariants(), "a fallen person is outside the area or not finite"));
+    }
     SUBCASE("under a car") {
         world.placePedestrian(i, world.carPosition(0));
         CHECK(reports(world.checkInvariants(), "a car sinks into " + person));

@@ -2,6 +2,9 @@
 #include "core/car.hpp"
 #include "core/cars.hpp"
 #include "core/collision_map.hpp"
+#include "core/combat/fallen.hpp"
+#include "core/combat/health.hpp"
+#include "core/combat/weapon.hpp"
 #include "core/fixed_timestep.hpp"
 #include "core/input.hpp"
 #include "core/map/city_map.hpp"
@@ -1396,6 +1399,42 @@ TEST_CASE("the player's car pushes a person into an AI car: that fails no rule")
     }
 }
 
+TEST_CASE("a person dies while the player's car pushes them into an AI car: no rule fails") {
+    // The hit of the test above, at 11 m/s. The person dies in the step in
+    // which they are deepest in the AI car's side.
+    const CityMap map = gridCity();
+    World world(map);
+    const PileUp scene = startPileUp(world, map);
+    const Vec2 at = besideCar(world, scene.ai, kCarHalfSize.y + kPedestrianRadius + 0.02F);
+    world.placePedestrian(scene.person, at);
+    const Vec2 left = leftOf(world, scene.ai);
+    const float back = kPedestrianRadius + 0.3F + kCarHalfSize.x;
+    aimCar(world, scene.car, {at.x + (left.x * back), at.y + (left.y * back)}, {-left.x, -left.y},
+           11.0F);
+    int step = 0;
+    while (depthInto(world, scene.ai, scene.person) <= kCarOverlapTolerance) {
+        REQUIRE(step < 2 * kSimHz);
+        REQUIRE(stepPileUp(world, scene, holdSpeed(world, 11.0F)).empty());
+        ++step;
+    }
+    const float down = world.pedestrianDown(scene.person);
+    REQUIRE(down > 0.0F); // the hit also knocked them down
+    world.setPedestrianHealth(scene.person, Health{.points = 0.0F});
+    REQUIRE(stepPileUp(world, scene, holdSpeed(world, 11.0F)).empty());
+    CHECK_FALSE(world.pedestrianActive(scene.person));
+    CHECK(world.kills() == 1);
+    REQUIRE(world.fallen().size() == 1);
+    // They were falling already. They fall on from there, and not from the
+    // start again.
+    CHECK(downAmount(world.fallen().front()) > down);
+    for (step = 0; step < 2 * kSimHz; ++step) {
+        const std::vector<std::string> broken = stepPileUp(world, scene, holdSpeed(world, 11.0F));
+        CAPTURE(step);
+        CAPTURE(broken);
+        REQUIRE(broken.empty());
+    }
+}
+
 TEST_CASE("the player's car throws a person into another car inside one step: no rule fails") {
     // A fast car can throw a person farther than kKnockTouchMargin away, all
     // inside one step (#283). They land deep in the car next to them, and
@@ -1658,4 +1697,232 @@ TEST_CASE("the player on foot cannot move a car through a person, nor a person t
         CHECK(pressSteps > 5 * kSimHz / 2);
         CHECK(moved < 0.01F);
     }
+}
+
+TEST_CASE("people within 30 m of the shooter or 10 m of the hit hear a shot, and nobody else") {
+    const CityMap map = gridCity();
+    PhysicsWorld physics;
+    Pedestrians people(physics, gridNetwork(map), map.city.boundsMin);
+    const Vec2 shooter{0.0F, 0.0F};
+    stepAlone(people, physics, shooter);
+    REQUIRE(people.activeCount() == kMaxPedestrians);
+    // Six people in a row to the east of the shooter, and everyone else far
+    // away. A shot hits something 45 m away.
+    const Vec2 hit{45.0F, 0.0F};
+    const std::array<float, 6> distances{5.0F, 29.9F, 30.1F, 34.9F, 35.1F, 54.9F};
+    for (std::size_t i = 0; i < people.count(); ++i) {
+        people.place(physics, i,
+                     i < distances.size() ? Vec2{distances.at(i), 0.0F} : Vec2{0.0F, 56.0F});
+    }
+    const auto whoFlees = [&people] {
+        std::vector<std::size_t> list;
+        for (std::size_t i = 0; i < people.count(); ++i) {
+            if (people.flees(i)) {
+                list.push_back(i);
+            }
+        }
+        return list;
+    };
+    SUBCASE("a shot that hit something") {
+        people.hearShot(shooter, hit);
+        CHECK(whoFlees().empty()); // the brains hear of it in the next step
+        stepAlone(people, physics, shooter);
+        CHECK(whoFlees() == std::vector<std::size_t>{0, 1, 4, 5});
+        // The person at 35.1 m stands between the shooter and the hit. They
+        // run away from the shooter, past the place of the hit.
+        for (int step = 0; step < 8 * kSimHz; ++step) {
+            people.hearShot(shooter, hit);
+            stepAlone(people, physics, shooter);
+        }
+        CHECK(people.position(4).x > hit.x);
+    }
+    SUBCASE("a shot that hit nothing") {
+        people.hearShot(shooter, std::nullopt);
+        stepAlone(people, physics, shooter);
+        CHECK(whoFlees() == std::vector<std::size_t>{0, 1});
+        // They heard it once. So they calm down after kFleeSeconds.
+        for (int step = 0; step <= static_cast<int>(kFleeSeconds * kSimHz); ++step) {
+            stepAlone(people, physics, shooter);
+        }
+        CHECK(whoFlees().empty());
+    }
+    SUBCASE("a new person in the slot of someone who heard a shot and died") {
+        people.hearShot(shooter, std::nullopt);
+        people.harm(0, kMaxHealth);
+        people.kill(physics, 0);
+        CHECK(people.kills() == 1);
+        people.kill(physics, 0); // the slot is free already: nothing happens
+        CHECK(people.kills() == 1);
+        for (int step = 0; step < 10 && !people.active(0); ++step) {
+            stepAlone(people, physics, shooter);
+        }
+        REQUIRE(people.active(0));
+        CHECK_FALSE(people.flees(0));
+        CHECK(people.health(0).points == kMaxHealth);
+    }
+    SUBCASE("no shot") {
+        stepAlone(people, physics, shooter);
+        CHECK(whoFlees().empty());
+    }
+}
+
+TEST_CASE("in a world, a hit 38 m away scares the people next to it, and a miss does not") {
+    bool hits = false;
+    SUBCASE("a car stops the shot") {
+        hits = true;
+    }
+    SUBCASE("the shot flies its whole range") {
+    }
+    World world(gridCity());
+    world.giveWeapon(kAmmoPack);
+    REQUIRE(stepQuiet(world, InputState{}).empty());
+    // The player shoots north along the street x = 0. A car stands across it,
+    // or beside it.
+    const std::size_t person = activePeople(world).front();
+    sendOthersAway(world, person);
+    const Vec2 player{0.0F, 50.0F};
+    world.placePlayer(player);
+    std::size_t car = 0;
+    while (world.carIsTraffic(car)) {
+        ++car;
+    }
+    world.placeCar(car, {hits ? 0.0F : 8.0F, player.y + 38.0F + kCarHalfSize.y}, 0.0F);
+    const Vec2 beside{-5.0F, player.y + 38.0F};
+    InputState fire;
+    fire.fire = true;
+    fire.aimPoint = Vec2{0.0F, player.y + 30.0F};
+    for (int step = 0; step < 30 && world.shotsFired() == 0; ++step) {
+        world.placePedestrian(person, beside);
+        REQUIRE_FALSE(world.pedestrianFlees(person));
+        world.update(fire);
+    }
+    REQUIRE(world.shotsFired() == 1);
+    REQUIRE(world.shots().back().target == (hits ? ShotTarget::Car : ShotTarget::Nothing));
+    world.update(InputState{});
+    CHECK(world.pedestrianFlees(person) == hits);
+}
+
+TEST_CASE("the player shoots for 10 s: people near run away, with clean invariants") {
+    const CityMap map = gridCity();
+    World world(map);
+    world.giveWeapon(kMaxAmmo);
+    REQUIRE(stepQuiet(world, InputState{}).empty());
+    const Vec2 shooter = world.playerPosition();
+    std::vector<std::size_t> near;
+    for (const std::size_t i : activePeople(world)) {
+        if (distanceBetween(world.pedestrianPosition(i), shooter) < 20.0F) {
+            near.push_back(i);
+        }
+    }
+    REQUIRE_FALSE(near.empty());
+    InputState fire;
+    fire.fire = true; // the way the player faces: along the street, to the east
+    float fastest = 0.0F;
+    for (int step = 0; step < 10 * kSimHz; ++step) {
+        const std::vector<std::string> broken = stepQuiet(world, fire);
+        CAPTURE(step);
+        CAPTURE(broken);
+        REQUIRE(broken.empty());
+        for (const std::size_t i : activePeople(world)) {
+            if (world.pedestrianFlees(i)) {
+                fastest = std::max(fastest, distanceBetween(world.previousPedestrianPosition(i),
+                                                            world.pedestrianPosition(i)) /
+                                                kStep);
+            }
+        }
+    }
+    CHECK(world.shotsFired() == 100);
+    CHECK(fastest > kFleeSpeed - 0.1F);
+    for (const std::size_t i : near) {
+        CAPTURE(i);
+        CHECK(distanceBetween(world.pedestrianPosition(i), shooter) > 30.0F);
+    }
+}
+
+TEST_CASE("shots that nobody hears do not change what the people and the traffic do") {
+    const CityMap map = gridCity();
+    World quiet(map);
+    World loud(map);
+    loud.giveWeapon(kMaxAmmo);
+    // The middle of the empty block. The closest sidewalk is 46 m away.
+    const Vec2 middle{kEmptyBlock.x + (kBlock / 2.0F), kEmptyBlock.y + (kBlock / 2.0F)};
+    quiet.placePlayer(middle);
+    loud.placePlayer(middle);
+    InputState fire;
+    fire.fire = true;
+    fire.aimPoint = Vec2{middle.x + 10.0F, middle.y + 10.0F}; // toward a far corner of the block
+    for (int i = 0; i < 5 * kSimHz; ++i) {
+        quiet.update({});
+        loud.update(fire);
+    }
+    CHECK(loud.shotsFired() > 40);
+    REQUIRE(quiet.activePedestrianCount() > 0);
+    REQUIRE(quiet.activeTrafficCount() > 0);
+    // Exact == on purpose: the same numbers, bit for bit.
+    for (std::size_t i = 0; i < quiet.pedestrianCount(); ++i) {
+        CAPTURE(i);
+        CHECK(quiet.pedestrianActive(i) == loud.pedestrianActive(i));
+        CHECK(quiet.pedestrianPosition(i).x == loud.pedestrianPosition(i).x);
+        CHECK(quiet.pedestrianPosition(i).y == loud.pedestrianPosition(i).y);
+    }
+    for (std::size_t i = 0; i < quiet.carCount(); ++i) {
+        CAPTURE(i);
+        CHECK(quiet.carActive(i) == loud.carActive(i));
+        CHECK(quiet.carPosition(i).x == loud.carPosition(i).x);
+        CHECK(quiet.carPosition(i).y == loud.carPosition(i).y);
+    }
+}
+
+TEST_CASE("after 30 deaths the list of the fallen is full, and new people appear out of view") {
+    const CityMap map = gridCity();
+    World world(map);
+    REQUIRE(stepQuiet(world, InputState{}).empty());
+    const SpawnRing ring = pedestrianRing(world.cameraDistance());
+    const Vec2 camera = world.cameraFocus();
+    std::vector<bool> wasActive(world.pedestrianCount(), true);
+    // One step. The invariants also count the bodies. Then look where the new
+    // people stand.
+    const auto stepAndLook = [&] {
+        for (std::size_t i = 0; i < wasActive.size(); ++i) {
+            wasActive[i] = world.pedestrianActive(i);
+        }
+        const std::vector<std::string> broken = stepQuiet(world, InputState{});
+        CAPTURE(broken);
+        REQUIRE(broken.empty());
+        for (const std::size_t i : activePeople(world)) {
+            if (!wasActive[i]) {
+                const float distance = distanceBetween(world.pedestrianPosition(i), camera);
+                CHECK(distance >= ring.inner - 0.5F);
+                CHECK(distance <= ring.outer + 0.5F);
+                CHECK(world.pedestrianHealth(i).points == kMaxHealth);
+                CHECK_FALSE(world.pedestrianFlees(i));
+            }
+        }
+    };
+    for (int n = 0; n < 10; ++n) {
+        // Three people at once, on the open street north of the player.
+        const std::vector<std::size_t> people = activePeople(world);
+        for (std::size_t k = 0; k < 3; ++k) {
+            world.placePedestrian(
+                people[k], {static_cast<float>(2 * k) - 2.0F, 8.0F + static_cast<float>(2 * n)});
+            world.setPedestrianHealth(people[k], Health{.points = 0.0F});
+        }
+        stepAndLook();
+        for (std::size_t k = 0; k < 3; ++k) {
+            CHECK_FALSE(world.pedestrianActive(people[k]));
+        }
+    }
+    CHECK(world.kills() == 30);
+    CHECK(world.fallen().size() == kMaxFallen);
+    for (int step = 0; step < kSimHz; ++step) {
+        stepAndLook();
+    }
+    CHECK(world.activePedestrianCount() == kMaxPedestrians); // the pool is full again
+    CHECK(world.fallen().size() == kMaxFallen);
+
+    // Nobody sees them any more once the player is far away.
+    world.placePlayer({300.0F, 0.0F});
+    REQUIRE(stepQuiet(world, InputState{}).empty());
+    CHECK(world.fallen().empty());
+    CHECK(world.kills() == 30);
 }

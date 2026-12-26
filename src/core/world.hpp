@@ -4,6 +4,8 @@
 #include "core/camera_rig.hpp"
 #include "core/cars.hpp"
 #include "core/collision_map.hpp"
+#include "core/combat/fallen.hpp"
+#include "core/combat/health.hpp"
 #include "core/combat/weapon.hpp"
 #include "core/fixed_timestep.hpp"
 #include "core/input.hpp"
@@ -59,7 +61,7 @@ inline constexpr Vec2 kTestPlayerStart{0.0F, 0.0F};
 inline constexpr float kSolidOverlapTolerance = 0.05F;
 
 // The gun's random numbers start from this seed. The gun has its own stream,
-// so a shot never changes what the people or the traffic do next.
+// so a shot that nobody hears never changes what the people or the traffic do.
 inline constexpr std::uint32_t kWeaponSeed = 4;
 
 // A shot leaves only when the player faces the aim to within this angle, in
@@ -72,6 +74,10 @@ inline constexpr int kAimHoldSteps = kSimHz / 2;
 
 // How many steps a shot stays in World::shots(). The renderer draws it then.
 inline constexpr int kShotShownSteps = 3;
+
+// A dead person goes once they lie this far past the edge of the view. The
+// drawn figure is about 2.3 m long, so it is all out of view by then.
+inline constexpr float kFallenViewMargin = 5.0F; // meters
 
 // How much of a shot's path may lie inside a solid before checkInvariants()
 // complains, in meters. Box2D stops the shot and the CollisionMap measures
@@ -124,7 +130,8 @@ public:
     // city, AI cars and pedestrians far from the camera leave, new ones
     // appear, each AI car's agent drives it, and each person's brain picks
     // a velocity. Then physics moves everything. At the end of the step the
-    // player turns and fires, and the camera glides toward the player.
+    // player turns and fires, the dead leave the street, and the camera
+    // glides toward the player.
     // While the player drives, the camera looks a little ahead of the car
     // and rises as it speeds up (see "The driving camera" in camera_rig.hpp).
     // In free camera the move input pans the camera. The player gets no move
@@ -341,6 +348,24 @@ public:
         return pedestrians_ ? pedestrians_->knockdowns() : 0;
     }
 
+    // Each person starts with full health, and a bullet takes
+    // kBulletDamage. Someone with none left dies at the end of the step (see
+    // fallen()).
+    [[nodiscard]] const Health& pedestrianHealth(std::size_t i) const { return people().health(i); }
+    // True while the person runs away from a shot.
+    [[nodiscard]] bool pedestrianFlees(std::size_t i) const { return people().flees(i); }
+    // The dead people who still lie on the street, oldest first. They have no
+    // body in the physics world, so nothing bumps into them.
+    [[nodiscard]] std::span<const FallenPerson> fallen() const { return fallen_.all(); }
+    // How many shots hit a person, and how many people have died. One person
+    // can be hit several times. Always 0 in the test scene.
+    [[nodiscard]] std::uint64_t peopleHit() const { return peopleHit_; }
+    [[nodiscard]] std::uint64_t kills() const { return pedestrians_ ? pedestrians_->kills() : 0; }
+
+    // Replaces the health of pedestrian `i` (see Pedestrians::setHealth()).
+    // With 0 points they die at the end of the next step. Only tests use it.
+    void setPedestrianHealth(std::size_t i, const Health& health);
+
     // Moves active pedestrian `i` at once to `at`, standing still. Like
     // placePlayer(), it does not check for solids. The person then walks
     // back to the sidewalk. Tests use it.
@@ -519,7 +544,16 @@ private:
 
     // Fires one shot from the player's center along `direction` (length 1).
     // It only looks along the line. So it moves nothing and wakes nothing.
+    // A person in the way gets hurt, and everyone near hears the shot.
     void fireShot(Vec2 direction);
+
+    // After the last thing in a step that can hurt anyone: each person with
+    // no health left leaves the street, and lies in fallen_ instead. It must
+    // run after stepMovers(), because the traffic still has to see everyone
+    // who was there in the step. A person whom the player's car threw into an
+    // AI car gives that car an excuse, also if they die of it (see
+    // kPlayerHitExcuseSteps).
+    void removeDead();
 
     std::vector<Building> buildings_;
     PhysicsWorld physics_;
@@ -545,6 +579,8 @@ private:
     int aimHoldLeft_ = 0;
     std::vector<Shot> shots_;
     std::uint64_t shotsFired_ = 0;
+    std::uint64_t peopleHit_ = 0;
+    Fallen fallen_;
     // The step of the last shot, and how many steps before it the shot
     // before was. checkInvariants() checks the gap. World counts it on its
     // own, so a fault in the Weapon's own countdown shows up too.

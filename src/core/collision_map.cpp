@@ -246,19 +246,31 @@ struct Stretch {
     float end = 0.0F;
 };
 
+// A line this close to the edge of a solid only grazes it (see
+// CollisionMap::lengthInside()).
+constexpr float kGrazeWidth = 0.01F; // meters
+
 // `cuts` are the places where the line crosses a solid's outline. Between two
-// cuts, the line is all inside or all outside, so one point in the middle
-// tells which. Each piece that is inside goes into `stretches`.
+// cuts, the line is all inside or all outside, so its middle tells which.
+// The middle itself may lie right on the outline, and there the answer could be
+// either one. So this asks on both sides of the line, kGrazeWidth away. On an
+// outline, one of the two is outside. Each piece where both are inside goes
+// into `stretches`.
 template <class IsInside>
 void addPiecesInside(const Line& line, std::vector<float> cuts, IsInside isInside,
                      std::vector<Stretch>& stretches) {
     cuts.push_back(0.0F);
     cuts.push_back(line.length);
     std::ranges::sort(cuts);
+    const Vec2 toSide = scaled(leftOf(line.along), kGrazeWidth);
     for (std::size_t i = 0; i + 1 < cuts.size(); ++i) {
         const float begin = std::clamp(cuts[i], 0.0F, line.length);
         const float end = std::clamp(cuts[i + 1], 0.0F, line.length);
-        if (end > begin && isInside(line.at((begin + end) / 2.0F))) {
+        if (!(end > begin)) {
+            continue;
+        }
+        const Vec2 middle = line.at((begin + end) / 2.0F);
+        if (isInside(add(middle, toSide)) && isInside(sub(middle, toSide))) {
             stretches.push_back({begin, end});
         }
     }
@@ -595,16 +607,19 @@ float CollisionMap::lengthInside(Vec2 from, Vec2 to) const {
     std::vector<Stretch> stretches;
 
     // The city edge: everything outside the bounds is solid. The line can
-    // cross it only at the four lines that the bounds lie on. A division by
-    // zero gives infinity or NaN: such a line never crosses that side.
+    // cross it only at the four lines that the bounds lie on. It crosses one
+    // if its two ends lie on different sides. Then a and b differ, so the
+    // division below is never by zero.
     std::vector<float> cuts;
-    for (const float cut :
-         {(boundsMin_.x - from.x) / line.along.x, (boundsMax_.x - from.x) / line.along.x,
-          (boundsMin_.y - from.y) / line.along.y, (boundsMax_.y - from.y) / line.along.y}) {
-        if (std::isfinite(cut)) {
-            cuts.push_back(cut);
+    const auto cutAt = [&cuts, length](float a, float b, float side) {
+        if ((a < side) != (b < side)) {
+            cuts.push_back((side - a) / (b - a) * length);
         }
-    }
+    };
+    cutAt(from.x, to.x, boundsMin_.x);
+    cutAt(from.x, to.x, boundsMax_.x);
+    cutAt(from.y, to.y, boundsMin_.y);
+    cutAt(from.y, to.y, boundsMax_.y);
     const GrowingBox city{boundsMin_, boundsMax_};
     addPiecesInside(
         line, std::move(cuts), [&city](Vec2 p) { return !city.contains(p); }, stretches);

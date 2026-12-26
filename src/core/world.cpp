@@ -268,12 +268,19 @@ std::size_t World::activeTrafficCount() const {
 }
 
 void World::placePedestrian(std::size_t i, Vec2 at) {
-    // people() is const. This is the one place that changes a pedestrian
-    // from outside, so it checks the pool itself.
+    // people() is const. This function and the next one change a pedestrian
+    // from outside, so they check the pool themselves.
     if (!pedestrians_) {
         throw std::out_of_range("the test scene has no pedestrians");
     }
     pedestrians_->place(physics_, i, at);
+}
+
+void World::setPedestrianHealth(std::size_t i, const Health& health) {
+    if (!pedestrians_) {
+        throw std::out_of_range("the test scene has no pedestrians");
+    }
+    pedestrians_->setHealth(i, health);
 }
 
 const Pedestrians& World::people() const {
@@ -359,6 +366,7 @@ void World::update(const InputState& input) {
         stepMovers(input.move, input.run, input.drive);
     }
     turnAndFire(input);
+    removeDead();
 
     // The driven car's velocity after the step. On foot and in free camera
     // it counts as zero. The camera then aims right at the player, and the
@@ -895,6 +903,12 @@ void World::checkPedestrians(std::vector<std::string>& broken) const {
         if (people.pastDespawn(i)) {
             report(i, "is past the despawn ring");
         }
+        // NaN fails both compares, so broken health is reported too.
+        const float health = people.health(i).points;
+        const bool alive = health > 0.0F && health <= kMaxHealth;
+        if (!alive) {
+            report(i, "is dead but still walks");
+        }
     }
     // The same rule as for the player: no car may sink into a person. A
     // city has thousands of cars, so all the people are checked in one pass
@@ -991,6 +1005,10 @@ std::vector<std::string> World::checkInvariants() const {
     checkTraffic(broken);
     checkPedestrians(broken);
     checkGun(broken);
+    if (const std::optional<std::string_view> problem =
+            fallenProblem(fallen_.all(), areaMin_, areaMax_)) {
+        broken.emplace_back(*problem);
+    }
     // Test scene: every building plus four walls plus the crate.
     // City: one static body holds every solid shape, and one body for each
     // pedestrian slot.

@@ -46,6 +46,10 @@ struct HeadlessReport {
     std::uint64_t junctionTimeouts = 0;
     // How many shots the player fired in the run (see World::shotsFired()).
     std::uint64_t shotsFired = 0;
+    // How many of them hit a person, and how many people died (see
+    // World::peopleHit() and World::kills()). The test scene has no people.
+    std::uint64_t peopleHit = 0;
+    std::uint64_t kills = 0;
     Vec2 finalCameraFocus;
     Vec2 finalPlayerPosition;
     std::optional<Vec2> finalCratePosition; // empty in city mode

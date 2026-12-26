@@ -1,4 +1,5 @@
 #include "core/car.hpp"
+#include "core/combat/health.hpp"
 #include "core/combat/weapon.hpp"
 #include "core/fixed_timestep.hpp"
 #include "core/map/city_map.hpp"
@@ -323,7 +324,9 @@ TEST_CASE("the player faces the aim for half a second after the last shot, and c
         REQUIRE(world.playerFacing() == doctest::Approx(0.0F));
     }
     CHECK(world.playerPosition().x < -2.0F); // walked backward meanwhile
-    // Then the player turns the way they walk.
+    // In the very next step the player starts to turn the way they walk.
+    world.update(west);
+    CHECK(angleBetween(world.playerFacing(), 0.0F) > 0.1F);
     for (int i = 0; i < 20; ++i) {
         world.update(west);
     }
@@ -386,8 +389,13 @@ TEST_CASE("there is no shot in a car, and the gun works again outside it") {
     REQUIRE(world.playerCar() == kNearCar);
 
     const float heading = world.playerFacing();
+    // The keys that drive also hold a walking direction. It must not turn the
+    // player either.
+    InputState drive = fireAt({50.0F, 0.0F});
+    drive.move = {1.0F, 0.0F};
     for (int i = 0; i < kSimHz; ++i) {
-        world.update(fireAt({50.0F, 0.0F}));
+        world.update(drive);
+        REQUIRE(world.playerFacing() == heading);
     }
     CHECK(world.shotsFired() == 0);
     CHECK(world.weapon().ammo == kAmmoPack);
@@ -397,6 +405,64 @@ TEST_CASE("there is no shot in a car, and the gun works again outside it") {
     world.update(press);
     REQUIRE_FALSE(world.playerCar());
     shootOnce(world, {50.0F, 0.0F});
+}
+
+TEST_CASE("the gun rests while the player sits in a car") {
+    World world;
+    world.giveWeapon(kAmmoPack);
+    const Vec2 car = world.carPosition(kNearCar);
+    world.placePlayer({car.x + kCarHalfSize.y + 1.0F, car.y});
+    shootOnce(world, {50.0F, 0.0F});
+    InputState press;
+    press.enterExit = true;
+    world.update(press);
+    REQUIRE(world.playerCar() == kNearCar);
+    REQUIRE(world.weapon().stepsUntilShot > 0);
+    REQUIRE(world.weapon().spread > kMinSpread);
+    for (int i = 0; i < kSpreadRestSteps; ++i) {
+        world.update({});
+    }
+    CHECK(world.weapon().stepsUntilShot == 0);
+    CHECK(world.weapon().spread == doctest::Approx(kMinSpread));
+}
+
+TEST_CASE("a shot starts where the running player is at the end of the step") {
+    World world;
+    world.giveWeapon(kAmmoPack);
+    InputState input = fireAt({50.0F, 0.0F});
+    input.move = {0.0F, 1.0F};
+    input.run = true;
+    for (int i = 0; i < 3 * kShotSteps; ++i) {
+        const std::uint64_t before = world.shotsFired();
+        world.update(input);
+        if (world.shotsFired() > before) {
+            CHECK(world.shots().back().from.x == world.playerPosition().x);
+            CHECK(world.shots().back().from.y == world.playerPosition().y);
+        }
+    }
+    CHECK(world.shotsFired() == 3);
+    CHECK(distanceBetween(world.previousPlayerPosition(), world.playerPosition()) > 0.1F);
+}
+
+TEST_CASE("the player shoots across due west without a wait") {
+    // Angles jump from pi to -pi at due west. So -2.8 and 3.1 look far apart
+    // as numbers, but they are only 0.38 radians apart.
+    World world;
+    world.giveWeapon(kAmmoPack);
+    const auto pointAt = [&world](float angle) {
+        const Vec2 at = world.playerPosition();
+        return Vec2{at.x + (30.0F * std::cos(angle)), at.y + (30.0F * std::sin(angle))};
+    };
+    shootOnce(world, pointAt(-2.8F));
+    for (int i = 0; i < kShotSteps; ++i) {
+        world.update({});
+    }
+    REQUIRE(world.playerFacing() == doctest::Approx(-2.8F));
+    // One step turns the player by 0.2. The last 0.18 are within
+    // kFireFacingSlack, so the shot leaves in this step.
+    world.update(fireAt(pointAt(3.1F)));
+    CHECK(world.playerFacing() == doctest::Approx(-3.0F).epsilon(0.001));
+    CHECK(world.shotsFired() == 2);
 }
 
 TEST_CASE("there is no shot in free camera, and the player does not turn") {
@@ -414,30 +480,58 @@ TEST_CASE("there is no shot in free camera, and the player does not turn") {
     shootOnce(world, {0.0F, 50.0F});
 }
 
-TEST_CASE("shots do not change what the people and the traffic do") {
-    const CityMap map = sampleMap();
-    World quiet(map);
-    World loud(map);
-    loud.giveWeapon(kMaxAmmo);
-    for (int i = 0; i < 5 * kSimHz; ++i) {
-        quiet.update({});
-        loud.update(fireAt({0.0F, 60.0F}));
+TEST_CASE("three bullets kill a person, and two do not") {
+    World world(sampleMap());
+    world.giveWeapon(kAmmoPack);
+    world.update({}); // the first step fills the streets
+    const std::optional<std::size_t> person = somePerson(world);
+    REQUIRE(person);
+    const std::uint32_t look = world.pedestrianLook(*person);
+    const std::size_t others = world.activePedestrianCount() - 1;
+    // An open spot, far from every sidewalk.
+    const Vec2 spot{60.0F, 40.0F};
+    world.placePedestrian(*person, spot);
+    world.placePlayer({spot.x - 3.0F, spot.y});
+
+    for (int bullet = 1; bullet <= 2; ++bullet) {
+        CAPTURE(bullet);
+        const Shot shot = shootOnce(world, world.pedestrianPosition(*person));
+        REQUIRE(shot.target == ShotTarget::Person);
+        CHECK(world.pedestrianActive(*person));
+        CHECK(world.pedestrianHealth(*person).points ==
+              kMaxHealth - (static_cast<float>(bullet) * kBulletDamage));
+        CHECK(world.peopleHit() == static_cast<std::uint64_t>(bullet));
     }
-    CHECK(loud.shotsFired() > 40);
-    REQUIRE(quiet.activePedestrianCount() > 0);
-    // Exact == on purpose: the same numbers, bit for bit.
-    for (std::size_t i = 0; i < quiet.pedestrianCount(); ++i) {
-        CAPTURE(i);
-        CHECK(quiet.pedestrianActive(i) == loud.pedestrianActive(i));
-        CHECK(quiet.pedestrianPosition(i).x == loud.pedestrianPosition(i).x);
-        CHECK(quiet.pedestrianPosition(i).y == loud.pedestrianPosition(i).y);
-    }
-    for (std::size_t i = 0; i < quiet.carCount(); ++i) {
-        CAPTURE(i);
-        CHECK(quiet.carActive(i) == loud.carActive(i));
-        CHECK(quiet.carPosition(i).x == loud.carPosition(i).x);
-        CHECK(quiet.carPosition(i).y == loud.carPosition(i).y);
-    }
+    CHECK(world.kills() == 0);
+    CHECK(world.fallen().empty());
+    CHECK(world.pedestrianFlees(*person)); // the ones who were hit run too
+    // The health does not come back.
+    world.update({});
+    CHECK(world.pedestrianHealth(*person).points == kMaxHealth - (2.0F * kBulletDamage));
+
+    const Shot shot = shootOnce(world, world.pedestrianPosition(*person));
+    REQUIRE(shot.target == ShotTarget::Person);
+    // Dead in the same step: the slot is free, and they lie where they stood.
+    CHECK_FALSE(world.pedestrianActive(*person));
+    CHECK(world.activePedestrianCount() == others);
+    CHECK(world.peopleHit() == 3);
+    CHECK(world.kills() == 1);
+    REQUIRE(world.fallen().size() == 1);
+    const FallenPerson fallen = world.fallen().front();
+    CHECK(distanceBetween(fallen.position, shot.to) ==
+          doctest::Approx(kPedestrianRadius).epsilon(0.02));
+    CHECK(fallen.position.x == world.pedestrianPosition(*person).x);
+    CHECK(fallen.position.y == world.pedestrianPosition(*person).y);
+    CHECK(fallen.facing == world.pedestrianFacing(*person));
+    CHECK(fallen.look == look);
+    CHECK(fallen.age == 0);
+    CHECK_FALSE(reports(world.checkInvariants(), "physics body count does not match the scene"));
+
+    // Nothing is left to hit: the next shot flies over the spot. The line is
+    // free, and the player can walk there.
+    CHECK(world.lineIsFree(world.playerPosition(), {fallen.position.x + 2.0F, fallen.position.y}));
+    CHECK(shootOnce(world, fallen.position).target != ShotTarget::Person);
+    CHECK(world.fallen().front().age > 0);
 }
 
 TEST_CASE("lineIsFree sees solids, cars and people, but not the person at the end") {

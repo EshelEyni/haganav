@@ -109,7 +109,7 @@ TEST_CASE("the JSON summary has the key fields") {
     // Nor knockdowns.
     CHECK(json.find("\"knockdowns\":0,") != std::string::npos);
     // Nor shots: the script does not fire.
-    CHECK(json.find("\"shots_fired\":0,") != std::string::npos);
+    CHECK(json.find("\"shots_fired\":0,\"people_hit\":0,\"kills\":0,") != std::string::npos);
     CHECK(json.find("\"camera\":[") != std::string::npos);
     CHECK(json.find("\"player\":[") != std::string::npos);
     CHECK(json.find("\"crate\":[") != std::string::npos);
@@ -128,6 +128,34 @@ TEST_CASE("the report counts the shots that the player fired") {
     const HeadlessReport report = runHeadless(world, 10);
     CHECK(report.shotsFired == 1);
     CHECK(toJson(report).find("\"shots_fired\":1,") != std::string::npos);
+}
+
+TEST_CASE("the report counts the people who were hit and killed") {
+    HeadlessReport report;
+    report.peopleHit = 5;
+    report.kills = 2;
+    CHECK(toJson(report).find("\"people_hit\":5,\"kills\":2,") != std::string::npos);
+
+    World world(sampleMap());
+    world.giveWeapon(kAmmoPack);
+    world.update(InputState{});
+    std::size_t person = 0;
+    while (!world.pedestrianActive(person)) {
+        ++person;
+    }
+    // Two meters east of the player, on open ground. The player faces east.
+    world.placePlayer({60.0F, 40.0F});
+    world.placePedestrian(person, {62.0F, 40.0F});
+    InputState fire;
+    fire.fire = true;
+    world.update(fire);
+    REQUIRE(world.shots().back().target == ShotTarget::Person);
+    world.setPedestrianHealth(person, Health{.points = 0.0F});
+    const HeadlessReport run = runHeadless(world, 0);
+    CHECK(run.peopleHit == 1);
+    CHECK(run.kills == 0);
+    world.update(InputState{});
+    CHECK(runHeadless(world, 0).kills == 1);
 }
 
 TEST_CASE("scripted input walks, runs, pushes, and sometimes zooms") {
