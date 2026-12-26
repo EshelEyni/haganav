@@ -196,6 +196,7 @@ World::World(const CityMap& map, const CityProps& props)
     }
     addPlayer(start.value_or(center));
     weaponSpots_ = placeWeaponSpots(map, citySolids, playerPosition_, kWeaponSpotSeed);
+    clinicSpots_ = findClinicSpots(map, citySolids, playerPosition_);
 
     // The pedestrians come last, so the bodies before them keep the ids
     // they had before pedestrians existed. Like the traffic pool, they wait
@@ -339,6 +340,9 @@ void World::addPlayer(Vec2 start) {
 }
 
 void World::update(const InputState& input) {
+    if (playerDownSteps_ && *playerDownSteps_ >= kPlayerDownSteps) {
+        wakeAtClinic(); // before all else, so the whole step sees the new place
+    }
     previousCameraFocus_ = cameraFocus_;
     previousCameraDistance_ = cameraDistance_;
     previousCratePosition_ = cratePosition().value_or(Vec2{});
@@ -696,13 +700,15 @@ void World::getOut(std::size_t car) {
     previousPlayerFacing_ = heading;
 }
 
-std::optional<Vec2> World::findExitSpot(std::size_t i) const {
+bool World::spotTaken(Vec2 p) const {
     // A person on the spot counts too. Box2D would push them apart, and
     // the player would land on top of someone.
-    const auto blocked = [this](Vec2 p) {
-        return touchesSolid(p, kSpawnClearance) || touchesCar(p, kSpawnClearance) ||
-               (pedestrians_ && pedestrians_->touches(p, kSpawnClearance));
-    };
+    return touchesSolid(p, kSpawnClearance) || touchesCar(p, kSpawnClearance) ||
+           (pedestrians_ && pedestrians_->touches(p, kSpawnClearance));
+}
+
+std::optional<Vec2> World::findExitSpot(std::size_t i) const {
+    const auto blocked = [this](Vec2 p) { return spotTaken(p); };
     const std::array<Vec2, 2> doors =
         exitSpots(TurnedBox{cars_.position(i), kCarHalfSize, cars_.heading(i)}, kSpawnClearance);
     for (const Vec2 door : doors) {

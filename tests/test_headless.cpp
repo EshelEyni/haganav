@@ -1,5 +1,6 @@
 #include "core/car.hpp"
 #include "core/cars.hpp"
+#include "core/combat/cash.hpp"
 #include "core/combat/weapon.hpp"
 #include "core/headless.hpp"
 #include "core/map/city_map.hpp"
@@ -130,7 +131,8 @@ TEST_CASE("the JSON summary has the key fields") {
     CHECK(json.find("\"knockdowns\":0,") != std::string::npos);
     // Nor shots: the script fires only in the last part of the cycle.
     CHECK(json.find("\"shots_fired\":0,\"people_hit\":0,\"kills\":0,\"kills_by_ai_cars\":0,"
-                    "\"cash\":200,\"player_health\":100.000,") != std::string::npos);
+                    "\"cash\":200,\"player_health\":100.000,\"clinic_visits\":0,") !=
+          std::string::npos);
     CHECK(json.find("\"camera\":[") != std::string::npos);
     CHECK(json.find("\"player\":[") != std::string::npos);
     CHECK(json.find("\"crate\":[") != std::string::npos);
@@ -224,6 +226,35 @@ TEST_CASE("the report holds the player's health at the end") {
     CHECK(report.ok);
     CHECK(report.playerHealth == 40.0F);
     CHECK(toJson(report).find("\"player_health\":40.000,") != std::string::npos);
+}
+
+TEST_CASE("a player who starts with 1 health visits the clinic, and the run is ok") {
+    // The player heals before the script's first crash, so a run like CI's
+    // often has no visit. Here a car hits the player in the first step. The
+    // rest of the cycle then runs from the clinic: walls, a car and the gun.
+    CityMap map = sampleMap();
+    // In a house, as most real clinics are. So the script finds a wall there.
+    map.places.push_back(MapPlace{.osmId = 1, .kind = PlaceKind::Clinic, .point = {-20.0F, 15.0F}});
+    const auto run = [](World& world) {
+        const Vec2 player = world.playerPosition();
+        const float away = kCarHalfSize.x + kPlayerRadius + 0.05F;
+        world.placeCar(kNearCar, {player.x - away, player.y}, 0.0F, {10.0F, 0.0F});
+        world.setPlayerHealth({.points = 1.0F});
+        const HeadlessReport report = runHeadless(world, kScriptCycleFrames);
+        CHECK(report.violations == std::vector<std::string>{});
+        CHECK(report.ok);
+        CHECK(report.clinicVisits >= 1);
+        CHECK(report.cash < kStartCash);
+        CHECK(toJson(report).find("\"clinic_visits\":0") == std::string::npos);
+    };
+    SUBCASE("a city") {
+        World world(map);
+        run(world);
+    }
+    SUBCASE("the test scene") {
+        World world;
+        run(world);
+    }
 }
 
 TEST_CASE("scripted input walks, runs, pushes, and sometimes zooms") {

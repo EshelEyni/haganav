@@ -57,8 +57,9 @@ inline constexpr std::uint32_t kPedestrianSeed = 3;
 inline constexpr std::size_t kMaxSpawnsPerStep = 2;
 
 // On the first step the pool fills up at once, as close as this to the
-// camera. The sidewalks are then not empty at the start. It takes up to
-// kFirstFillTries tries: a try can miss, and the rest fill in later steps.
+// camera. The sidewalks are then not empty at the start. The same happens
+// after refill(). It takes up to kFirstFillTries tries: a try can miss, and
+// the rest fill in later steps.
 inline constexpr float kFirstFillInner = 15.0F; // meters
 inline constexpr std::size_t kFirstFillTries = 2 * kMaxPedestrians;
 
@@ -209,10 +210,17 @@ public:
     // who waits at a crossing sees it clear when no car touches its strip
     // (`lookout.carTouches`) and none is coming (carComing()). A person
     // that afterStep() found knocked down falls.
-    // On the first call the pool fills up at once, from kFirstFillInner
-    // out. Later calls add at most kMaxSpawnsPerStep people.
+    // On the first call, and on the first one after refill(), the pool fills
+    // up at once, from kFirstFillInner out. Other calls add at most
+    // kMaxSpawnsPerStep people.
     void beforeStep(PhysicsWorld& physics, SpawnView view, const Blocked& blocked,
                     const LimitMoves& limit, const Lookout& lookout, float dt);
+
+    // Makes the next beforeStep() fill the pool at once, as the very first one
+    // did. The world calls it when the camera jumps to another part of the
+    // city. New people may then appear in view, so use it only when the
+    // player cannot see the street.
+    void refill() { filled_ = false; }
 
     // Call it just after the physics step. It reads where each active body
     // went, moves the walk cycles on, and notes who was pushed.
@@ -374,7 +382,7 @@ private:
     std::vector<Slot> slots_;
     // Picks where people appear and who they are.
     Mulberry32 rng_{kPedestrianSeed};
-    bool filled_ = false; // true once the first step filled the pool
+    bool filled_ = false; // true once a step filled the pool (see refill())
     std::uint64_t knockdowns_ = 0;
     std::uint64_t kills_ = 0;
     std::uint64_t killsByAiCars_ = 0;

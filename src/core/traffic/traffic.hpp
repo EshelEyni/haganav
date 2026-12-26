@@ -79,8 +79,9 @@ inline constexpr float kTrafficSpawnPlayerGap = 15.0F; // meters
 inline constexpr Vec2 kTrafficSpawnBoxMargin{1.0F, 0.1F}; // meters: at each end, at each side
 
 // On the first step the pool fills up at once, as close as this to the
-// camera. The streets are then not empty at the start. A try can miss, so
-// it allows two tries for each car. Later steps add at most one car.
+// camera. The streets are then not empty at the start. The same happens after
+// refill(). A try can miss, so it allows two tries for each car. Other steps
+// add at most one car.
 inline constexpr float kTrafficFirstFillInner = 15.0F; // meters
 inline constexpr std::size_t kTrafficFirstFillTries = 2 * kMaxTrafficCars;
 
@@ -476,8 +477,9 @@ public:
     // - It removes each AI car farther than the despawn distance from
     //   `view.center`, and each stranded or blocked one that is out of view.
     // - It adds new cars in the spawn ring (see the spawn rules above). On
-    //   the first call the pool fills up at once, from
-    //   kTrafficFirstFillInner out. Later calls add at most one car.
+    //   the first call, and on the first one after refill(), the pool fills
+    //   up at once, from kTrafficFirstFillInner out. Other calls add at most
+    //   one car.
     // - Each AI car's agent picks its pedals and wheel. Its stop distance
     //   keeps kStandstillGap to the nearest thing ahead (gap.hpp), or
     //   kDetourStandoff to a car that stands still for good. The input
@@ -492,6 +494,10 @@ public:
     void beforeStep(PhysicsWorld& physics, Cars& cars, SpawnView view,
                     const TrafficSurroundings& around, const SolidTest& touchesSolid,
                     std::vector<Cars::Driver>& drivers);
+
+    // Makes the next beforeStep() fill the pool at once, as the very first one
+    // did (see Pedestrians::refill()).
+    void refill() { filled_ = false; }
 
     // Call it just after the physics step. It notes which AI cars touch
     // something (PhysicsWorld::touchesAnything()), and which ones that
@@ -937,7 +943,7 @@ private:
     std::uint64_t junctionTimeouts_ = 0;
     // Picks where cars appear, their colors and their agents' seeds.
     Mulberry32 rng_{kTrafficSeed};
-    bool filled_ = false; // true once the first step filled the pool
+    bool filled_ = false; // true once a step filled the pool (see refill())
     // The center and ring of the last spawn and despawn pass.
     Vec2 spawnCenter_;
     SpawnRing ring_;

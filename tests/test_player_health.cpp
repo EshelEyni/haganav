@@ -285,19 +285,20 @@ TEST_CASE("a player with no health lies still for 3 s, whatever the keys do") {
     CHECK(world.cash() == kStartCash);
     CHECK_FALSE(world.lastBuy());
 
-    // Then they stand up in the same place, and the keys work again.
-    play(world, {}, 1);
+    // They lie through the last step too. The step after that starts at the
+    // clinic, and there the keys work again.
+    play(world, keys, 1);
+    CHECK(world.playerDownSteps() == kPlayerDownSteps);
+    CHECK(distanceBetween(world.playerPosition(), at) < 0.001F);
+    InputState run;
+    run.move = {1.0F, 0.0F};
+    run.run = true;
+    play(world, run, 1);
     CHECK_FALSE(world.playerDown());
     CHECK(healthOf(world) == kMaxHealth);
-    CHECK(distanceBetween(world.playerPosition(), at) < 0.001F);
-    InputState buy;
-    buy.buy = true;
-    play(world, buy, 1);
-    CHECK(world.cash() == kStartCash - kAmmoPrice);
-    InputState press;
-    press.enterExit = true;
-    play(world, press, 1);
-    CHECK(world.playerCar() == kMyCar);
+    const Vec2 clinic = world.playerPosition();
+    play(world, run, kSimHz / 2);
+    CHECK(distanceBetween(world.playerPosition(), clinic) > 1.0F);
 }
 
 TEST_CASE("a click from before the fall fires nothing after it") {
@@ -309,12 +310,17 @@ TEST_CASE("a click from before the fall fires nothing after it") {
     click.aimPoint = Vec2{-20.0F, 0.0F};
     play(world, click, 1);
     world.setPlayerHealth({.points = 0.0F});
-    play(world, {}, kPlayerDownSteps + kSimHz);
-    CHECK_FALSE(world.playerDown());
+    play(world, {}, 1 + kPlayerDownSteps - 1); // fall and lie
+    play(world, click, 1);                     // another click, in the last step
+    play(world, {}, 1);                        // wake up
+    REQUIRE(world.clinicVisits() == 1);
+    // A new gun at once, while the click could still count.
+    world.giveWeapon(kAmmoPack);
+    play(world, {}, kSimHz);
     CHECK(world.shotsFired() == 0);
 }
 
-TEST_CASE("a player whose health runs out in a car brakes to a stop and stays in it") {
+TEST_CASE("a player whose health runs out in a car brakes to a stop") {
     World world;
     getIn(world);
     world.placeCar(kMyCar, {100.0F, -110.0F}, kNorth, {0.0F, kCarTopSpeed});
@@ -329,15 +335,12 @@ TEST_CASE("a player whose health runs out in a car brakes to a stop and stays in
     CHECK(speedOfCar(world, kMyCar) < 0.01F);
     CHECK(world.carPosition(kMyCar).x == doctest::Approx(100.0F).epsilon(0.001));
     const Vec2 stop = world.carPosition(kMyCar);
-    while (world.playerDown()) {
-        REQUIRE(*world.playerDownSteps() < kPlayerDownSteps);
+    while (*world.playerDownSteps() < kPlayerDownSteps) {
         play(world, everyKey({0.0F, 0.0F}), 1);
+        REQUIRE(world.playerDown());
     }
     CHECK(distanceBetween(world.carPosition(kMyCar), stop) < 0.01F); // it never reverses
     CHECK(world.playerCar() == kMyCar);
-    CHECK(healthOf(world) == kMaxHealth);
-    play(world, driving({.throttle = 1.0F}), kSimHz);
-    CHECK(speedOfCar(world, kMyCar) > 5.0F);
 }
 
 TEST_CASE("a crash can take the last health") {
@@ -431,7 +434,8 @@ TEST_CASE("an AI car knocks out the player on its lane, and then waits for them"
     CHECK(speedOfCar(world, *car) < 0.1F);
     play(world, {}, 5 * kSimHz);
     CHECK_FALSE(world.playerDown());
-    CHECK(healthOf(world) == kMaxHealth); // the car did not hurt them again
+    CHECK(world.clinicVisits() == 1);
+    CHECK(healthOf(world) == kMaxHealth);
 }
 
 TEST_CASE("player health out of range is reported") {

@@ -1,0 +1,438 @@
+#include "core/car.hpp"
+#include "core/collision_map.hpp"
+#include "core/combat/cash.hpp"
+#include "core/combat/clinic.hpp"
+#include "core/combat/health.hpp"
+#include "core/combat/weapon.hpp"
+#include "core/fixed_timestep.hpp"
+#include "core/map/city_map.hpp"
+#include "core/map/city_props.hpp"
+#include "core/map/garden_wall.hpp"
+#include "core/people/pedestrian_size.hpp"
+#include "core/player.hpp"
+#include "core/seek_route.hpp"
+#include "core/spawn.hpp"
+#include "core/world.hpp"
+
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <filesystem>
+#include <limits>
+#include <numbers>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+using namespace haganav::core;
+
+namespace {
+
+constexpr float kNorth = std::numbers::pi_v<float> / 2.0F;
+const std::string kWokeInSolid = "player woke up in a solid";
+
+float distanceBetween(Vec2 a, Vec2 b) {
+    return std::hypot(b.x - a.x, b.y - a.y);
+}
+
+bool samePoint(Vec2 a, Vec2 b) {
+    return a.x == b.x && a.y == b.y; // the same bits, not just close
+}
+
+bool reports(const std::vector<std::string>& broken, const std::string& rule) {
+    return std::ranges::find(broken, rule) != broken.end();
+}
+
+// Steps the world, and checks every rule after each step.
+void play(World& world, const InputState& input, int steps) {
+    for (int i = 0; i < steps; ++i) {
+        world.update(input);
+        REQUIRE(world.checkInvariants() == std::vector<std::string>{});
+    }
+}
+
+// The player's health runs out, and they lie down for the whole 3 s. The next
+// step wakes them up.
+void passOut(World& world) {
+    world.setPlayerHealth({.points = 0.0F});
+    play(world, {}, 1 + kPlayerDownSteps);
+    REQUIRE(world.playerDownSteps() == kPlayerDownSteps);
+}
+
+// Puts the player into the parked car closest to them.
+std::size_t getIntoNearestCar(World& world) {
+    std::size_t best = 0;
+    for (std::size_t i = 0; i < world.carCount(); ++i) {
+        if (!world.carIsTraffic(i) &&
+            distanceBetween(world.carPosition(i), world.playerPosition()) <
+                distanceBetween(world.carPosition(best), world.playerPosition())) {
+            best = i;
+        }
+    }
+    const float side = world.carHeading(best) + kNorth; // to the left of the car
+    const float away = kCarHalfSize.y + kSpawnClearance;
+    const Vec2 car = world.carPosition(best);
+    world.placePlayer({car.x + (away * std::cos(side)), car.y + (away * std::sin(side))});
+    InputState press;
+    press.enterExit = true;
+    play(world, press, 1);
+    REQUIRE(world.playerCar() == best);
+    return best;
+}
+
+constexpr Vec2 kWestClinic{-300.0F, -20.0F};
+constexpr Vec2 kEastClinic{300.0F, -20.0F};
+
+// Four streets in a ring, 800 m by 200 m, with sidewalks, and with lanes both
+// ways for AI cars. Each clinic lies 20 m south of the south street.
+CityMap ringCity(const std::vector<MapPlace>& places) {
+    CityMap map;
+    map.attribution = "Map data (c) OpenStreetMap contributors, ODbL";
+    map.city.boundsMin = {-450.0F, -50.0F};
+    map.city.boundsMax = {450.0F, 250.0F};
+    map.graph.nodes = {{-400.0F, 0.0F}, {400.0F, 0.0F}, {400.0F, 200.0F}, {-400.0F, 200.0F}};
+    for (std::size_t a = 0; a < map.graph.nodes.size(); ++a) {
+        const std::size_t b = (a + 1) % map.graph.nodes.size();
+        Road road;
+        road.kind = "residential";
+        road.drivable = true;
+        road.width = 8.6F;
+        road.points = {map.graph.nodes[a], map.graph.nodes[b]};
+        const float length = distanceBetween(road.points[0], road.points[1]);
+        map.graph.edges.push_back({a, b, length, map.roads.size()});
+        map.graph.edges.push_back({b, a, length, map.roads.size()});
+        map.roads.push_back(std::move(road));
+    }
+    map.places = places;
+    return map;
+}
+
+CityMap twoClinics() {
+    return ringCity({{.osmId = 1, .kind = PlaceKind::Clinic, .point = kWestClinic},
+                     {.osmId = 2, .kind = PlaceKind::Hospital, .point = kEastClinic}});
+}
+
+// A city with no roads. One building fills all of it, so no spot is free.
+CityMap cityOfWalls() {
+    CityMap map;
+    map.attribution = "Map data (c) OpenStreetMap contributors, ODbL";
+    map.city.boundsMin = {-10.0F, -10.0F};
+    map.city.boundsMax = {10.0F, 10.0F};
+    MapBuilding house;
+    house.height = 6.0F;
+    house.footprint = {{-10.0F, -10.0F}, {10.0F, -10.0F}, {10.0F, 10.0F}, {-10.0F, 10.0F}};
+    map.buildings.push_back(house);
+    return map;
+}
+
+} // namespace
+
+TEST_CASE("each clinic and hospital gives the closest sidewalk spot") {
+    const CityMap map = twoClinics();
+    const CollisionMap solids = makeCollisionMap(map, {});
+    const std::vector<Vec2> spots = findClinicSpots(map, solids, {1.0F, 2.0F});
+    REQUIRE(spots.size() == 2);
+    const std::vector<Vec2> clinics{kWestClinic, kEastClinic};
+    for (std::size_t i = 0; i < spots.size(); ++i) {
+        CAPTURE(i);
+        CHECK(canStandAt(map, solids, spots[i]));
+        CHECK(std::abs(spots[i].x - clinics[i].x) <= kSidewalkSpotSpacing);
+        // South of the street, on its sidewalk: the side where the clinic is.
+        CHECK(spots[i].y < -(map.roads[0].width / 2.0F));
+        CHECK(spots[i].y > -(map.roads[0].width / 2.0F) - 3.0F);
+    }
+}
+
+TEST_CASE("without a clinic near a sidewalk, the default start is the only spot") {
+    constexpr Vec2 kStart{1.0F, 2.0F};
+    CityMap map = ringCity({});
+    CHECK(samePoint(findClinicSpots(map, makeCollisionMap(map, {}), kStart).at(0), kStart));
+
+    // A clinic with no street within kSpawnSearchRadius does not count.
+    map.places = twoClinics().places;
+    map.roads.clear();
+    const std::vector<Vec2> spots = findClinicSpots(map, makeCollisionMap(map, {}), kStart);
+    REQUIRE(spots.size() == 1);
+    CHECK(samePoint(spots[0], kStart));
+}
+
+TEST_CASE("the closest clinic spot wins") {
+    const std::vector<Vec2> spots{{-10.0F, 0.0F}, {10.0F, 0.0F}, {0.0F, 30.0F}};
+    CHECK(samePoint(closestClinicSpot(spots, {1.0F, 0.0F}), spots[1]));
+    CHECK(samePoint(closestClinicSpot(spots, {0.0F, 29.0F}), spots[2]));
+    CHECK(samePoint(closestClinicSpot(spots, {0.0F, 0.0F}), spots[0])); // a tie: the first one
+    CHECK(samePoint(closestClinicSpot({}, {3.0F, 4.0F}), {3.0F, 4.0F}));
+    // A broken place still gives a real spot.
+    constexpr float kNan = std::numeric_limits<float>::quiet_NaN();
+    CHECK(samePoint(closestClinicSpot(spots, {kNan, 0.0F}), spots[0]));
+}
+
+TEST_CASE("a player whose health ran out wakes up at the closest clinic") {
+    World world(twoClinics());
+    REQUIRE(world.clinicSpots().size() == 2);
+    for (const std::size_t closest : {std::size_t{1}, std::size_t{0}}) {
+        CAPTURE(closest);
+        const float side = closest == 1 ? 1.0F : -1.0F;
+        world.placePlayer({side * 40.0F, 100.0F});
+        world.setWallet(Wallet{.startCash = 126});
+        world.giveWeapon(kAmmoPack);
+        passOut(world);
+        CHECK(world.cash() == 126); // the clinic takes nothing before the move
+        CHECK(world.weapon().hasGun);
+        const std::uint64_t tick = world.tick();
+        const std::uint64_t visits = world.clinicVisits();
+        play(world, {}, 1);
+
+        const Vec2 spot = world.clinicSpots()[closest];
+        CHECK(distanceBetween(world.playerPosition(), spot) < 0.001F);
+        CHECK_FALSE(world.playerCar());
+        CHECK_FALSE(world.playerDown());
+        CHECK(world.playerHealth().points == kMaxHealth);
+        CHECK(world.cash() == 100); // 20% of 126 is 25.2, rounded up
+        CHECK_FALSE(world.weapon().hasGun);
+        CHECK(world.weapon().ammo == 0);
+        CHECK(world.clinicVisits() == visits + 1);
+        REQUIRE(world.lastClinicVisit());
+        CHECK(world.lastClinicVisit()->fee == 26);
+        CHECK(world.lastClinicVisit()->tick == tick);
+        CHECK(distanceBetween(world.lastClinicVisit()->at, spot) < 0.001F);
+        // The view jumps along. It does not glide across the city.
+        CHECK(distanceBetween(world.cameraFocus(), spot) < 0.1F);
+        CHECK(distanceBetween(world.previousCameraFocus(), spot) < 0.1F);
+        CHECK(distanceBetween(world.previousPlayerPosition(), spot) < 0.001F);
+    }
+}
+
+TEST_CASE("without a clinic the player wakes up at the default start") {
+    SUBCASE("a city") {
+        World world(ringCity({}));
+        const Vec2 start = world.playerPosition();
+        world.placePlayer({-200.0F, 100.0F});
+        passOut(world);
+        play(world, {}, 1);
+        CHECK(distanceBetween(world.playerPosition(), start) < 0.001F);
+        CHECK(world.cash() == kStartCash - clinicFee(kStartCash));
+    }
+    SUBCASE("the test scene") {
+        World world;
+        world.placePlayer({30.0F, 0.0F});
+        passOut(world);
+        play(world, {}, 1);
+        CHECK(distanceBetween(world.playerPosition(), kTestPlayerStart) < 0.001F);
+        CHECK(world.cash() == kStartCash - clinicFee(kStartCash));
+        play(world, {}, 10 * kSimHz);
+    }
+}
+
+TEST_CASE("a player whose health runs out in a car wakes up on foot, and the car stays") {
+    World world(twoClinics());
+    world.placePlayer({60.0F, -8.0F});
+    const std::size_t car = getIntoNearestCar(world);
+    // The car rolls on in the open middle of the ring until it stops.
+    world.placeCar(car, {60.0F, 80.0F}, 0.0F, {20.0F, 0.0F});
+    passOut(world);
+    const Vec2 stopped = world.carPosition(car);
+    CHECK(stopped.x > 70.0F);
+    play(world, {}, 1);
+    CHECK_FALSE(world.playerCar());
+    CHECK(distanceBetween(world.playerPosition(), world.clinicSpots()[1]) < 0.001F);
+    CHECK(world.playerHealth().points == kMaxHealth);
+    CHECK_FALSE(world.weapon().hasGun);
+    // The view is right over the player, with no zoom left from the drive.
+    CHECK(distanceBetween(world.cameraFocus(), world.playerPosition()) < 0.1F);
+    CHECK(world.cameraDistance() == world.cameraBaseDistance());
+    CHECK(world.previousCameraDistance() == world.cameraBaseDistance());
+    play(world, {}, kSimHz);
+    CHECK(distanceBetween(world.carPosition(car), stopped) < 0.01F);
+
+    // The player is back in the world: they can walk.
+    const Vec2 before = world.playerPosition();
+    InputState walk;
+    walk.move = {1.0F, 0.0F};
+    play(world, walk, kSimHz);
+    CHECK(world.playerPosition().x > before.x + 1.0F);
+}
+
+TEST_CASE("something on the clinic spot moves the player to a free spot next to it") {
+    World world(twoClinics());
+    const Vec2 spot = world.clinicSpots()[1];
+    world.placePlayer({250.0F, 100.0F});
+    play(world, {}, 1); // the streets fill up
+
+    SUBCASE("a parked car") {
+        world.placeCar(0, spot, 0.0F);
+        passOut(world);
+        REQUIRE(world.touchesCar(spot, kPlayerRadius));
+        play(world, {}, 1);
+        CHECK_FALSE(world.touchesCar(world.playerPosition(), kPlayerRadius));
+    }
+    SUBCASE("a person") {
+        passOut(world);
+        std::optional<std::size_t> person;
+        for (std::size_t i = 0; i < world.pedestrianCount(); ++i) {
+            if (world.pedestrianActive(i)) {
+                person = i;
+            }
+        }
+        REQUIRE(person);
+        world.placePedestrian(*person, spot);
+        world.update({});
+        CHECK_FALSE(reports(world.checkInvariants(), kWokeInSolid));
+        REQUIRE(world.pedestrianActive(*person));
+        CHECK(distanceBetween(world.playerPosition(), world.previousPedestrianPosition(*person)) >
+              kPlayerRadius + kPedestrianRadius);
+    }
+    const float moved = distanceBetween(world.playerPosition(), spot);
+    CHECK(moved > 0.5F);
+    CHECK(moved < 3.0F);
+    CHECK_FALSE(world.touchesSolid(world.playerPosition(), kPlayerRadius));
+    CHECK(world.clinicVisits() == 1);
+}
+
+TEST_CASE("the player never wakes up behind the wall next to the clinic spot") {
+    // A car stands on the spot, a little to the north. So the closest free
+    // spot is to the south, but a closed yard is there.
+    const Vec2 spot = World(twoClinics()).clinicSpots()[1];
+    const float wallY = spot.y - 1.0F;
+    CityProps props;
+    props.walls.push_back(
+        GardenWall{.a = {spot.x - 20.0F, wallY}, .b = {spot.x + 20.0F, wallY}, .height = 1.5F});
+    World world(twoClinics(), props);
+    REQUIRE(samePoint(world.clinicSpots()[1], spot));
+    world.placePlayer({250.0F, 100.0F});
+    world.placeCar(0, {spot.x, spot.y + 0.6F}, 0.0F);
+    passOut(world);
+    play(world, {}, 1);
+    CHECK(world.playerPosition().y > wallY);
+    // It had a choice: the yard has a free spot that is closer.
+    const Vec2 yard{spot.x, spot.y - 2.0F};
+    CHECK_FALSE(world.touchesSolid(yard, kSpawnClearance));
+    CHECK_FALSE(world.touchesCar(yard, kSpawnClearance));
+    CHECK(distanceBetween(world.playerPosition(), spot) > 2.0F);
+    CHECK_FALSE(world.touchesCar(world.playerPosition(), kPlayerRadius));
+}
+
+TEST_CASE("a spot that is not free is reported, but only in the step of the move") {
+    // No spot is free here, so the player wakes up in the building or the car.
+    CityMap map = cityOfWalls();
+    SUBCASE("a building") {
+    }
+    SUBCASE("a car") {
+        map.buildings.clear();
+        map.city.boundsMin = {-1.5F, -1.5F}; // the car fills the whole city
+        map.city.boundsMax = {1.5F, 1.5F};
+    }
+    World world(map);
+    std::size_t car = 0;
+    while (!world.carIsTraffic(car)) {
+        ++car;
+    }
+    if (map.buildings.empty()) {
+        world.activateCar(car, {0.0F, 0.0F}, 0.0F, 1);
+    }
+    world.setPlayerDownSteps(kPlayerDownSteps);
+    CHECK_FALSE(reports(world.checkInvariants(), kWokeInSolid));
+    world.update({});
+    REQUIRE(world.clinicVisits() == 1);
+    CHECK(reports(world.checkInvariants(), kWokeInSolid));
+    world.update({});
+    CHECK_FALSE(reports(world.checkInvariants(), kWokeInSolid));
+}
+
+TEST_CASE("the streets at the clinic are full after one step, and no rule breaks") {
+    World world(twoClinics());
+    world.placePlayer({-200.0F, 100.0F});
+    play(world, {}, 5 * kSimHz); // traffic and people live in the west now
+    for (const std::size_t clinic : {std::size_t{1}, std::size_t{0}}) {
+        CAPTURE(clinic);
+        world.placePlayer({clinic == 1 ? 10.0F : -10.0F, 100.0F});
+        passOut(world);
+        play(world, {}, 1);
+        const Vec2 spot = world.clinicSpots()[clinic];
+        REQUIRE(distanceBetween(world.playerPosition(), spot) < 0.001F);
+        const auto countNear = [&world, spot](bool cars) {
+            int near = 0;
+            for (std::size_t i = 0; i < (cars ? world.carCount() : world.pedestrianCount()); ++i) {
+                const bool there =
+                    cars ? world.carIsTraffic(i) && world.carActive(i) : world.pedestrianActive(i);
+                const Vec2 at = cars ? world.carPosition(i) : world.pedestrianPosition(i);
+                near += there && distanceBetween(at, spot) < 150.0F ? 1 : 0;
+            }
+            return near;
+        };
+        // Without refill(), one step adds only 1 car and 2 people.
+        CHECK(countNear(true) >= 5);
+        CHECK(countNear(false) >= 20);
+        play(world, {}, 10 * kSimHz); // play() checks every rule in every step
+    }
+}
+
+TEST_CASE("a player who lies down picks up no cash") {
+    World world;
+    world.setPlayerHealth({.points = 0.0F});
+    // It lies at the player's feet already when they fall.
+    world.dropCash(world.playerPosition(), 30);
+    play(world, {}, 1 + kPlayerDownSteps);
+    CHECK(world.cash() == kStartCash);
+    REQUIRE(world.cashDrops().size() == 1);
+    // This player wakes up right there. The clinic takes its share first.
+    play(world, {}, 1);
+    REQUIRE(world.lastClinicVisit());
+    CHECK(world.lastClinicVisit()->fee == clinicFee(kStartCash));
+    CHECK(world.cash() == kStartCash - clinicFee(kStartCash) + 30);
+}
+
+TEST_CASE("in free camera the player still goes to the clinic, and the view stays") {
+    World world(twoClinics());
+    world.placePlayer({-200.0F, 100.0F});
+    world.setFreeCamera(true);
+    const Vec2 focus = world.cameraFocus();
+    passOut(world);
+    play(world, {}, 1);
+    CHECK(world.clinicVisits() == 1);
+    CHECK(distanceBetween(world.playerPosition(), world.clinicSpots()[0]) < 0.001F);
+    CHECK(samePoint(world.cameraFocus(), focus));
+    CHECK(world.freeCamera());
+}
+
+// This one loads the whole city, so a normal run skips it. CTest has an entry
+// of its own for it (see clinics_in_the_city in tests/CMakeLists.txt). By hand:
+//   haganav_tests --no-skip --test-case="clinics of the whole city"
+TEST_CASE("clinics of the whole city" * doctest::skip()) {
+    MapLoadResult loaded = loadCityMap(std::filesystem::path(HAGANAV_TEST_DATA_DIR) / ".." / ".." /
+                                       "data" / "rosh-haayin.json");
+    REQUIRE(loaded.map);
+    const CityProps props = placeCityProps(*loaded.map);
+    World world(*loaded.map, props);
+    CHECK(world.clinicSpots().size() == loaded.map->places.size());
+    // The player lost all their cash, and falls at each clinic in turn.
+    world.setWallet(Wallet{.startCash = 0});
+    for (const Vec2 clinic : world.clinicSpots()) {
+        CAPTURE(clinic.x);
+        CAPTURE(clinic.y);
+        world.placePlayer(clinic);
+        world.setPlayerHealth({.points = 0.0F});
+        play(world, {}, 1 + kPlayerDownSteps + 1);
+        REQUIRE_FALSE(world.playerDown());
+        const Vec2 at = world.playerPosition();
+        CHECK(distanceBetween(at, clinic) < 3.0F);
+        CHECK(world.cash() == 0);
+        CHECK_FALSE(world.weapon().hasGun);
+
+        // The way back to a gun: a parked car with a free way to it, people to
+        // hit, and a place that sells.
+        CHECK(nextSeekPoint(world, at));
+        CHECK(world.activePedestrianCount() >= 20);
+        CHECK(world.activeTrafficCount() >= 10);
+        float shop = std::numeric_limits<float>::max();
+        for (const Vec2 spot : world.weaponSpots()) {
+            shop = std::min(shop, distanceBetween(at, spot));
+        }
+        MESSAGE("the closest weapon spot is " << shop << " m away");
+        CHECK(shop < 400.0F);
+        play(world, {}, 10 * kSimHz);
+    }
+}

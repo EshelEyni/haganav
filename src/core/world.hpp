@@ -5,6 +5,7 @@
 #include "core/cars.hpp"
 #include "core/collision_map.hpp"
 #include "core/combat/cash.hpp"
+#include "core/combat/clinic.hpp"
 #include "core/combat/fallen.hpp"
 #include "core/combat/health.hpp"
 #include "core/combat/weapon.hpp"
@@ -102,6 +103,17 @@ static_assert(kShotSolidTolerance < kWallThickness,
 // How long the player lies on the ground once their health runs out: 3 s.
 inline constexpr int kPlayerDownSteps = 3 * kSimHz;
 
+// What happened when the player last woke up at a clinic.
+struct ClinicVisit {
+    Vec2 at;                // where the player woke up
+    int fee = 0;            // what the clinic took, in shekels
+    std::uint64_t tick = 0; // World::tick() before the step of the move
+    // True if the spot was clear of solids, cars and people. The world looks
+    // at the start of the step, before anything moves. checkInvariants()
+    // reports a spot that was not.
+    bool clear = true;
+};
+
 // After a car hurt the player on foot, no car hurts them again for 1 s. One
 // hit often touches the player in several steps, and it must count once.
 inline constexpr int kPlayerHitCooldownSteps = kSimHz;
@@ -150,7 +162,8 @@ public:
     explicit World(const CityMap& map, const CityProps& props = {});
 
     // Advances the world by exactly one fixed simulation step:
-    // E first gets the player in or out of a car. Then the input sets the
+    // A player who lay down for kPlayerDownSteps first wakes up at a clinic.
+    // E then gets the player in or out of a car. Then the input sets the
     // velocity of the player on foot, or drives the player's car. In a
     // city, AI cars and pedestrians far from the camera leave, new ones
     // appear, each AI car's agent drives it, and each person's brain picks
@@ -401,7 +414,7 @@ public:
     [[nodiscard]] int cash() const { return wallet_.cash; } // shekels in hand
     // The cash on the ground, oldest first. Each dead person drops some where
     // they died, whoever killed them. On foot, the player picks up every drop
-    // within kCashReach. In a car they pick up nothing.
+    // within kCashReach. In a car, or lying down, they pick up nothing.
     [[nodiscard]] std::span<const CashDrop> cashDrops() const { return cashDrops_.all(); }
     // Puts `amount` shekels on the ground. Like placePlayer(), it does not
     // check for solids. Tests use it to put cash anywhere.
@@ -441,10 +454,10 @@ public:
     // kHealWaitSteps with no harm it grows back slowly.
     [[nodiscard]] const Health& playerHealth() const { return playerHealth_; }
     // True while the player lies on the ground, because no health is left. It
-    // lasts kPlayerDownSteps steps. Then the player stands up in the same
-    // place, with full health. On foot their body stays in the world, so cars
-    // still stop for it and still push it. In a car, both pedals are down. So
-    // the car stops, and the player is still in it afterwards.
+    // lasts kPlayerDownSteps steps. At the start of the next step, the player
+    // wakes up at a clinic (see lastClinicVisit()). On foot their body stays
+    // in the world, so cars still stop for it and still push it. In a car,
+    // both pedals are down, so the car stops.
     [[nodiscard]] bool playerDown() const { return playerDownSteps_.has_value(); }
     // For how many steps the player has been down. std::nullopt while they are up.
     [[nodiscard]] std::optional<int> playerDownSteps() const { return playerDownSteps_; }
@@ -453,6 +466,20 @@ public:
     // step. Tests use them.
     void setPlayerHealth(const Health& health) { playerHealth_ = health; }
     void setPlayerDownSteps(std::optional<int> steps) { playerDownSteps_ = steps; }
+
+    // Where the player can wake up (see clinic.hpp). There is always at least
+    // one spot. They never change.
+    [[nodiscard]] std::span<const Vec2> clinicSpots() const { return clinicSpots_; }
+    // The last time the player woke up at a clinic, or std::nullopt before the
+    // first one. The player is then on foot at the closest clinic, with full
+    // health. The gun and all ammo are gone, and the clinic took clinicFee()
+    // of the cash. A car the player sat in stays where it stopped.
+    // The HUD can compare its tick with tick() to see how old it is.
+    [[nodiscard]] const std::optional<ClinicVisit>& lastClinicVisit() const {
+        return lastClinicVisit_;
+    }
+    // How many times the player has woken up at a clinic.
+    [[nodiscard]] std::uint64_t clinicVisits() const { return clinicVisits_; }
 
     // The player's gun (see weapon.hpp). The player starts without one.
     // On foot, with the gun in hand and `fire` on, the player turns to the
@@ -560,16 +587,30 @@ private:
     // beside it is free (see findExitSpot()). Otherwise the player stays in.
     void getOut(std::size_t car);
 
+    // True if a player who stands at `p` would have less than kSpawnMargin of
+    // room to a solid, a car or a pedestrian.
+    [[nodiscard]] bool spotTaken(Vec2 p) const;
+
     // Where the player can get out of car `i`: beside the driver's door,
     // else beside the other front door, else the free spot closest to the
-    // driver's door. "Free" means clear of solids, cars and pedestrians by
-    // kSpawnClearance. std::nullopt if nothing is free.
+    // driver's door. "Free" means not spotTaken(). std::nullopt if nothing
+    // is free.
     [[nodiscard]] std::optional<Vec2> findExitSpot(std::size_t i) const;
 
     // Puts the player on foot at `at`, standing still: the body comes back
     // into the physics world, and the previous state is set too. It does
     // not move the camera.
     void standPlayer(Vec2 at);
+
+    // The clinic closest to the player, or the closest free spot next to it if
+    // something stands there. It is free as spotTaken() says. If nothing is
+    // free, it is the clinic's own spot.
+    [[nodiscard]] Vec2 findWakeSpot() const;
+
+    // Moves the player, whose time on the ground is over, to the clinic (see
+    // lastClinicVisit()). It runs at the start of a step. So the camera, the
+    // traffic and the people all see the new place in the same step.
+    void wakeAtClinic();
 
     // One step of everything that moves, around the physics step. This is
     // the one place that steps physics:
@@ -639,7 +680,8 @@ private:
     void fireShot(Vec2 direction);
 
     // One step of the player's health, once everything has moved: it heals,
-    // the cars hurt it, and the player falls or stands up again.
+    // the cars hurt it, and the player may fall. For a player who lies down,
+    // it only counts the steps.
     // `cars` are the cars that moved in this step, as the pedestrians see
     // them. `velocityBefore` is how fast the player went before the hit. On
     // foot, it is the velocity from the last step. In a car, it is the car's
@@ -668,7 +710,7 @@ private:
     // kPlayerHitExcuseSteps).
     void removeDead();
 
-    // The player on foot takes the cash that lies near. It runs after
+    // The player on their feet takes the cash that lies near. It runs after
     // removeDead(), so cash that drops at the player's feet is taken at once.
     void pickUpCash();
 
@@ -716,6 +758,9 @@ private:
     Mulberry32 cashRandom_{kCashSeed};
     std::vector<Vec2> weaponSpots_;
     std::optional<BuyReport> lastBuy_;
+    std::vector<Vec2> clinicSpots_{kTestPlayerStart}; // a city replaces it
+    std::optional<ClinicVisit> lastClinicVisit_;
+    std::uint64_t clinicVisits_ = 0;
     // The step of the last shot, and how many steps before it the shot
     // before was. checkInvariants() checks the gap. World counts it on its
     // own, so a fault in the Weapon's own countdown shows up too.
