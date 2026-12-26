@@ -12,9 +12,11 @@ It is built by a team of AI agents. See [`CLAUDE.md`](CLAUDE.md) for the rules t
 ## Status
 
 The game loads Rosh HaAyin from OpenStreetMap data and draws it.
-You walk the streets on foot.
-Buildings, garden walls, tree trunks, and lamp poles block your way.
-Milestone 4 (cars and driving) is in progress.
+You walk the streets on foot, get into any parked car, and drive it anywhere in the city.
+Buildings, garden walls, tree trunks, and lamp poles block your way. A car drives through trunks and poles.
+AI cars drive the streets around you, and people walk the sidewalks.
+A car can knock a person down. They get up again unhurt.
+Milestone 5 (traffic and pedestrians) is in progress.
 See the [GitHub milestones](https://github.com/EshelEyni/haganav/milestones) for the plan.
 
 ## Build on Windows
@@ -60,7 +62,7 @@ Run the game:
 build/mac-debug/haganav
 ```
 
-The debug tests take about 100 s. The `mac-release` preset runs them in about 10 s.
+The debug tests take about 5 minutes. The `mac-release` preset runs them in about 30 s.
 On a Mac, the program options below are the same. Only the path changes: `build/mac-debug/haganav`.
 
 ### Controls
@@ -90,8 +92,8 @@ If that spot is inside a building or another solid, the player starts at the clo
 build\debug\haganav.exe --player-at -156.8,134.7
 ```
 
-Run without a window (used by tests and CI). The player walks a fixed route.
-The game checks that the player never ends up inside a solid and never moves faster than a run.
+Run without a window (used by tests and CI). The player follows a fixed script: they walk, run, take a parked car, and drive.
+After every step, the game checks its rules. For example, nobody ends up inside a building, and no two AI cars crash.
 
 ```powershell
 build\debug\haganav.exe --headless --frames 600
