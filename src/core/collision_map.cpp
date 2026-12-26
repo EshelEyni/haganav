@@ -252,7 +252,13 @@ constexpr float kGrazeWidth = 0.01F; // meters
 
 // Adds a cut where the line passes right by a corner of a solid's outline (see
 // addPiecesInside()). A corner a little farther away than kGrazeWidth gets one
-// too, so rounding never loses a cut. A cut too many does no harm.
+// too, so rounding never loses a cut.
+// A cut too many costs a little. Say a line enters a solid at a shallow slant,
+// just before a corner. The cut at the corner makes a short piece, and the line
+// is less than about 2 cm (2 * kGrazeWidth) deep there. The middle of that piece
+// is within kGrazeWidth of the edge, so the piece counts as outside. At a slant
+// of 5 degrees, up to 23 cm of the line's length is not counted that way. The
+// line is never deeper than those 2 cm there, so no real hole goes unseen.
 void cutBesideCorner(const Line& line, Vec2 corner, std::vector<float>& cuts) {
     const Vec2 way = sub(corner, line.from);
     if (std::abs(dot(way, leftOf(line.along))) <= 2.0F * kGrazeWidth) {

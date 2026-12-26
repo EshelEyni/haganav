@@ -3,6 +3,7 @@
 #include "core/cars.hpp"
 #include "core/collision_map.hpp"
 #include "core/combat/cash.hpp"
+#include "core/combat/cash_spot.hpp"
 #include "core/combat/fallen.hpp"
 #include "core/combat/health.hpp"
 #include "core/combat/weapon.hpp"
@@ -1539,7 +1540,10 @@ TEST_CASE("a car kills at 12 m/s, knocks down at 8 and pushes at 2, whoever driv
             REQUIRE(world.cashDrops().size() == (dies ? 1 : 0));
             if (dies) {
                 CHECK(distanceBetween(world.fallen().front().position, at) < 0.3F);
-                CHECK(distanceBetween(world.cashDrops().front().position, at) < 0.3F);
+                // The cash lies next to the feet, clear of the legs (#394).
+                CHECK(distanceBetween(world.cashDrops().front().position,
+                                      world.fallen().front().position) ==
+                      doctest::Approx(kCashAside));
                 CHECK(world.cashDrops().front().amount >= kMinDrop);
             } else {
                 CHECK(world.pedestrianHealth(scene.person).points == kMaxHealth);

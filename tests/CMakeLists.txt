@@ -12,6 +12,7 @@ add_executable(haganav_tests
     test_car_wall_hits.cpp
     test_cars.cpp
     test_cash.cpp
+    test_cash_spot.cpp
     test_city_map.cpp
     test_city_mesh.cpp
     test_city_props.cpp

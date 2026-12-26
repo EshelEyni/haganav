@@ -304,6 +304,8 @@ The look is a default. The user can change it.
 
 - It is a small stack of plain notes in the cash color `#e3b94a`, the same as the cash in the HUD.
 - The notes have no print: no number, no face and no text. They are not a copy of a real bank note.
+- It lies about 0.8 m from the feet of the dead person, on the side away from the body. So the legs never hide it.
+  Next to a wall it lies more to one side, and never behind the wall. With no free spot there, it lies at the feet.
 - Three notes lie on top of each other, spread a little. The lower two are darker, so their edges show.
 - A note is 0.68 × 0.34 m, about 11 × 6 pixels at the 45 m start zoom. A real one would be too small to see.
 - Every stack looks the same, whatever it is worth. Each one is turned its own way.
@@ -361,7 +363,7 @@ The street-name labels over the map are drawn after the grade too, so they stay 
 | Top left | Blue street-name plate in Hebrew, with the area name under it | M2.5 |
 | Bottom right | Round minimap of the real streets, north up | M2.5 |
 | Bottom center | The OpenStreetMap credit. It is always visible. | M2 (already in) |
-| Bottom center, above the credit | One line at a weapon spot: what `B` buys and the price | M6 |
+| Bottom center, above the credit | One line at a weapon spot: what `B` buys and the price. In a narrow window it goes above the status panel and the minimap | M6 |
 | Top right | Cash in shekels | M6 |
 | Bottom left | One status panel, from top to bottom: chase lights (**מרדף**, five siren lights), the health bar (**חיים**, as in the mockup), the ammo count (**תחמושת**, only while the player has a gun) | M6 (health and ammo), M7 (chase lights) |
 | Just above the middle | The notice after the player wakes up at a [clinic](#clinics), for 4 s | M6 |

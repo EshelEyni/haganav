@@ -1,6 +1,7 @@
 #include "core/art/mulberry32.hpp"
 #include "core/car.hpp"
 #include "core/combat/cash.hpp"
+#include "core/combat/cash_spot.hpp"
 #include "core/combat/health.hpp"
 #include "core/combat/weapon.hpp"
 #include "core/combat/weapon_spots.hpp"
@@ -803,13 +804,13 @@ TEST_CASE("the player walks over a dead person's cash and gets it once") {
     world.setPedestrianHealth(*person, Health{.points = 0.0F});
     world.update({});
 
-    // The cash lies where they died, and it has all of its time left.
+    // The cash lies next to where they died, and it has all of its time left.
     REQUIRE(world.kills() == 1);
     REQUIRE(world.cashDrops().size() == 1);
     const CashDrop drop = world.cashDrops().front();
     REQUIRE(distanceBetween(before, drop.position) > 0.01F); // they walked in their last step
-    CHECK(drop.position.x == world.fallen().front().position.x);
-    CHECK(drop.position.y == world.fallen().front().position.y);
+    CHECK(distanceBetween(drop.position, world.fallen().front().position) ==
+          doctest::Approx(kCashAside));
     CHECK(drop.amount >= kMinDrop);
     CHECK(drop.amount <= kMaxDrop);
     CHECK(drop.stepsLeft == kCashDropSteps);
@@ -843,6 +844,36 @@ TEST_CASE("the player walks over a dead person's cash and gets it once") {
     CHECK(world.cash() == kStartCash + drop.amount);
     CHECK_FALSE(reports(world.checkInvariants(), "the cash does not add up"));
     CHECK_FALSE(reports(world.checkInvariants(), "dropped cash is out of reach"));
+}
+
+TEST_CASE("a player who walks to a dead person's feet gets the cash") {
+    // From the west and from the east, so once the cash is on the far side.
+    for (const float side : {-1.0F, 1.0F}) {
+        CAPTURE(side);
+        World world(sampleMap());
+        world.update({});
+        const std::optional<std::size_t> person = somePerson(world);
+        REQUIRE(person);
+        const Vec2 spot{60.0F, 40.0F}; // open ground
+        world.placePedestrian(*person, spot);
+        world.placePlayer({spot.x + (side * 4.0F), spot.y});
+        world.setPedestrianHealth(*person, Health{.points = 0.0F});
+        world.update({});
+        REQUIRE(world.cashDrops().size() == 1);
+        const Vec2 feet = world.fallen().front().position;
+        // Stop at the feet, and never aim for the cash itself.
+        for (int i = 0; i < 5 * kSimHz && distanceBetween(world.playerPosition(), feet) > 0.1F;
+             ++i) {
+            const Vec2 at = world.playerPosition();
+            const float way = distanceBetween(at, feet);
+            InputState walk;
+            walk.move = {(feet.x - at.x) / way, (feet.y - at.y) / way};
+            world.update(walk);
+        }
+        REQUIRE(distanceBetween(world.playerPosition(), feet) <= 0.1F);
+        CHECK(world.cashDrops().empty());
+        CHECK(world.cash() > kStartCash);
+    }
 }
 
 TEST_CASE("cash that lands at the player's feet is taken in the same step") {
