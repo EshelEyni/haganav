@@ -44,7 +44,7 @@ inline constexpr float kBulletDamage = 34.0F;
 // hit at 23 m/s takes all 100.
 inline constexpr float kCarHitDamagePerSpeed = 5.0F;
 
-// A crash that costs the driver up to this much speed in one step is free.
+// A crash that changes the car's velocity by up to this much in one step is free.
 // The brake takes only 0.23 m/s in a step, so braking never hurts.
 inline constexpr float kCrashFreeSpeed = 8.0F; // meters per second
 
@@ -56,9 +56,10 @@ inline constexpr float kCrashDamagePerSpeed = 3.0F;
 // A negative speed or NaN gives 0. The result can be more than kMaxHealth.
 [[nodiscard]] float carHitDamage(float speed);
 
-// The damage to the driving player when the car loses `speedLost` meters per
-// second in one simulation step. A negative value (the car got faster) or NaN
-// gives 0.
-[[nodiscard]] float crashDamage(float speedLost);
+// The damage to the driving player when a crash changes the car's velocity by
+// `velocityChange` meters per second in one simulation step. It is the length
+// of the change, so the way the car goes counts too (see World::hurtPlayer()).
+// A negative value or NaN gives 0.
+[[nodiscard]] float crashDamage(float velocityChange);
 
 } // namespace haganav::core

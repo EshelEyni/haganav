@@ -177,7 +177,12 @@ TEST_CASE("a hit's speed is the car's speed at the person, less the person's spe
     const Vec2 beside{0.0F, kCarHalfSize.y + kPedestrianRadius + 0.01F};
     CHECK(*hitSpeed(car, beside, {}) == doctest::Approx(0.0F));
     // Out of reach: no touch, no hit.
-    CHECK_FALSE(hitSpeed(car, {person.x + kKnockTouchMargin + 0.01F, 0.0F}, {}).has_value());
+    const Vec2 farther{person.x + kKnockTouchMargin + 0.01F, 0.0F};
+    CHECK_FALSE(hitSpeed(car, farther, {}).has_value());
+    // The player's bigger circle still reaches the car from there.
+    CHECK(hitSpeed(car, farther, {}, kPlayerRadius).has_value());
+    CHECK(hardestHit(std::array{car}, farther, {}, kPlayerRadius));
+    CHECK_FALSE(hardestHit(std::array{car}, farther, {}));
 }
 
 TEST_CASE("a spinning car hits with the speed of its swinging end") {

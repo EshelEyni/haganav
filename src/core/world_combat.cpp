@@ -1,7 +1,7 @@
 // The part of World that deals with the gun, the people it hits, the cash
-// they drop and what it buys. A class may spread its functions over several .cpp files. The
-// header still lists them all, and the linker puts them together. world.cpp
-// was long enough already.
+// they drop and what it buys, and the player's health. A class may spread its
+// functions over several .cpp files. The header still lists them all, and the
+// linker puts them together. world.cpp was long enough already.
 
 #include "core/collision_map.hpp"
 #include "core/combat/cash.hpp"
@@ -10,6 +10,7 @@
 #include "core/combat/weapon.hpp"
 #include "core/combat/weapon_spots.hpp"
 #include "core/fixed_timestep.hpp"
+#include "core/people/car_awareness.hpp"
 #include "core/people/pedestrian_size.hpp"
 #include "core/physics_world.hpp"
 #include "core/player.hpp"
@@ -77,7 +78,7 @@ void World::turnAndFire(const InputState& input) {
     }
     std::erase_if(shots_, [](const Shot& shot) { return shot.age >= kShotShownSteps; });
 
-    const bool inControl = !playerCar_ && !freeCamera_; // on foot, and the keys reach the player
+    const bool inControl = !playerCar_ && playerHasControl(); // on foot, and the keys work
     if (!inControl || !weapon_.hasGun) {
         aimHoldLeft_ = 0;
     }
@@ -168,6 +169,36 @@ void World::fireShot(Vec2 direction) {
     ++shotsFired_;
 }
 
+void World::hurtPlayer(std::span<const CarView> cars, Vec2 velocityBefore) {
+    if (playerHitCooldown_ > 0) {
+        --playerHitCooldown_;
+    }
+    if (playerDownSteps_) {
+        ++*playerDownSteps_;
+        if (*playerDownSteps_ >= kPlayerDownSteps) {
+            playerDownSteps_.reset(); // stand up
+            playerHealth_ = Health{};
+        }
+        return; // nothing is left to hurt
+    }
+    // Heal first, so harm in this very step starts the wait at 0.
+    heal(playerHealth_);
+    if (playerCar_) {
+        const Vec2 after = cars_.velocity(physics_, *playerCar_);
+        harm(playerHealth_,
+             crashDamage(std::hypot(after.x - velocityBefore.x, after.y - velocityBefore.y)));
+    } else if (playerHitCooldown_ == 0) {
+        if (const std::optional<CarHit> hit =
+                hardestHit(cars, playerPosition_, velocityBefore, kPlayerRadius)) {
+            harm(playerHealth_, carHitDamage(hit->speed));
+            playerHitCooldown_ = kPlayerHitCooldownSteps;
+        }
+    }
+    if (isOut(playerHealth_)) {
+        playerDownSteps_ = 0;
+    }
+}
+
 void World::removeDead() {
     // First the ones who lay there before, and the cash from before. So the
     // new ones do not lose the first step of their time.
@@ -249,6 +280,17 @@ void World::checkGun(std::vector<std::string>& broken) const {
     });
     if (anyThrough) {
         broken.emplace_back("a shot goes through a solid");
+    }
+}
+
+void World::checkPlayerHealth(std::vector<std::string>& broken) const {
+    // NaN fails both compares, so broken health is reported too.
+    const bool inRange = playerHealth_.points >= 0.0F && playerHealth_.points <= kMaxHealth;
+    if (!inRange) {
+        broken.emplace_back("player health is out of range");
+    }
+    if (playerDownSteps_ && *playerDownSteps_ > kPlayerDownSteps) {
+        broken.emplace_back("the player lies down too long");
     }
 }
 

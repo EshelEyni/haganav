@@ -14,6 +14,7 @@
 // person. This is pure logic with no raylib and no Box2D.
 
 #include "core/math.hpp"
+#include "core/people/pedestrian_size.hpp"
 #include "core/people/walk_network.hpp"
 #include "core/people/walker.hpp"
 
@@ -128,7 +129,10 @@ inline constexpr float kKnockTouchMargin = 0.05F; // meters
 // end counts too. A person who moves away from the car makes the hit
 // softer by their speed. A person who walks or runs into a car never makes
 // it harder: only the car can knock someone down or kill them.
-[[nodiscard]] std::optional<float> hitSpeed(const CarView& car, Vec2 person, Vec2 personVelocity);
+// `radius` is the size of the person's circle. The player on foot is bigger
+// than a pedestrian.
+[[nodiscard]] std::optional<float> hitSpeed(const CarView& car, Vec2 person, Vec2 personVelocity,
+                                            float radius = kPedestrianRadius);
 
 // A hit fast enough to knock a person down.
 struct CarHit {
@@ -140,6 +144,7 @@ struct CarHit {
 // faster than kKnockSpeed. Two cars can hit one person in the same step. Then
 // the faster hit is the one that counts.
 [[nodiscard]] std::optional<CarHit> hardestHit(std::span<const CarView> cars, Vec2 person,
-                                               Vec2 personVelocity);
+                                               Vec2 personVelocity,
+                                               float radius = kPedestrianRadius);
 
 } // namespace haganav::core
