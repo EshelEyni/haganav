@@ -9,6 +9,7 @@
 using haganav::core::clampDrive;
 using haganav::core::clampMove;
 using haganav::core::DriveInput;
+using haganav::core::InputBuffer;
 using haganav::core::InputState;
 using haganav::core::Vec2;
 
@@ -31,6 +32,125 @@ TEST_CASE("a new input does nothing") {
     CHECK(input.drive.brake == 0.0F);
     CHECK(input.drive.steer == 0.0F);
     CHECK_FALSE(input.enterExit);
+    CHECK_FALSE(input.fire);
+    CHECK_FALSE(input.aimPoint);
+    CHECK_FALSE(input.buy);
+}
+
+TEST_CASE("the input buffer gives a held control to every step") {
+    InputBuffer buffer;
+    InputState frame;
+    frame.move = {1.0F, 0.0F};
+    frame.run = true;
+    frame.drive.throttle = 1.0F;
+    frame.fire = true;
+    frame.aimPoint = Vec2{3.0F, 4.0F};
+    buffer.addFrame(frame);
+    for (int step = 0; step < 3; ++step) {
+        const InputState input = buffer.takeStep();
+        CHECK(input.move.x == 1.0F);
+        CHECK(input.run);
+        CHECK(input.drive.throttle == 1.0F);
+        CHECK(input.fire);
+        REQUIRE(input.aimPoint);
+        CHECK(input.aimPoint->x == 3.0F);
+        CHECK(input.aimPoint->y == 4.0F);
+    }
+
+    // All let go: the next step already sees nothing.
+    buffer.addFrame(InputState{});
+    const InputState after = buffer.takeStep();
+    CHECK(after.move.x == 0.0F);
+    CHECK_FALSE(after.run);
+    CHECK(after.drive.throttle == 0.0F);
+    CHECK_FALSE(after.fire);
+    CHECK_FALSE(after.aimPoint);
+}
+
+TEST_CASE("a press between two steps waits, and then acts in one step only") {
+    InputBuffer buffer;
+    InputState press;
+    press.buy = true;
+    press.enterExit = true;
+    press.toggleFreeCamera = true;
+    press.zoom = 1.0F;
+    buffer.addFrame(press);
+    // Two more frames with no step. The wheel turns once more.
+    InputState wheel;
+    wheel.zoom = 2.0F;
+    buffer.addFrame(wheel);
+    buffer.addFrame(InputState{});
+
+    const InputState first = buffer.takeStep();
+    CHECK(first.buy);
+    CHECK(first.enterExit);
+    CHECK(first.toggleFreeCamera);
+    CHECK(first.zoom == 3.0F);
+
+    const InputState second = buffer.takeStep();
+    CHECK_FALSE(second.buy);
+    CHECK_FALSE(second.enterExit);
+    CHECK_FALSE(second.toggleFreeCamera);
+    CHECK(second.zoom == 0.0F);
+}
+
+TEST_CASE("two quick presses: F3 cancels out, B and E ask once") {
+    InputBuffer buffer;
+    InputState press;
+    press.buy = true;
+    press.enterExit = true;
+    press.toggleFreeCamera = true;
+    buffer.addFrame(press);
+    buffer.addFrame(press);
+    const InputState first = buffer.takeStep();
+    CHECK(first.buy);
+    CHECK(first.enterExit);
+    CHECK_FALSE(first.toggleFreeCamera);
+    CHECK_FALSE(buffer.takeStep().buy);
+}
+
+TEST_CASE("a quick click between two steps fires once, where it was aimed") {
+    InputBuffer buffer;
+    InputState click;
+    click.fire = true;
+    click.aimPoint = Vec2{7.0F, -2.0F};
+    buffer.addFrame(click);
+    buffer.addFrame(InputState{}); // the button is up again, and still no step ran
+
+    const InputState first = buffer.takeStep();
+    CHECK(first.fire);
+    REQUIRE(first.aimPoint);
+    CHECK(first.aimPoint->x == 7.0F);
+    CHECK(first.aimPoint->y == -2.0F);
+
+    const InputState second = buffer.takeStep();
+    CHECK_FALSE(second.fire);
+    CHECK_FALSE(second.aimPoint);
+}
+
+TEST_CASE("the newest aim point wins, and a waiting click wins over F") {
+    InputBuffer buffer;
+    InputState mouse;
+    mouse.fire = true;
+    mouse.aimPoint = Vec2{1.0F, 1.0F};
+    buffer.addFrame(mouse);
+    mouse.aimPoint = Vec2{2.0F, 5.0F}; // the cursor moved
+    buffer.addFrame(mouse);
+    InputState key; // F fires with no aim point
+    key.fire = true;
+    buffer.addFrame(key);
+
+    const InputState first = buffer.takeStep();
+    CHECK(first.fire);
+    REQUIRE(first.aimPoint);
+    CHECK(first.aimPoint->x == 2.0F);
+    CHECK(first.aimPoint->y == 5.0F);
+
+    // The click is used up. F is still down, so the gun goes on firing the
+    // way the player faces.
+    const InputState second = buffer.takeStep();
+    CHECK(second.fire);
+    CHECK_FALSE(second.aimPoint);
 }
 
 TEST_CASE("clampMove keeps a straight full press as it is") {

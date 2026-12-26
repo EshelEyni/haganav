@@ -65,10 +65,11 @@ struct MinimapImage {
 [[nodiscard]] std::vector<Vec2> clipConvexPolygon(std::span<const Vec2> subject,
                                                   std::span<const Vec2> clip);
 
-// Where a ray from `origin` along `direction` meets the ground (height 0).
-// Both are in render space (y up, see groundToRender). The answer is a
-// ground point. It is empty when the ray never reaches the ground.
-[[nodiscard]] std::optional<Vec2> rayGroundHit(Vec3 origin, Vec3 direction);
+// Where a ray from `origin` along `direction` meets the ground, or the flat
+// plane `height` meters above it. Both vectors are in render space (y up, see
+// groundToRender). The answer is the ground point right under the hit. It is
+// empty when the ray never comes down to that height.
+[[nodiscard]] std::optional<Vec2> rayGroundHit(Vec3 origin, Vec3 direction, float height = 0.0F);
 
 // The player marker on the minimap: an arrow head with a notch at the back.
 // Each corner is an offset in screen pixels (at HUD scale 1) from the

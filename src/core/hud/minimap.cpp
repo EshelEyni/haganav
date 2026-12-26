@@ -135,13 +135,13 @@ std::vector<Vec2> clipConvexPolygon(std::span<const Vec2> subject, std::span<con
     return output;
 }
 
-std::optional<Vec2> rayGroundHit(Vec3 origin, Vec3 direction) {
-    // The ray must start above the ground and point down.
-    if (!(origin.y >= 0.0F) || !(direction.y < 0.0F)) {
+std::optional<Vec2> rayGroundHit(Vec3 origin, Vec3 direction, float height) {
+    // The ray must start above the plane and point down.
+    if (!(origin.y >= height) || !(direction.y < 0.0F)) {
         return std::nullopt;
     }
-    // Walk t steps along the ray until the height is 0: origin.y + t * direction.y = 0.
-    const float t = -origin.y / direction.y;
+    // Walk t steps along the ray to the plane: origin.y + t * direction.y = height.
+    const float t = (height - origin.y) / direction.y;
     // Render z points south, ground y points north (see groundToRender).
     const Vec2 hit{origin.x + (t * direction.x), -(origin.z + (t * direction.z))};
     if (!isFinite(hit)) {
