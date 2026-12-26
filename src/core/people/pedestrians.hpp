@@ -182,6 +182,10 @@ public:
     [[nodiscard]] std::uint32_t look(std::size_t i) const { return slots_.at(i).look; }
     // What the brain is doing.
     [[nodiscard]] WalkerState state(std::size_t i) const { return slots_.at(i).walker.state; }
+    // The index of the person with this body, active or not. std::nullopt
+    // for any other body (a car, the player), and for a body of another
+    // physics world. A shot asks it whom it hit.
+    [[nodiscard]] std::optional<std::size_t> indexOf(b2BodyId body) const;
     // How fast the controls asked person `i` to move in the last step, in
     // meters per second.
     [[nodiscard]] float controlSpeed(std::size_t i) const;

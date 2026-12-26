@@ -11,6 +11,7 @@ from .geometry import Box
 from .graph import build_graph
 from .landuse import extract_landuse
 from .osm import OsmData
+from .places import extract_places
 from .projection import LocalProjection
 from .roads import extract_roads
 
@@ -78,7 +79,19 @@ def build_map(city: City, osm: OsmData) -> dict:
     for road in roads:
         road.pop("_nodes", None)
     map_data["city"]["bounds"] = _bounds(map_data)
+    replace_places(map_data, osm)
     return map_data
+
+
+def replace_places(map_data: dict, osm: OsmData) -> None:
+    """Set the map's `places` list from the OSM data. Nothing else changes.
+
+    It uses the center and the bounds of the map itself, not of cities.toml.
+    So the new points always fit the coordinates that are already in the map.
+    """
+    city = map_data["city"]
+    proj = LocalProjection(*city["center"])
+    map_data["places"] = extract_places(osm, proj, tuple(city["bounds"]))
 
 
 def write_map(map_data: dict, path: Path) -> int:
@@ -102,6 +115,7 @@ def summarize(map_data: dict, size: int, path: Path) -> str:
         f"  roads:     {len(map_data['roads'])}\n"
         f"  buildings: {len(map_data['buildings'])}\n"
         f"  land use:  {len(map_data['landuse'])}\n"
+        f"  places:    {len(map_data['places'])}\n"
         f"  graph:     {len(graph['nodes'])} nodes, {len(graph['edges'])} edges "
         f"(largest of {stats.get('components', 0)} strongly connected parts; "
         f"{stats.get('dropped_nodes', 0)} nodes dropped)\n"

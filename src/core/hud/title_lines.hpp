@@ -1,6 +1,7 @@
 #pragma once
 
 // The plain text in the window's corner: a title line and a controls hint.
+// The game shows it only in the debug view (F3).
 // They used to be one long line. At 1280 x 800 that line reached back under
 // the street-name plate (issue #126). Two short lines stay clear of it.
 

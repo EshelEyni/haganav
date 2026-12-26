@@ -44,9 +44,10 @@ enum class TextDirection : std::uint8_t {
 // Reorders one line of text from logical to visual order. The line's base
 // direction comes from paragraphDirection(). Hebrew runs are reversed. Runs
 // of digits and Latin letters keep their left-to-right order. A number with
-// one separator inside, such as 1.5 or 12:30, stays whole. Brackets in
-// Hebrew runs are mirrored. LRM and RLM steer the order, then are dropped:
-// the font has no picture for them, so they would draw as boxes.
+// one separator inside, such as 1.5 or 12:30, stays whole. A sign that
+// touches a number, such as 50% or ₪1,500, stays on its side of the number.
+// Brackets in Hebrew runs are mirrored. LRM and RLM steer the order, then
+// are dropped: the font has no picture for them, so they would draw as boxes.
 [[nodiscard]] std::u32string toVisualOrder(std::u32string_view logical);
 
 // The same, for UTF-8 text in and out.

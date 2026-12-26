@@ -35,6 +35,11 @@ constexpr std::array<std::pair<std::string_view, LandUseKind>, 8> kLandUseNames 
     {"water", LandUseKind::Water},
 }};
 
+constexpr std::array<std::pair<std::string_view, PlaceKind>, 2> kPlaceNames = {{
+    {"clinic", PlaceKind::Clinic},
+    {"hospital", PlaceKind::Hospital},
+}};
+
 // The height_source names in a version 2 file. Unknown has no name: it only
 // stands for a version 1 file, which has no such field.
 constexpr std::array<std::pair<std::string_view, HeightSource>, 4> kHeightSourceNames = {{
@@ -320,6 +325,20 @@ LandUse readLandUse(const Json& obj, const std::string& where, std::size_t /*ind
     return area;
 }
 
+MapPlace readPlace(const Json& obj, const std::string& where, std::size_t /*index*/) {
+    MapPlace place;
+    place.osmId = readInt(obj, "osm_id", where);
+    place.point = readPoint(field(obj, "point", where), where + ".point");
+    const std::string kind = readString(obj, "kind", where);
+    for (const auto& [name, value] : kPlaceNames) {
+        if (name == kind) {
+            place.kind = value;
+            return place;
+        }
+    }
+    fail(where, "unknown kind \"" + kind + "\"");
+}
+
 // Reads an integer index and checks that 0 <= index < count.
 std::size_t readIndex(const Json& obj, const char* key, const std::string& where,
                       std::size_t count) {
@@ -392,14 +411,18 @@ RoadGraph readGraph(const Json& root, const std::vector<Road>& roads) {
     return graph;
 }
 
-// Fails if a point lies outside city.bounds. A point on the edge is inside.
+// A point on the edge of city.bounds is inside.
+bool isInside(Vec2 p, const CityInfo& city) {
+    return p.x >= city.boundsMin.x && p.x <= city.boundsMax.x && p.y >= city.boundsMin.y &&
+           p.y <= city.boundsMax.y;
+}
+
+// Fails if a point lies outside city.bounds.
 // `where` names the point list, for example "roads[2].points".
 void checkPointsInside(const std::vector<Vec2>& points, const CityInfo& city,
                        const std::string& where) {
     for (std::size_t i = 0; i < points.size(); ++i) {
-        const Vec2 p = points[i];
-        if (p.x < city.boundsMin.x || p.x > city.boundsMax.x || p.y < city.boundsMin.y ||
-            p.y > city.boundsMax.y) {
+        if (!isInside(points[i], city)) {
             fail(indexed(where, i), "point is outside city.bounds");
         }
     }
@@ -419,6 +442,11 @@ void checkInsideBounds(const CityMap& map) {
         checkPointsInside(map.landuse[i].polygon, map.city, indexed("landuse", i) + ".polygon");
     }
     checkPointsInside(map.graph.nodes, map.city, "graph.nodes");
+    for (std::size_t i = 0; i < map.places.size(); ++i) {
+        if (!isInside(map.places[i].point, map.city)) {
+            fail(indexed("places", i), "point is outside city.bounds");
+        }
+    }
 }
 
 CityMap readCityMap(const Json& root) {
@@ -451,6 +479,11 @@ CityMap readCityMap(const Json& root) {
         });
     map.landuse = readArray<LandUse>(root, "landuse", readLandUse);
     map.graph = readGraph(root, map.roads);
+    // This list is optional. Files made before it existed do not have it, and
+    // then the vector just stays empty.
+    if (root.contains("places")) {
+        map.places = readArray<MapPlace>(root, "places", readPlace);
+    }
     checkInsideBounds(map);
     return map;
 }

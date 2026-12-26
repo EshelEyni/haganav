@@ -1,7 +1,7 @@
 """Download OpenStreetMap data from Overpass, with a local cache.
 
-One request per city. The raw JSON is cached in tools/.cache/<city>.json
-and reused unless refresh is asked for.
+One request per city. The raw JSON is cached in tools/.cache/ and reused
+unless refresh is asked for.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from .config import City
+from .places import KINDS as PLACE_KINDS
 
 CACHE_DIR = Path(__file__).resolve().parent.parent / ".cache"
 
@@ -31,13 +32,28 @@ USER_AGENT = "haganav-mapgen/0.1 (open-source game map tool)"
 TIMEOUT_SECONDS = 300
 
 
-def build_query(city: City) -> str:
-    """The Overpass QL query for everything the game map needs."""
+# "nwr" means nodes, ways and relations.
+PLACES_LINE = f'  nwr["amenity"~"^({"|".join(PLACE_KINDS)})$"];\n'
+
+
+def _query(city: City, wanted: str) -> str:
+    """A query for the `wanted` lines, plus every node and way they are made of."""
     south, west, north, east = city.bbox
     return (
         f"[out:json][timeout:{TIMEOUT_SECONDS - 30}]"
         f"[bbox:{south},{west},{north},{east}];\n"
         "(\n"
+        f"{wanted}"
+        ");\n"
+        "(._;>;);\n"
+        "out body qt;\n"
+    )
+
+
+def build_query(city: City) -> str:
+    """The Overpass QL query for everything the game map needs."""
+    return _query(
+        city,
         '  way["highway"];\n'
         '  way["building"];\n'
         '  relation["building"];\n'
@@ -47,16 +63,20 @@ def build_query(city: City) -> str:
         '  relation["leisure"~"^(park|garden|playground|pitch)$"];\n'
         '  way["natural"~"^(water|wood|scrub|grassland)$"];\n'
         '  relation["natural"~"^(water|wood|scrub|grassland)$"];\n'
-        ");\n"
-        "(._;>;);\n"
-        "out body qt;\n"
+        + PLACES_LINE,
     )
 
 
-def cache_path(city: City, cache_dir: Path = CACHE_DIR) -> Path:
+def build_places_query(city: City) -> str:
+    """A small query for the places only (see --places-only)."""
+    return _query(city, PLACES_LINE)
+
+
+def cache_path(city: City, cache_dir: Path = CACHE_DIR, *, query: str | None = None) -> Path:
     """The cache file name includes a hash of the query. A changed bbox or
     query gets a new file, so a stale download is never reused."""
-    digest = hashlib.sha256(build_query(city).encode("utf-8")).hexdigest()[:10]
+    text = build_query(city) if query is None else query
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:10]
     return cache_dir / f"{city.id}-{digest}.json"
 
 
@@ -81,17 +101,21 @@ def _http_post(url: str, query: str) -> bytes:
 def fetch_osm(
     city: City,
     *,
+    query: str | None = None,
     refresh: bool = False,
     cache_dir: Path = CACHE_DIR,
     post: Callable[[str, str], bytes] = _http_post,
 ) -> dict:
-    """Return the Overpass JSON for a city. Uses the cache when it can."""
-    path = cache_path(city, cache_dir)
+    """Return the Overpass JSON for a city. Uses the cache when it can.
+
+    Without `query`, it asks for everything the map needs (build_query)."""
+    if query is None:
+        query = build_query(city)
+    path = cache_path(city, cache_dir, query=query)
     if path.exists() and not refresh:
         with path.open(encoding="utf-8") as f:
             return json.load(f)
 
-    query = build_query(city)
     errors = []
     for url in ENDPOINTS:
         try:
