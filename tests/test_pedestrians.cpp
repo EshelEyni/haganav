@@ -666,8 +666,8 @@ TEST_CASE("the player's car presses a crowd against a wall and sinks into nobody
     // pinned to a wall. Then a third person stops the car. Box2D pushes the
     // two apart, and the first one springs back at the car while it drives
     // on. They meet in the middle of a step, and Box2D's sweep misses that.
-    // Without Cars::stopAtPeople(), the car sank 16 to 17 cm into a person in
-    // 4 of these 40 runs. The car is slower than kCarKillSpeed: a dead person
+    // Without Cars::stopAtPeople(), the car sank up to 17.5 cm into a person in
+    // 3 of these 40 runs. The car is slower than kCarKillSpeed: a dead person
     // is gone at once, and then this rule has nothing to check.
     World world(gridCity());
     REQUIRE(stepQuiet(world, InputState{}).empty());
@@ -1918,10 +1918,14 @@ TEST_CASE("people within 30 m of the shooter or 10 m of the hit hear a shot, and
     }
     SUBCASE("a new person in the slot of someone who heard a shot and died") {
         people.hearShot(shooter, std::nullopt);
+        stepAlone(people, physics, shooter);
+        REQUIRE(people.flees(0));
+        people.hearShot(shooter, std::nullopt); // and one more, which the brain never hears
         people.harm(0, kMaxHealth);
         people.kill(physics, 0);
         CHECK(people.kills() == 1);
-        people.kill(physics, 0); // the slot is free already: nothing happens
+        CHECK_FALSE(people.flees(0)); // the slot is free, so nobody runs
+        people.kill(physics, 0);      // the slot is free already: nothing happens
         CHECK(people.kills() == 1);
         for (int step = 0; step < 10 && !people.active(0); ++step) {
             stepAlone(people, physics, shooter);

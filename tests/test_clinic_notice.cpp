@@ -101,6 +101,21 @@ TEST_CASE("the view does not jump to clear when the player falls again at once")
     CHECK(clinicDarkness(world) == 1.0F);
 }
 
+TEST_CASE("the darkness never leaves 0 to 1") {
+    World world;
+    lieUntilMove(world);
+    for (int i = 0; i < 2 * kClearSteps; ++i) {
+        world.update({});
+    }
+    // The player falls again, long after the view cleared. The next move is
+    // still far away too, so both times alone would give less than 0.
+    fall(world);
+    CHECK(clinicDarkness(world) == 0.0F);
+    // The game never leaves the player down for longer than this.
+    world.setPlayerDownSteps(kPlayerDownSteps + 10);
+    CHECK(clinicDarkness(world) == 1.0F);
+}
+
 TEST_CASE("the notice says what happened and what it cost") {
     const ClinicNotice paid = makeClinicNotice(1240);
     CHECK(paid.title == wokeUpTitle());

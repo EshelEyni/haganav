@@ -60,7 +60,8 @@ private:
     void drawPlate(core::Vec2 player, float scale) const;
     void drawCash(const std::string& cash, float scale) const;
     void drawStatusPanel(const core::PlayerStatus& status, float scale) const;
-    void drawSpotLine(const std::string& line, float scale) const;
+    // `statusPanel` is the panel's box, in design pixels. The line keeps clear of it.
+    void drawSpotLine(const std::string& line, const core::HudBox& statusPanel, float scale) const;
     void drawMinimap(const Camera3D& camera, core::Vec2 player, float facing, float scale) const;
 
     void drawMarkers(Vector2 center, core::Vec2 player, float scale) const;

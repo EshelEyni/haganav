@@ -92,13 +92,11 @@ constexpr float kCashStroke = 1.0F;    // makes the thin font heavier
 constexpr float kCashOutline = 3.0F;   // what shows of the 6 px line around each letter
 constexpr float kCashLetterGap = 3.0F; // so the outlines do not run into the next letter
 
-// The status panel (bottom left) and the line at a weapon spot. The places of
-// the panel's parts are in core/hud/status_panel.hpp.
+// The status panel (bottom left) and the line at a weapon spot. Their places
+// are in core/hud/status_panel.hpp.
 constexpr float kLabelFontSize = 13.0F;
 constexpr float kSegmentRadius = 3.0F;
 constexpr float kSpotFontSize = 16.0F;
-constexpr float kSpotLineHeight = 28.0F;
-constexpr float kSpotLineRise = 27.0F; // from the window's bottom edge, above the map credit
 constexpr float kSpotLinePadding = 14.0F;
 
 // The notice of the clinic screen.
@@ -430,7 +428,8 @@ void Hud::drawStatus(const core::PlayerStatus& status, std::optional<Vector2> cu
     drawCash(status.cash, scale);
     drawStatusPanel(status, scale);
     if (status.spotLine) {
-        drawSpotLine(*status.spotLine, scale);
+        drawSpotLine(*status.spotLine, core::layoutStatusPanel(status.ammo.has_value()).panel,
+                     scale);
     }
     if (status.aimMark && cursor) {
         // Last, so nothing hides where the player aims.
@@ -482,22 +481,30 @@ void Hud::drawStatusPanel(const core::PlayerStatus& status, float scale) const {
     }
 }
 
-void Hud::drawSpotLine(const std::string& line, float scale) const {
+void Hud::drawSpotLine(const std::string& line, const core::HudBox& statusPanel,
+                       float scale) const {
     if (font_ == nullptr || !font_->valid()) {
         return;
     }
     const Font& font = font_->font();
     const float size = kSpotFontSize * scale;
     const Vector2 extent = MeasureTextEx(font, line.c_str(), size, kTextSpacing);
-    const float height = kSpotLineHeight * scale;
-    const float width = extent.x + (2.0F * kSpotLinePadding * scale);
-    const Rectangle box{(static_cast<float>(GetScreenWidth()) - width) / 2.0F,
-                        static_cast<float>(GetScreenHeight()) - (kSpotLineRise * scale) - height,
-                        width, height};
+    // placeSpotLine() works in design pixels, so divide by the scale first.
+    const float windowWidth = static_cast<float>(GetScreenWidth()) / scale;
+    constexpr float kRingReach = kMinimapRadius + (kRingDarkWidth / 2.0F);
+    const core::HudBox minimap{.x = windowWidth - kMinimapInset - kRingReach,
+                               .y = core::kHudDesignHeight - kMinimapInset - kRingReach,
+                               .width = 2.0F * kRingReach,
+                               .height = 2.0F * kRingReach};
+    const Rectangle box =
+        toRectangle(core::placeSpotLine(windowWidth, (extent.x / scale) + (2.0F * kSpotLinePadding),
+                                        std::array{statusPanel, minimap}),
+                    scale);
     drawPanel(box, scale);
-    drawBoldText(font, line,
-                 Vector2{box.x + (kSpotLinePadding * scale), box.y + ((height - extent.y) / 2.0F)},
-                 size, kLabelText);
+    drawBoldText(
+        font, line,
+        Vector2{box.x + (kSpotLinePadding * scale), box.y + ((box.height - extent.y) / 2.0F)}, size,
+        kLabelText);
 }
 
 void Hud::drawClinicNotice(const core::ClinicNotice& notice) const {

@@ -554,9 +554,19 @@ TEST_CASE("the cap keeps the car closest to the start") {
     }
     CHECK(wouldBeLost > 10); // so the start really makes a difference here
 
-    // A start that is not a number counts as no start.
-    const std::vector<ParkedCar> plain = keepUnderCap(all, 60, std::nullopt);
-    CHECK(std::ranges::equal(keepUnderCap(all, 60, Vec2{std::nanf(""), 0.0F}), plain, sameCar));
+    // A start that is not a number counts as no start. Every distance to it is
+    // NaN, and then a search for the closest car gives the first one in the
+    // list. So put a car first that the cap leaves out.
+    std::vector<ParkedCar> lostFirst = all;
+    const std::vector<ParkedCar> kept = keepUnderCap(all, 60, std::nullopt);
+    const auto lost =
+        std::ranges::find_if(lostFirst, [&](const ParkedCar& c) { return !contains(kept, c); });
+    REQUIRE(lost != lostFirst.end());
+    std::iter_swap(lostFirst.begin(), lost);
+    const std::vector<ParkedCar> plain = keepUnderCap(lostFirst, 60, std::nullopt);
+    REQUIRE_FALSE(contains(plain, lostFirst.front()));
+    CHECK(
+        std::ranges::equal(keepUnderCap(lostFirst, 60, Vec2{std::nanf(""), 0.0F}), plain, sameCar));
     // With room for all cars, every car stays.
     CHECK(keepUnderCap(all, all.size(), std::nullopt).size() == all.size());
     CHECK(keepUnderCap({}, 60, Vec2{}).empty());

@@ -241,8 +241,9 @@ TEST_CASE("the figure falls flat on its back when the player's health runs out")
         world.update({});
     }
 
-    // Flat until the clinic, with the head behind the feet.
-    while (world.playerDown()) {
+    // Flat until the clinic, with the head behind the feet. The loop has a
+    // limit, so it also ends if a broken game never moves the player.
+    for (int i = 0; i < 2 * kPlayerDownSteps && world.playerDown(); ++i) {
         const MeshData lying = buildPlayerFigure(world, 1.0F);
         REQUIRE(lying.triangleCount() == kPersonTriangles); // no stain and no gun
         REQUIRE(topOf(lying) < 0.4F * kStandingTop);

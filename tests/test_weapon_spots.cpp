@@ -16,6 +16,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <limits>
 #include <optional>
@@ -69,7 +70,9 @@ CityMap emptyCity(float size) {
 
 // Three by three squares of 400 m, with a street every 100 m both ways.
 constexpr float kGridSize = 1200.0F;
-constexpr Vec2 kGridStart{650.0F, 604.0F}; // on a sidewalk in the middle square
+// On the asphalt of a street in the middle square. The game starts the player
+// on a sidewalk, but the spots do not need that.
+constexpr Vec2 kGridStart{650.0F, 604.0F};
 
 CityMap gridCity() {
     CityMap map = emptyCity(kGridSize);
@@ -151,6 +154,54 @@ TEST_CASE("the weapon spots depend only on the map, the start and the seed") {
     REQUIRE_FALSE(spots.empty());
     REQUIRE_FALSE(others.empty());
     CHECK(samePoint(spots[0], others[0])); // the one near the start is not random
+}
+
+TEST_CASE("the aim in a square is random both ways, in its middle half") {
+    // One square with one street, from side to side. So the spot shows where
+    // the aim was along the street. The start is far from every sidewalk.
+    for (const bool eastWest : {true, false}) {
+        CAPTURE(eastWest);
+        CityMap map = emptyCity(kWeaponSpotSquare);
+        map.roads.push_back(eastWest ? street({0.0F, 200.0F}, {400.0F, 200.0F})
+                                     : street({200.0F, 0.0F}, {200.0F, 400.0F}));
+        const CollisionMap solids = makeCollisionMap(map);
+        float least = kWeaponSpotSquare;
+        float most = 0.0F;
+        for (std::uint32_t seed = 1; seed <= 30; ++seed) {
+            const std::vector<Vec2> spots = placeWeaponSpots(map, solids, {100.0F, 100.0F}, seed);
+            REQUIRE(spots.size() == 1);
+            const float along = eastWest ? spots[0].x : spots[0].y;
+            least = std::min(least, along);
+            most = std::max(most, along);
+        }
+        CHECK(least < 150.0F);
+        CHECK(least >= 100.0F - kSidewalkSpotSpacing);
+        CHECK(most > 250.0F);
+        CHECK(most <= 300.0F + kSidewalkSpotSpacing);
+    }
+}
+
+TEST_CASE("two weapon spots are never closer than 200 m, even across the edge of a square") {
+    // Two squares side by side. The start is right at their shared edge, so
+    // the first spot is too, and the other square must look farther away.
+    const Vec2 start{400.0F, 204.0F};
+    CityMap map = emptyCity(800.0F);
+    SUBCASE("a street that goes far enough") {
+        map.roads.push_back(street({300.0F, 200.0F}, {800.0F, 200.0F}));
+        const CollisionMap solids = makeCollisionMap(map);
+        for (std::uint32_t seed = 1; seed <= 20; ++seed) {
+            CAPTURE(seed);
+            const std::vector<Vec2> spots = placeWeaponSpots(map, solids, start, seed);
+            checkSpots(map, solids, spots);
+            CHECK(distanceBetween(start, spots.at(0)) <= kStartSpotFarthest);
+        }
+    }
+    SUBCASE("a street that stays within 200 m of the first spot") {
+        // The first spot serves the other square too.
+        map.roads.push_back(street({300.0F, 200.0F}, {500.0F, 200.0F}));
+        const CollisionMap solids = makeCollisionMap(map);
+        CHECK(placeWeaponSpots(map, solids, start, kWeaponSpotSeed).size() == 1);
+    }
 }
 
 TEST_CASE("weapon spots keep clear of buildings") {

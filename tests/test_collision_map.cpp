@@ -762,6 +762,32 @@ TEST_CASE("lengthInside measures how much of a line is inside solids") {
         solids.lengthInside({0.0F, 0.0F}, {std::numeric_limits<float>::infinity(), 0.0F})));
 }
 
+TEST_CASE("a line right past an inner corner of a building still counts") {
+    CollisionMap solids({-50.0F, -50.0F}, {50.0F, 50.0F});
+    solids.addPolygon(kLShape); // its inner corner is at (8, 8)
+    const auto check = [&solids](Vec2 from, Vec2 to, float expected) {
+        CHECK(solids.lengthInside(from, to) == doctest::Approx(expected));
+        CHECK(solids.lengthInside(to, from) == doctest::Approx(expected));
+    };
+    // Both ends are deep inside the L, and the line passes its inner corner at
+    // 4 mm. So right there, one side of the line is free. The corner lies beside
+    // another place of the line each time, also beside its very middle.
+    constexpr float kNear = 8.0F - 0.003F;
+    for (const float before : {0.5F, 2.0F, 6.0F}) {
+        for (const float after : {0.5F, 2.0F, 6.0F}) {
+            CAPTURE(before);
+            CAPTURE(after);
+            check({kNear - before, kNear + before}, {kNear + after, kNear - after},
+                  (before + after) * std::numbers::sqrt2_v<float>);
+        }
+    }
+
+    // Along the inner side y = 8. The first 12 m only graze the wall. Past the
+    // corner, the line is inside: for 5 cm, and then for all 8 m to the end.
+    check({25.0F, 8.0F}, {7.95F, 8.0F}, 8.0F - 7.95F);
+    check({25.0F, 8.0F}, {-5.0F, 8.0F}, 8.0F);
+}
+
 TEST_CASE("a line that grazes a solid has no length inside it") {
     CollisionMap solids({-50.0F, -50.0F}, {50.0F, 50.0F});
     solids.addPolygon(
@@ -820,4 +846,9 @@ TEST_CASE("a line that grazes a solid has no length inside it") {
     // at (5, 0), and is 10 cm deep at the other end.
     CHECK(solids.lengthInside({0.0F, -0.1F}, {10.0F, 0.1F}) ==
           doctest::Approx(5.0F).epsilon(0.001));
+
+    // A circle is not like that. 5 mm inside its rim, the line still counts.
+    solids.addCircle({-20.0F, 0.0F}, 0.5F);
+    CHECK(solids.lengthInside({-30.0F, 0.495F}, {-10.0F, 0.495F}) ==
+          doctest::Approx(0.141F).epsilon(0.01));
 }

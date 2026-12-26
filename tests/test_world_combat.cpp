@@ -792,10 +792,14 @@ TEST_CASE("the player walks over a dead person's cash and gets it once") {
     world.update({}); // the first step fills the streets
     const std::optional<std::size_t> person = somePerson(world);
     REQUIRE(person);
-    // An open spot, far from every sidewalk.
-    const Vec2 spot{60.0F, 40.0F};
-    world.placePedestrian(*person, spot);
-    world.placePlayer({spot.x - 3.0F, spot.y});
+    // An open spot, about 17 m from the closest sidewalk. The person walks back
+    // there, so they are on the move when they die.
+    world.placePedestrian(*person, {35.0F, -25.0F});
+    for (int i = 0; i < kSimHz / 2; ++i) {
+        world.update({});
+    }
+    const Vec2 before = world.pedestrianPosition(*person);
+    world.placePlayer({before.x - 3.0F, before.y});
     world.setPedestrianHealth(*person, Health{.points = 0.0F});
     world.update({});
 
@@ -803,6 +807,7 @@ TEST_CASE("the player walks over a dead person's cash and gets it once") {
     REQUIRE(world.kills() == 1);
     REQUIRE(world.cashDrops().size() == 1);
     const CashDrop drop = world.cashDrops().front();
+    REQUIRE(distanceBetween(before, drop.position) > 0.01F); // they walked in their last step
     CHECK(drop.position.x == world.fallen().front().position.x);
     CHECK(drop.position.y == world.fallen().front().position.y);
     CHECK(drop.amount >= kMinDrop);
@@ -838,6 +843,30 @@ TEST_CASE("the player walks over a dead person's cash and gets it once") {
     CHECK(world.cash() == kStartCash + drop.amount);
     CHECK_FALSE(reports(world.checkInvariants(), "the cash does not add up"));
     CHECK_FALSE(reports(world.checkInvariants(), "dropped cash is out of reach"));
+}
+
+TEST_CASE("cash that lands at the player's feet is taken in the same step") {
+    World world(sampleMap());
+    world.update({});
+    const std::optional<std::size_t> person = somePerson(world);
+    REQUIRE(person);
+    world.placePlayer({60.0F, 40.0F});
+    world.placePedestrian(*person, {60.8F, 40.0F}); // next to the player, but not touching
+    world.setPedestrianHealth(*person, Health{.points = 0.0F});
+    world.update({});
+    REQUIRE(world.kills() == 1);
+    CHECK(world.cashDrops().empty());
+    CHECK(world.wallet().pickedUp >= kMinDrop);
+    CHECK(world.cash() == kStartCash + world.wallet().pickedUp);
+}
+
+TEST_CASE("the player also picks up cash in free camera") {
+    World world;
+    world.setFreeCamera(true);
+    world.dropCash(world.playerPosition(), 25);
+    world.update({});
+    CHECK(world.cashDrops().empty());
+    CHECK(world.cash() == kStartCash + 25);
 }
 
 TEST_CASE("each dead person drops cash, from its own random numbers") {

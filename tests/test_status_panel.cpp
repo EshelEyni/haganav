@@ -13,6 +13,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <filesystem>
 #include <limits>
@@ -214,6 +215,39 @@ TEST_CASE("the ammo row goes under the health bar, and the panel grows upward") 
     CHECK(with.panel.bottom() == doctest::Approx(without.panel.bottom()));
     CHECK(with.panel.bottom() < kHudDesignHeight);
     CHECK(with.panel.y < without.panel.y);
+}
+
+TEST_CASE("the line at a weapon spot keeps clear of both bottom corners") {
+    constexpr float kLineWidth = 330.0F;
+    const HudBox panel = layoutStatusPanel(true).panel;
+    // A box for the minimap, in the right corner of a window this wide.
+    const auto minimapIn = [](float windowWidth) {
+        return HudBox{.x = windowWidth - 199.0F, .y = 601.0F, .width = 181.0F, .height = 181.0F};
+    };
+    const auto apart = [](const HudBox& a, const HudBox& b) {
+        return a.right() < b.x || b.right() < a.x || a.bottom() < b.y || b.bottom() < a.y;
+    };
+    // The normal window, 1280 x 800. The line is at the bottom, above the credit.
+    const HudBox normal = placeSpotLine(1280.0F, kLineWidth, std::array{panel, minimapIn(1280.0F)});
+    CHECK(normal.x == doctest::Approx((1280.0F - kLineWidth) / 2.0F));
+    CHECK(normal.bottom() == doctest::Approx(kHudDesignHeight - kSpotLineRise));
+
+    // 800 x 1200 is 533 design pixels wide. Then it covers a part of both.
+    for (const float windowWidth : {1280.0F, 1000.0F, 900.0F, 800.0F, 533.0F}) {
+        CAPTURE(windowWidth);
+        const HudBox minimap = minimapIn(windowWidth);
+        const HudBox line = placeSpotLine(windowWidth, kLineWidth, std::array{panel, minimap});
+        CHECK(line.width == kLineWidth);
+        CHECK(line.height == kSpotLineHeight);
+        CHECK(line.x == doctest::Approx((windowWidth - kLineWidth) / 2.0F));
+        CHECK(apart(line, panel));
+        CHECK(apart(line, minimap));
+        CHECK(line.y > kHudDesignHeight / 2.0F); // still in the lower half
+    }
+    // It goes no higher than it must: above the panel alone, if it only meets that.
+    const HudBox abovePanel = placeSpotLine(900.0F, kLineWidth, std::array{panel});
+    CHECK(abovePanel.bottom() < panel.y);
+    CHECK(abovePanel.bottom() > panel.y - 20.0F);
 }
 
 TEST_CASE("the big cash font has every character of every amount") {

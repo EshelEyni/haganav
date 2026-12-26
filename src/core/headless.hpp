@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/combat/weapon.hpp"
 #include "core/fixed_timestep.hpp"
 #include "core/input.hpp"
 #include "core/world.hpp"
@@ -85,6 +86,7 @@ inline constexpr std::uint64_t kScriptCycleFrames = kScriptShootStart + kScriptS
 // How far away the script looks for a person to shoot at, in meters. It is
 // less than kSmgRange, so every shot at a person can reach them.
 inline constexpr float kScriptAimReach = 35.0F;
+static_assert(kScriptAimReach < kSmgRange, "the script must not aim at people out of range");
 
 // The scripted input for a given frame, so headless runs exercise the input
 // path, the collisions and the cars. Each cycle of kScriptCycleFrames does
