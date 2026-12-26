@@ -72,6 +72,45 @@ TEST_CASE("a separator that is not between two digits stays neutral") {
     CHECK(toVisualOrder(std::u32string_view(U"אב 12.")) == U".12 בא");
 }
 
+TEST_CASE("a sign that touches a number stays with it") {
+    // Before this rule, the sign turned RTL and jumped to the other side: "%50".
+    CHECK(toVisualOrder(std::u32string_view(U"אב 50%")) == U"50% בא");
+    CHECK(toVisualOrder(std::u32string_view(U"א 50% ב")) == U"ב 50% א");
+    CHECK(toVisualOrder(std::u32string_view(U"אב ₪1,500")) == U"₪1,500 בא");
+    CHECK(toVisualOrder(std::u32string_view(U"א 1,500₪ ב")) == U"ב 1,500₪ א");
+    CHECK(toVisualOrder(std::u32string_view(U"₪40 אב")) == U"בא ₪40");
+    CHECK(toVisualOrder(std::u32string_view(U"אב (50%)")) == U"(50%) בא");
+    // Other signs of the same kind.
+    CHECK(toVisualOrder(std::u32string_view(U"אב $5")) == U"$5 בא");
+    CHECK(toVisualOrder(std::u32string_view(U"אב 20°")) == U"20° בא");
+    // A whole run of signs joins the number.
+    CHECK(toVisualOrder(std::u32string_view(U"אב $₪5%%")) == U"$₪5%% בא");
+    // The same inside Hebrew in an LTR line.
+    CHECK(toVisualOrder(std::u32string_view(U"Hi אב ₪1,500 גד")) == U"Hi דג ₪1,500 בא");
+}
+
+TEST_CASE("a dash between two signs does not join the numbers") {
+    // Read from the right: alef-bet, then 5%, then 10%. The dash touches the
+    // signs, not two digits, so 5% and 10% stay two separate numbers.
+    // This fails if the signs join their numbers before the separators do.
+    CHECK(toVisualOrder(std::u32string_view(U"אב 5%-10%")) == U"10%-5% בא");
+}
+
+TEST_CASE("a sign with a space before it follows the text around it") {
+    // Read from the right: alef-bet, then 1,500, then the shekel sign.
+    CHECK(toVisualOrder(std::u32string_view(U"אב 1,500 ₪")) == U"₪ 1,500 בא");
+    CHECK(toVisualOrder(std::u32string_view(U"א 1,500 ₪ ב")) == U"ב ₪ 1,500 א");
+    // A sign with no number at all turns around with the Hebrew text.
+    CHECK(toVisualOrder(std::u32string_view(U"אב%")) == U"%בא");
+}
+
+TEST_CASE("signs next to numbers leave Latin text unchanged") {
+    for (const std::u32string_view text :
+         {U"Main 50%", U"Pay ₪1,500 now", U"Pay 1,500 ₪", U"50%", U"₪1,500", U"1,500 ₪"}) {
+        CHECK(toVisualOrder(text) == text);
+    }
+}
+
 TEST_CASE("Latin words inside Hebrew keep their order, with the spaces between them") {
     CHECK(toVisualOrder(std::u32string_view(U"א New York ב")) == U"ב New York א");
 }
