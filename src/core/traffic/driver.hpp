@@ -141,9 +141,9 @@ struct DriverCommand {
 // a straight street can do the next 30 m in about 3 s, and one that drives
 // round a small roundabout needs about 6 s.
 //
-// `stations` are the path's pathStations(). An empty stretch takes 0
-// seconds. The result is NaN if the path, the stations or a number does not
-// make sense.
+// `stations` are the path's pathStations(). Only the part of the stretch that
+// lies on the path counts. An empty stretch takes 0 seconds. The result is
+// NaN if the path, the stations or a number does not make sense.
 [[nodiscard]] float secondsAlongPath(std::span<const PathPoint> path,
                                      std::span<const float> stations, PathRange range, float speed);
 

@@ -191,7 +191,11 @@ float secondsAlongPath(std::span<const PathPoint> path, std::span<const float> s
         !std::isfinite(range.from) || !std::isfinite(range.to) || !std::isfinite(speed)) {
         return std::numeric_limits<float>::quiet_NaN();
     }
-    const float length = range.to - range.from;
+    // Only the part on the path counts. So a wild range cannot ask for a huge
+    // number of steps below.
+    const float end = stations.back();
+    const float from = std::clamp(range.from, 0.0F, end);
+    const float length = std::clamp(range.to, 0.0F, end) - from;
     if (length <= 0.0F) {
         return 0.0F;
     }
@@ -205,7 +209,7 @@ float secondsAlongPath(std::span<const PathPoint> path, std::span<const float> s
     std::vector<float> limits(count);
     std::size_t next = 0;
     for (std::size_t k = 0; k < count; ++k) {
-        const float at = range.from + (static_cast<float>(k + 1) * step);
+        const float at = from + (static_cast<float>(k + 1) * step);
         while (next + 1 < path.size() && stations[next] < at) {
             ++next;
         }

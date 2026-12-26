@@ -1101,11 +1101,18 @@ std::vector<ZoneVerdict> judgeZone(std::span<const ZoneCar> cars) {
         return !followed && !leads && conflict(k, other);
     };
 
-    // True if the ways of two cars split and meet again at a later zone. They
-    // come to that zone on different lanes, so neither one follows the other.
-    const auto meetAgain = [&](std::size_t a, std::size_t b) {
-        return std::ranges::any_of(cars[a].later, [&](const ZonePass& p) {
-            return std::ranges::any_of(cars[b].later, [&p](const ZonePass& q) {
+    // True if car k can drive off while car `other` stands where it is, and
+    // `other` cannot hit it after that (see "Queues" in the header).
+    const auto leavesBehind = [&](std::size_t k, std::size_t other) {
+        const std::array<Vec2, 2> body{cars[other].rear, cars[other].front};
+        if (tracksConflict(cars[k].ahead, body, kDetourConflictGap)) {
+            return false; // too close to drive past it
+        }
+        // If their ways split and meet again at a later zone, `other` could
+        // overtake car k. They come to that zone on different lanes, so
+        // neither one follows the other there.
+        return std::ranges::none_of(cars[k].later, [&](const ZonePass& p) {
+            return std::ranges::any_of(cars[other].later, [&p](const ZonePass& q) {
                 return p.zone == q.zone && p.fromEdge != q.fromEdge;
             });
         });
@@ -1123,9 +1130,7 @@ std::vector<ZoneVerdict> judgeZone(std::span<const ZoneCar> cars) {
                 return false; // not a car of this zone, so it may move at any moment
             }
             if (ahead->car == cars[k].car) {
-                // It is free as soon as car k drives off. So it must stay
-                // behind car k after that.
-                return !meetAgain(other, k);
+                return true;
             }
             // A car that asks needs the rules to let it in, and they do not
             // do that while car k is in its way.
@@ -1146,7 +1151,8 @@ std::vector<ZoneVerdict> judgeZone(std::span<const ZoneCar> cars) {
         // car that went in clearly before it.
         const auto blocksK = [&](std::size_t other) {
             const ZoneCar& o = cars[other];
-            if (o.committed && (queueWaitsFor(other, k) || (!o.near && clearlyFirst(car, o)))) {
+            const bool goesFirst = !o.near && clearlyFirst(car, o);
+            if (o.committed && (goesFirst || (queueWaitsFor(other, k) && leavesBehind(k, other)))) {
                 return false;
             }
             return inWay(k, other);

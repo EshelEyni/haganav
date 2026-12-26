@@ -88,7 +88,7 @@
 //    in the zone, ahead of another car on that car's way. That car only
 //    follows the asking car, so it does not count either (#265).
 //    A committed car also does not count if its queue waits for the asking
-//    car (see "Queues" below).
+//    car, and the asking car can drive past it (see "Queues" below).
 // 2. Its way has room: no car slower than kExitCrawlSpeed and no person who
 //    stays there is on its way through the group, or in the first
 //    kExitRoom meters past it. Otherwise it could stop in the junction, in
@@ -133,13 +133,14 @@
 // moment. Then the queue behind it moves, too. So behind one of those, a
 // committed car counts, as always.
 //
-// Once A has driven off, C may drive, too. So A only goes first where C
-// cannot hit it after that, because C stays behind it. That is not so in
-// two places. At a tight zone or a bend zone, two cars have no room to
-// pass. And if the ways of A and C split and meet again at a later zone of
-// their groups, C could overtake A and meet it there. In both places, A
-// waits for C, as before, and they may stand for good. That is better than
-// a crash.
+// The car that goes first must also leave C behind for good. So C still
+// counts in two cases:
+// - The car could not drive past C. C may stand in front of it, nose to nose
+//   or at an angle. So the car's way must keep kDetourConflictGap from the
+//   spot where C stands.
+// - The ways of the two cars split and meet again at a later zone of their
+//   groups. Then C could overtake the car, and meet it there.
+// In both cases the cars may stand for good. That is better than a crash.
 //
 // --- Room to wait ---
 // Take two narrow bends on one street, with room for one car between them.
@@ -685,9 +686,14 @@ struct ZoneCar {
     bool near = true;
     // The car it stands and waits for, if any: an index in Cars. The rules
     // follow a queue along it (see "Queues" above). It may be a car that is
-    // not at this zone, such as a parked car. It stays empty at a zone where
-    // two cars have no room to pass, so there every committed car counts.
+    // not at this zone, such as a parked car.
     std::optional<std::size_t> waitsFor;
+    // Where its bumpers really are. The car may stand a little off its path.
+    Vec2 rear;
+    Vec2 front;
+    // Its way from its front bumper to the end of its track. Empty once the
+    // front bumper is past that end.
+    std::vector<Vec2> ahead;
     // The zones of its group past this one, in the order of its way.
     std::span<const ZonePass> later;
     // Its center is in the zone, so its track starts at its rear bumper.

@@ -606,6 +606,10 @@ TEST_CASE("secondsAlongPath gives 0 for an empty stretch, and NaN for bad input"
     const std::vector<float> stations = pathStations(path);
     CHECK(secondsAlongPath(path, stations, {.from = 5.0F, .to = 5.0F}, 3.0F) == 0.0F);
     CHECK(secondsAlongPath(path, stations, {.from = 5.0F, .to = 2.0F}, 3.0F) == 0.0F);
+    // Only the 20 m of the path count.
+    CHECK(secondsAlongPath(path, stations, {.from = -1e30F, .to = 1e30F}, 3.0F) ==
+          secondsAlongPath(path, stations, {.from = 0.0F, .to = 20.0F}, 3.0F));
+    CHECK(secondsAlongPath(path, stations, {.from = 1e30F, .to = 2e30F}, 3.0F) == 0.0F);
     CHECK(std::isnan(secondsAlongPath({}, {}, {.from = 0.0F, .to = 5.0F}, 3.0F)));
     CHECK(std::isnan(secondsAlongPath(path, {}, {.from = 0.0F, .to = 5.0F}, 3.0F)));
     CHECK(std::isnan(secondsAlongPath(path, stations, {}, 3.0F)));

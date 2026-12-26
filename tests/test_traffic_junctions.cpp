@@ -673,6 +673,34 @@ TEST_CASE("rule 1: a car does not wait for a committed car that waits for it (#3
     CHECK(mayEnter(cars, 1));
 }
 
+TEST_CASE("rule 1: a car waits for the car that waits for it if it cannot drive past it (#310)") {
+    std::vector<ZoneCar> cars{committedCar(0, kEastbound, 10), askingCar(1, kNorthbound, 20)};
+    cars[0].waitsFor = 1;
+    // Car 1 still has to drive north from (1.5, 0). Car 0 stands beside its
+    // way, and it faces south.
+    cars[1].ahead = {{1.5F, 0.0F}, {1.5F, 12.0F}};
+    const auto standAt = [&cars](float x) {
+        cars[0].rear = {x, 8.0F};
+        cars[0].front = {x, 8.0F - (2.0F * kCarHalfSize.x)};
+    };
+    standAt(1.5F + kDetourConflictGap + 0.1F);
+    CHECK(mayEnter(cars, 1));
+    standAt(1.5F + kDetourConflictGap - 0.1F);
+    CHECK_FALSE(mayEnter(cars, 1));
+    // The same holds if car 0 waits for it at the end of a longer queue.
+    cars.push_back(askingCar(2, {{-12.0F, 4.0F}, {12.0F, 4.0F}}, 30));
+    cars[2].askedAt = 200;
+    cars[0].waitsFor = 2;
+    CHECK_FALSE(mayEnter(cars, 1));
+    standAt(1.5F + kDetourConflictGap + 0.1F);
+    CHECK(mayEnter(cars, 1));
+    // A car that stands right behind it is not in its way.
+    cars[0].waitsFor = 1;
+    cars[0].rear = {1.5F, -6.0F - (2.0F * kCarHalfSize.x)};
+    cars[0].front = {1.5F, -6.0F};
+    CHECK(mayEnter(cars, 1));
+}
+
 TEST_CASE("rule 1: a car waits for the car behind it if that car could overtake it (#310)") {
     std::vector<ZoneCar> cars{committedCar(0, kEastbound, 10), askingCar(1, kNorthbound, 20)};
     cars[0].waitsFor = 1;
@@ -1388,7 +1416,7 @@ namespace {
 
 // Two cars drive through the roundabout of roundaboutCity().
 struct RoundaboutPair {
-    std::size_t x = 0; // comes from the north, and drives the whole half circle
+    std::size_t x = 0; // starts first
     std::size_t y = 0;
 };
 
@@ -1459,6 +1487,22 @@ void steps(World& world, int count) {
 }
 
 } // namespace
+
+TEST_CASE("a car that would be at a far junction only just before another car waits (#276)") {
+    // Both cars come from the west, and both are still far from the junction
+    // at kRoundBottom. Car y could be there first, but only by a moment. Real
+    // cars never drive exactly as planned. So if y went, they could meet.
+    const CityMap map = roundaboutCity();
+    for (int delay = 60; delay <= 72; delay += 4) {
+        CAPTURE(delay);
+        World world(map);
+        quiet(world);
+        const std::size_t x = startAtLine(world, map, kRoundLowerWest, kRoundLower, 12.0F, 1);
+        steps(world, delay);
+        const std::size_t y = startAtLine(world, map, kRoundWest, kRoundLeft, 0.5F, 1);
+        driveOut(world, {.x = x, .y = y});
+    }
+}
 
 TEST_CASE("three cars at two junctions do not wait for each other in a circle (#276)") {
     const CityMap map = pairCity();
@@ -3826,6 +3870,48 @@ CityMap crossAndBendCity() {
     return map;
 }
 
+// Three narrow streets meet at kSlantCross: from the west, from the east, and
+// from the north at a slant. Behind them, a street joins their other ends, so
+// no street is a dead end.
+enum SlantNode : std::size_t {
+    kSlantCross,
+    kSlantWest,
+    kSlantEast,
+    kSlantNorth,
+    kSlantNw,
+    kSlantTop,
+    kSlantNe
+};
+
+CityMap slantCity() {
+    constexpr float kTop = kArm + 30.0F;
+    constexpr float kSlant = 20.0F; // how far east the north street ends
+    CityMap map;
+    map.attribution = "Map data (c) OpenStreetMap contributors, ODbL";
+    map.city.boundsMin = {-kCityHalf, -kCityHalf};
+    map.city.boundsMax = {kCityHalf, kCityHalf};
+    map.graph.nodes = {{0.0F, 0.0F},  {-kArm, 0.0F},  {kArm, 0.0F}, {kSlant, kArm},
+                       {-kArm, kTop}, {kSlant, kTop}, {kArm, kTop}};
+    const auto street = [&map](std::size_t from, std::size_t to) {
+        const Vec2 a = map.graph.nodes[from];
+        const Vec2 b = map.graph.nodes[to];
+        const std::size_t index = map.roads.size();
+        map.roads.push_back(makeRoad({a, b}, false));
+        map.roads.back().width = kNarrowWidth;
+        map.graph.edges.push_back({from, to, lengthOf(sub(b, a)), index});
+        map.graph.edges.push_back({to, from, lengthOf(sub(b, a)), index});
+    };
+    street(kSlantWest, kSlantCross);
+    street(kSlantEast, kSlantCross);
+    street(kSlantNorth, kSlantCross);
+    street(kSlantWest, kSlantNw);
+    street(kSlantNw, kSlantTop);
+    street(kSlantTop, kSlantNe);
+    street(kSlantNe, kSlantEast);
+    street(kSlantNorth, kSlantTop);
+    return map;
+}
+
 // Car c comes from the west on the map of forkCity(), and commits to both
 // junctions. It takes one branch. Car a then starts on the other branch,
 // `station` meters past its start, so it has no turn. Its body is on c's way.
@@ -3895,7 +3981,47 @@ TEST_CASE("a car is not overtaken by the car behind it, and hit where their ways
     }
 }
 
-TEST_CASE("cars that have no room to pass still wait for each other at a bend (#310)") {
+TEST_CASE("a car does not drive off into the car that waits in front of it (#310)") {
+    // Car c turns right, into the street from the north. Car a stands there,
+    // past its stop line and without a turn. So c stops in front of a, at a
+    // slant, and waits for it. The way of a to the west leads clear of c. Its
+    // way to the east leads close past the corner of c.
+    const CityMap map = slantCity();
+    const Routes routes = routesOf(map);
+    const JunctionZones zones(map, routes);
+    const JunctionZone& zone = zones.zones()[*zones.zoneOf(kSlantCross)];
+    const std::size_t fromEast = edgeOf(map, kSlantEast, kSlantCross);
+    const std::size_t fromNorth = edgeOf(map, kSlantNorth, kSlantCross);
+    const std::uint32_t right = seedFor(routes, fromEast, edgeOf(map, kSlantCross, kSlantNorth));
+    for (const bool west : {true, false}) {
+        const std::uint32_t seed =
+            seedFor(routes, fromNorth, edgeOf(map, kSlantCross, west ? kSlantWest : kSlantEast));
+        for (const float pastLine : {2.0F, 3.0F, 4.0F}) {
+            CAPTURE(west);
+            CAPTURE(pastLine);
+            World world(map);
+            quiet(world);
+            const std::optional<std::size_t> c = world.startTrafficCar(
+                fromEast, stationBeforeLine(routes, zone, fromEast, 0.5F, kSlantCross), right);
+            REQUIRE(c);
+            steps(world, 60);
+            const std::optional<std::size_t> a = world.startTrafficCar(
+                fromNorth, stationBeforeLine(routes, zone, fromNorth, -pastLine, kSlantCross),
+                seed);
+            REQUIRE(a);
+            steps(world, 20 * kSimHz); // no two cars touch
+            const auto isOut = [&world](std::size_t car) {
+                return !world.carActive(car) || lengthOf(world.carPosition(car)) > 30.0F;
+            };
+            // On the way to the east, they stand for good. That is better than
+            // a crash.
+            CHECK(isOut(*a) == west);
+            CHECK(isOut(*c) == west);
+        }
+    }
+}
+
+TEST_CASE("a car does not swing into the car that waits in front of it at a bend (#310)") {
     // Car a stands in the bend without a turn. Car c comes round the bend the
     // other way, and stops close in front of it. If a drove off, it would
     // swing into c. So a waits, although c waits for a, too.
