@@ -19,7 +19,7 @@ AI cars drive the streets around you, and people walk the sidewalks.
 You start with ₪200. At a weapon spot on the sidewalk you buy a submachine gun and ammo.
 Three bullets kill a person, and people nearby run away. A car that hits a person faster than 10 m/s (36 km/h) kills them too.
 A slower car only pushes them or knocks them down, and they get up again unhurt.
-A dead person drops ₪10 to ₪40. The cash lies there for 60 s.
+A dead person drops ₪10 to ₪40. The cash lies next to their feet for 60 s.
 Fast cars and hard crashes hurt you too. With no health left, you wake up at the closest clinic,
 without the gun and with 20% less cash.
 
@@ -86,7 +86,7 @@ On a Mac, the program options below are the same. Only the path changes: `build/
 | Hold `Space` (in a car) | Handbrake. In a fast turn the rear slides out, and the car drifts |
 | Left mouse button (on foot, with the gun) | Shoot at the mouse cursor. Hold it to keep firing |
 | `F` (on foot, with the gun) | Shoot the way the player faces, for example on a trackpad. Hold it to keep firing |
-| `B` (on foot, at a weapon spot) | Buy the gun with 60 shots for ₪100. With the gun, buy 60 more shots for ₪40 |
+| `B` (on foot, at a weapon spot) | Buy the gun with 60 shots for ₪100. With the gun, buy 60 more shots for ₪40. The gun holds 300 shots, and a pack must fit as a whole. So with more than 240 shots, `B` sells nothing |
 | Mouse wheel | Zoom in and out |
 | `F2` | Turn the color grade on or off |
 | `F3` | Turn the debug view on or off: the free camera, and the debug text (the frame rate, the tick count and a list of keys) |

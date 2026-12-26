@@ -414,8 +414,8 @@ public:
     // The player's money (see cash.hpp). The player starts with kStartCash.
     [[nodiscard]] const Wallet& wallet() const { return wallet_; }
     [[nodiscard]] int cash() const { return wallet_.cash; } // shekels in hand
-    // The cash on the ground, oldest first. Each dead person drops some where
-    // they died, whoever killed them. On foot, the player picks up every drop
+    // The cash on the ground, oldest first. Each dead person drops some next
+    // to their feet (see cashSpot()), whoever killed them. On foot, the player picks up every drop
     // within kCashReach, in free camera too. In a car, or lying down, they pick
     // up nothing.
     [[nodiscard]] std::span<const CashDrop> cashDrops() const { return cashDrops_.all(); }

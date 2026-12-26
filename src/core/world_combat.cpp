@@ -6,6 +6,7 @@
 
 #include "core/collision_map.hpp"
 #include "core/combat/cash.hpp"
+#include "core/combat/cash_spot.hpp"
 #include "core/combat/clinic.hpp"
 #include "core/combat/fallen.hpp"
 #include "core/combat/health.hpp"
@@ -249,18 +250,20 @@ void World::removeDead() {
     // new ones do not lose the first step of their time.
     fallen_.step(cameraFocus_, viewRadius(cameraDistance_) + kFallenViewMargin);
     cashDrops_.step();
-    if (!pedestrians_) {
-        return; // the test scene has no pedestrians
+    if (!pedestrians_ || !solids_) {
+        return; // the test scene has no pedestrians, and no CollisionMap
     }
+    const auto underCar = [this](Vec2 spot) { return touchesCar(spot, kPlayerRadius); };
     for (std::size_t i = 0; i < pedestrians_->count(); ++i) {
         if (!pedestrians_->active(i) || !isOut(pedestrians_->health(i))) {
             continue;
         }
-        fallen_.add({.position = pedestrians_->position(i),
-                     .facing = pedestrians_->facing(i),
-                     .look = pedestrians_->look(i),
-                     .age = stepsFallen(pedestrians_->down(i))});
-        cashDrops_.add(pedestrians_->position(i), dropAmount(cashRandom_));
+        const FallenPerson person{.position = pedestrians_->position(i),
+                                  .facing = pedestrians_->facing(i),
+                                  .look = pedestrians_->look(i),
+                                  .age = stepsFallen(pedestrians_->down(i))};
+        fallen_.add(person);
+        cashDrops_.add(cashSpot(person, *solids_, underCar), dropAmount(cashRandom_));
         pedestrians_->kill(physics_, i);
     }
 }
@@ -352,8 +355,9 @@ void World::checkCash(std::vector<std::string>& broken) const {
     if (!addsUp(wallet_)) {
         broken.emplace_back("the cash does not add up");
     }
-    // People stand clear of walls, so the place where one died is free, and
-    // the player can walk there. The radius 0 asks only about the center.
+    // cashSpot() picks a free spot next to the feet, or else the feet. People
+    // stand clear of walls, so both are free, and the player gets within
+    // reach. The radius 0 asks only about the center.
     // Everything outside the area counts as solid, and so does a NaN point.
     const bool anyInSolid = std::ranges::any_of(
         cashDrops(), [this](const CashDrop& drop) { return touchesSolid(drop.position, 0.0F); });
