@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <numbers>
 #include <optional>
 #include <span>
@@ -148,6 +149,36 @@ std::optional<Vec2> rayGroundHit(Vec3 origin, Vec3 direction, float height) {
         return std::nullopt; // an almost flat ray can run off to infinity
     }
     return hit;
+}
+
+std::vector<Vec2> minimapMarkers(Vec2 center, std::span<const Vec2> places) {
+    std::vector<Vec2> markers;
+    std::optional<Vec2> closestMarker;
+    float closest = std::numeric_limits<float>::infinity();
+    for (const Vec2 place : places) {
+        const Vec2 way{place.x - center.x, place.y - center.y};
+        const float distance = std::hypot(way.x, way.y);
+        // Meters to parts of the radius. Then cut what is too long.
+        const float part = distance / kMinimapRadiusMeters;
+        const float cut = part > kMinimapMarkerReach ? kMinimapMarkerReach / part : 1.0F;
+        const Vec2 marker{way.x / kMinimapRadiusMeters * cut,
+                          -way.y / kMinimapRadiusMeters * cut}; // north is up
+        // A broken (NaN) place fails both comparisons, so it gets no marker.
+        if (distance < closest) {
+            // The one that was the closest so far is now one of the others.
+            if (closestMarker && closest <= kMinimapRadiusMeters) {
+                markers.push_back(*closestMarker);
+            }
+            closest = distance;
+            closestMarker = marker;
+        } else if (distance <= kMinimapRadiusMeters) {
+            markers.push_back(marker);
+        }
+    }
+    if (closestMarker) {
+        markers.push_back(*closestMarker);
+    }
+    return markers;
 }
 
 MinimapArrow minimapArrow(float facing) {

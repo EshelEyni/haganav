@@ -118,6 +118,7 @@ and [Dead people](#dead-people)):
 | Shot line | `#fff6c8` |
 | Dust where a shot hits a wall | the wall's own color |
 | Cash on the ground | `#e3b94a` (the cash color of the HUD) |
+| Crate on a weapon spot | sides `#7b6334`, inside `#5a4a32` |
 | Stripe on a weapon spot | `#c8641c` (the player accent) |
 | Stain under a dead person | `#3b2522` |
 
@@ -236,7 +237,7 @@ No model, sprite, name or look comes from another game. No car shows a real bran
   They never show the stripe.
 - Shadows: every car casts a sun shadow into the one shadow mask, by the rule in [Light and shadow](#light-and-shadow).
   The player's car casts one too. Only people on foot have no shadow: the player and the pedestrians.
-- Draw order: the city and its shadow mask first, then the parked cars and the AI cars, then the pedestrians, then the player's car,
+- Draw order: the city and its shadow mask first, then the weapon spots and the cash, then the parked cars and the AI cars, then the pedestrians, then the player's car,
   then the player, then the faint copy of the player's car.
   Cars and pedestrians are drawn after the mask is blended, like the player. So no shadow falls on them.
 - Under a tree canopy, the player's car shows as a faint copy at half opacity, like the player on foot.
@@ -282,6 +283,11 @@ at marked spots (#334). The looks below are defaults. The user can change them.
   It shows only while the player holds a gun on foot. It is part of the [HUD](#hud).
 - **A weapon spot** is a small open crate on the sidewalk, with a stripe in the player accent `#c8641c`.
   The rest of the crate is muted, like the world around it.
+  - It is 1.4 m long, 0.9 m wide and only 0.3 m tall. The spot is not solid, so people walk through the crate.
+    A low crate hides that: from above, they seem to step over it.
+  - Its long side runs along the street. The stripe, 0.34 m wide, runs across the middle, inside the crate too.
+  - It casts no sun shadow, and no shadow falls on it. So it is easy to spot in the shade too.
+  - It has no text and no sign. When the view is taller than 300 m, it is not drawn.
   The minimap shows each spot as a small square in the cash color `#e3b94a`.
 
 ## Cash on the ground
@@ -291,6 +297,11 @@ The look is a default. The user can change it.
 
 - It is a small stack of plain notes in the cash color `#e3b94a`, the same as the cash in the HUD.
 - The notes have no print: no number, no face and no text. They are not a copy of a real bank note.
+- Three notes lie on top of each other, spread a little. The lower two are darker, so their edges show.
+- A note is 0.68 × 0.34 m, about 11 × 6 pixels at the 45 m start zoom. A real one would be too small to see.
+- Every stack looks the same, whatever it is worth. Each one is turned its own way.
+- Shadows work as for a weapon spot: it casts none, and none falls on it. When the view is taller than 300 m, it is not drawn.
+- A tree canopy hides cash, as it hides a parked car.
 
 ## Clinics
 
@@ -298,6 +309,7 @@ From M6, cars can hurt the player: a fast hit on foot, or a hard crash while dri
 A player whose health runs out wakes up at a clinic. The user chose both rules (#334). The marker is a default.
 
 - The minimap marks a clinic with a white dot and the letter **מ**, for **מרפאה** ("clinic").
+- A hospital in the map file gets the same marker, because it helps the player in the same way. (Rosh HaAyin has none.)
 - Never use a red cross or a red Star of David, on the minimap or anywhere else. Both signs are protected by law.
 
 ## Color grade
@@ -351,6 +363,10 @@ The area name is the city's Hebrew name from the map file (`city.name_he`).
 Later, the map pipeline may add neighborhoods from OpenStreetMap (`place=neighbourhood`).
 Then the plate shows the neighborhood too.
 
+The minimap shows the weapon spots and clinics up to 330 m away. The closest weapon spot and the closest clinic
+always show. When they are farther away, their markers sit at the edge and show the way.
+Markers cover the `N`, and the player's arrow covers the markers. Cash on the ground is not on the minimap.
+
 ### HUD colors
 
 Sizes are in pixels on a 1280 × 800 window. Scale them with the window height.
@@ -367,7 +383,7 @@ Sizes are in pixels on a 1280 × 800 window. Scale them with the window height.
 | Armor bar (not in M6) | 12 segments, gradient `#8fb4d6` → `#3d6390` |
 | Empty bar segment | gradient `#2b2e3a` → `#22242e` |
 | Minimap | background `rgba(150, 140, 120, 0.92)`. Main roads `#3b3f47` 4 px, minor roads `#6b6f78` 2.2 px. Screen view box `rgba(255, 255, 255, 0.25)`. Ring: `#141018` 5 px under `#c9a645` 2 px. |
-| Minimap markers | player: arrow `#c8641c` with a `#141018` outline. Police: dot `#3b7bff`. Weapon spot: small square `#e3b94a`. Clinic: dot `#ffffff` with the letter **מ** in `#141018`. North: `N` in `#ffffff` with a `#141018` outline. |
+| Minimap markers | player: arrow `#c8641c` with a `#141018` outline. Police: dot `#3b7bff`. Weapon spot: small square `#e3b94a`. Clinic: dot `#ffffff` with the letter **מ** in `#141018`. Both have a `#141018` outline. North: `N` in `#ffffff` with a `#141018` outline. |
 | Aim mark | small open ring `#c8641c` |
 | OSM credit | `rgba(255, 255, 255, 0.75)` (12 px), with a thin dark edge `rgba(20, 16, 24, 0.59)`: the text drawn 1 px off in four directions, under the text, so it stays readable on light ground |
 

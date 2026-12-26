@@ -3,6 +3,7 @@
 #include <doctest/doctest.h>
 
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <optional>
 #include <string>
@@ -220,4 +221,73 @@ TEST_CASE("the minimap arrow's triangles stay counter-clockwise at every facing"
         CHECK((secondArea > 0.0F) == (northArea > 0.0F));
         CHECK(std::abs(firstArea) == doctest::Approx(std::abs(northArea))); // same shape
     }
+}
+
+TEST_CASE("a marker lands where its place is, with north up") {
+    const Vec2 player{1000.0F, -500.0F};
+    const float part = 100.0F / kMinimapRadiusMeters;
+    const auto markerOf = [player](Vec2 place) {
+        const std::vector<Vec2> markers = minimapMarkers(player, std::vector<Vec2>{place});
+        REQUIRE(markers.size() == 1);
+        return markers[0];
+    };
+    const Vec2 east = markerOf({1100.0F, -500.0F});
+    CHECK(east.x == doctest::Approx(part));
+    CHECK(east.y == doctest::Approx(0.0F));
+    const Vec2 north = markerOf({1000.0F, -400.0F});
+    CHECK(north.x == doctest::Approx(0.0F));
+    CHECK(north.y == doctest::Approx(-part)); // screen y grows down
+    const Vec2 here = markerOf(player);
+    CHECK(here.x == 0.0F);
+    CHECK(here.y == 0.0F);
+}
+
+TEST_CASE("of the places outside the minimap, only the closest gets a marker") {
+    // The way to the closest one is a 3-4-5 triangle: 500 m to the south-west.
+    const std::vector<Vec2> places{{2000.0F, 0.0F}, {-300.0F, -400.0F}, {0.0F, 900.0F}};
+    const std::vector<Vec2> markers = minimapMarkers({0.0F, 0.0F}, places);
+    REQUIRE(markers.size() == 1);
+    CHECK(markers[0].x == doctest::Approx(-0.6F * kMinimapMarkerReach));
+    CHECK(markers[0].y == doctest::Approx(0.8F * kMinimapMarkerReach));
+
+    // One inside, so the far ones get none.
+    const std::vector<Vec2> withNear{{2000.0F, 0.0F}, {0.0F, 100.0F}, {-300.0F, -400.0F}};
+    const std::vector<Vec2> one = minimapMarkers({0.0F, 0.0F}, withNear);
+    REQUIRE(one.size() == 1);
+    CHECK(one[0].y == doctest::Approx(-100.0F / kMinimapRadiusMeters));
+}
+
+TEST_CASE("the closest marker comes last, so it is drawn on top") {
+    const Vec2 near{20.0F, 0.0F};
+    const Vec2 middle{0.0F, 100.0F};
+    const Vec2 far{-200.0F, 0.0F};
+    for (const std::vector<Vec2>& places :
+         {std::vector<Vec2>{near, middle, far}, std::vector<Vec2>{far, near, middle},
+          std::vector<Vec2>{far, middle, near}}) {
+        const std::vector<Vec2> markers = minimapMarkers({0.0F, 0.0F}, places);
+        REQUIRE(markers.size() == 3);
+        CHECK(markers.back().x == doctest::Approx(20.0F / kMinimapRadiusMeters));
+    }
+}
+
+TEST_CASE("a marker never jumps while the player walks toward its place") {
+    const std::vector<Vec2> clinic{{0.0F, 0.0F}};
+    float before = kMinimapMarkerReach;
+    for (int meters = 1000; meters >= 0; --meters) {
+        const std::vector<Vec2> markers =
+            minimapMarkers({0.0F, -static_cast<float>(meters)}, clinic);
+        REQUIRE(markers.size() == 1); // it is always there
+        const float up = -markers[0].y;
+        CHECK(up <= before + 1e-5F);
+        CHECK(before - up <= (1.0F / kMinimapRadiusMeters) + 1e-4F);
+        before = up;
+    }
+    CHECK(before == 0.0F);
+}
+
+TEST_CASE("no places and broken places give no markers") {
+    constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
+    CHECK(minimapMarkers({0.0F, 0.0F}, {}).empty());
+    CHECK(minimapMarkers({kNaN, 0.0F}, std::vector<Vec2>{{1.0F, 1.0F}}).empty());
+    CHECK(minimapMarkers({0.0F, 0.0F}, std::vector<Vec2>{{kNaN, 1.0F}, {1.0F, 1.0F}}).size() == 1);
 }

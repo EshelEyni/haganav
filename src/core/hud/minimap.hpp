@@ -71,6 +71,25 @@ struct MinimapImage {
 // empty when the ray never comes down to that height.
 [[nodiscard]] std::optional<Vec2> rayGroundHit(Vec3 origin, Vec3 direction, float height = 0.0F);
 
+// A marker, such as the square of a weapon spot, never comes closer to the ring
+// around the minimap than this. It is a part of the minimap's radius. So the
+// whole marker stays inside the ring.
+inline constexpr float kMinimapMarkerReach = 0.87F;
+
+// Where the markers of `places` go on a minimap around `center`. Give it the
+// places of one kind: all the weapon spots, or all the clinics.
+//
+// - A place at most kMinimapRadiusMeters away gets a marker.
+// - The closest place always gets one, however far it is. Then the marker is at
+//   the edge and shows the way.
+//
+// Each answer is an offset from the middle of the minimap, as a part of the
+// minimap's radius. x grows to the right and y grows down, like a screen. An
+// offset longer than kMinimapMarkerReach is cut to that length, so a marker
+// slides along the edge and never jumps. The closest place comes last, so it
+// is drawn on top of the others.
+[[nodiscard]] std::vector<Vec2> minimapMarkers(Vec2 center, std::span<const Vec2> places);
+
 // The player marker on the minimap: an arrow head with a notch at the back.
 // Each corner is an offset in screen pixels (at HUD scale 1) from the
 // minimap center. Screen x grows to the right and screen y grows down.

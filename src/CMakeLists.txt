@@ -5,6 +5,7 @@ add_library(haganav_core STATIC
     core/art/image.cpp
     core/art/patch_mesh.cpp
     core/art/person_mesh.cpp
+    core/art/pickup_mesh.cpp
     core/art/shot_mesh.cpp
     core/art/surface_textures.cpp
     core/camera_rig.cpp

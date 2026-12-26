@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <numbers>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -39,6 +40,8 @@ constexpr Color kRingGold{0xc9, 0xa6, 0x45, 255};
 constexpr Color kPlayer{0xc8, 0x64, 0x1c, 255};
 constexpr Color kOutline{0x14, 0x10, 0x18, 255};
 constexpr Color kNorth{255, 255, 255, 255};
+constexpr Color kWeaponSpot{0xe3, 0xb9, 0x4a, 255};
+constexpr Color kClinic{255, 255, 255, 255};
 
 // The street-name plate (top left).
 constexpr float kPanelX = 20.0F;
@@ -67,8 +70,13 @@ constexpr float kMinorRoadWidth = 2.2F;
 constexpr float kRingDarkWidth = 5.0F;
 constexpr float kRingGoldWidth = 2.0F;
 constexpr float kNorthFontSize = 14.0F;
-constexpr float kNorthDrop = 11.0F;   // from the top of the ring to the middle of the N
-constexpr float kNorthOutline = 2.0F; // dark edge around the N
+constexpr float kNorthDrop = 11.0F;        // from the top of the ring to the middle of the N
+constexpr float kNorthOutline = 2.0F;      // dark edge around the N
+constexpr float kWeaponSpotSize = 8.0F;    // the side of the square
+constexpr float kClinicRadius = 7.0F;      // of the dot
+constexpr float kMarkerOutline = 1.5F;     // dark edge around both
+constexpr float kClinicFontSize = 14.0F;   // of the letter in the dot
+constexpr const char* kClinicLetter = "מ"; // for the Hebrew word for "clinic"
 constexpr int kCircleSegments = 72;
 
 // The baked street map. 0.4 pixels per meter is about 1.5 times the detail
@@ -276,8 +284,8 @@ UniqueTexture bakeStreetMap(const core::CityMap& map, const core::MinimapImage& 
 
 } // namespace
 
-Hud::Hud(const core::CityMap& map, const TextFont* font)
-    : font_(font), streets_(map),
+Hud::Hud(const core::CityMap& map, std::span<const core::Vec2> weaponSpots, const TextFont* font)
+    : font_(font), streets_(map), weaponSpots_(weaponSpots.begin(), weaponSpots.end()),
       image_(core::fitMinimapImage(map, kStreetMapPixelsPerMeter, kStreetMapMaxSize)) {
     streetNames_.reserve(map.roads.size());
     for (const core::Road& road : map.roads) {
@@ -292,6 +300,12 @@ Hud::Hud(const core::CityMap& map, const TextFont* font)
     // The Hebrew city name, or the English one if the map has no Hebrew name.
     areaName_ = map.city.nameHe.empty() ? map.city.name
                                         : core::toVisualOrder(std::string_view(map.city.nameHe));
+
+    // A hospital helps the player as a clinic does, so it gets the same marker.
+    clinics_.reserve(map.places.size());
+    for (const core::MapPlace& place : map.places) {
+        clinics_.push_back(place.point);
+    }
 
     // Bake the street map once. Each frame then only cuts a circle out of it.
     // The move assignment hands the new texture to streetMap_.
@@ -395,10 +409,7 @@ void Hud::drawMinimap(const Camera3D& camera, core::Vec2 player, float facing, f
     DrawRing(center, radius - dark, radius + dark, 0.0F, 360.0F, kCircleSegments, kRingDark);
     DrawRing(center, radius - gold, radius + gold, 0.0F, 360.0F, kCircleSegments, kRingGold);
 
-    // 4. The player marker in the middle.
-    drawPlayerArrow(center, facing, scale);
-
-    // 5. N for north, at the top of the ring.
+    // 4. N for north, at the top of the ring.
     const Font& font = (font_ != nullptr && font_->valid()) ? font_->font() : GetFontDefault();
     const float northSize = kNorthFontSize * scale;
     const Vector2 northExtent = MeasureTextEx(font, "N", northSize, kTextSpacing);
@@ -406,6 +417,42 @@ void Hud::drawMinimap(const Camera3D& camera, core::Vec2 player, float facing, f
                      Vector2{center.x - (northExtent.x / 2.0F),
                              center.y - radius + (kNorthDrop * scale) - (northExtent.y / 2.0F)},
                      northSize, kNorthOutline * scale, kNorth, kOutline);
+
+    // 5. The markers, over the N: a clinic straight to the north must not hide
+    // under it. The player comes last, so the arrow is always whole.
+    drawMarkers(center, player, scale);
+    drawPlayerArrow(center, facing, scale);
+}
+
+void Hud::drawMarkers(Vector2 center, core::Vec2 player, float scale) const {
+    const float radius = kMinimapRadius * scale;
+    const float edge = kMarkerOutline * scale;
+    const auto onScreen = [&](core::Vec2 marker) {
+        return Vector2{center.x + (marker.x * radius), center.y + (marker.y * radius)};
+    };
+    const auto drawSquare = [](Vector2 middle, float side, Color color) {
+        DrawRectangleV(Vector2{middle.x - (side / 2.0F), middle.y - (side / 2.0F)},
+                       Vector2{side, side}, color);
+    };
+    for (const core::Vec2 marker : core::minimapMarkers(player, weaponSpots_)) {
+        const Vector2 at = onScreen(marker);
+        const float side = kWeaponSpotSize * scale;
+        drawSquare(at, side + (2.0F * edge), kOutline);
+        drawSquare(at, side, kWeaponSpot);
+    }
+    for (const core::Vec2 marker : core::minimapMarkers(player, clinics_)) {
+        const Vector2 at = onScreen(marker);
+        DrawCircleV(at, (kClinicRadius * scale) + edge, kOutline);
+        DrawCircleV(at, kClinicRadius * scale, kClinic);
+        // Only the label font has Hebrew letters. Without it, the dot is plain.
+        if (font_ != nullptr && font_->valid()) {
+            const float size = kClinicFontSize * scale;
+            const Vector2 extent = MeasureTextEx(font_->font(), kClinicLetter, size, kTextSpacing);
+            drawBoldText(font_->font(), kClinicLetter,
+                         Vector2{at.x - (extent.x / 2.0F), at.y - (extent.y / 2.0F)}, size,
+                         kOutline);
+        }
+    }
 }
 
 } // namespace haganav::game
