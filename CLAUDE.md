@@ -190,7 +190,9 @@ A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` ru
 - AI cars follow lanes through the road graph (`src/core/traffic/`):
   - Each car stops short of whatever is ahead of it (`gap.hpp`).
     A car that stood 15 s behind something that does not move leaves once it is out of view. So does a stranded car.
-  - Cars take turns at junctions (`junctions.hpp`). Each junction has a zone. A car waits at its stop line, 4 m before the zone,
+  - Cars take turns at junctions (`junctions.hpp`). A junction is a node where AI cars use three or more arms.
+    An arm is a stretch of road between two nodes, with its lanes both ways. Two stretches that lead to the same next node
+    are two arms (#286). Each junction has a zone. A car waits at its stop line, 4 m before the zone,
     until no car in the zone is in its way, and its way out has room. Main roads go first. Then it is first come, first served.
     A car from a minor road stops giving way to main roads after 8 s (`kJunctionWatchdogSteps`).
     A car that goes in commits: it never stops for these rules again. Another car goes in before a committed car
@@ -198,8 +200,9 @@ A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` ru
     A car does not wait for a committed car whose queue waits for it, if it can leave that car behind for good (#310).
     Otherwise both may stand for good. That is better than a crash. See "Queues" in `junctions.hpp`.
   - Cars take turns in the same way where two of them have no room to pass:
-    - a bend of a narrow street: a run of corners that turns more than about 15 degrees (`kBendZoneDegrees`, #255, #274),
-    - a tight stretch, where two lanes lie closer than `kTightLaneGap` (2.2 m, #275),
+    - a bend of a narrow street: a run of corners that turns more than about 15 degrees (`kBendZoneDegrees`, #255, #274).
+      At a node, only a bend that a car can turn through both ways counts.
+    - a tight stretch, where two lanes lie closer than `kTightLaneGap` (2.2 m, #275).
     - two streets that cross on a bridge (#318). The map is flat, so those cars would meet.
     To list the last two kinds, run `haganav_tests --no-skip` with `--test-case="*close to the oncoming lane*"`
     or `--test-case="*lanes that cross on a bridge*"`.
