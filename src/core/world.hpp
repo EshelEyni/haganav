@@ -367,8 +367,9 @@ public:
         return pedestrians_ ? pedestrians_->knockdowns() : 0;
     }
 
-    // Each person starts with full health, and a bullet takes
-    // kBulletDamage. Someone with none left dies at the end of the step (see
+    // Each person starts with full health. A bullet takes kBulletDamage. A
+    // car that hits them faster than kCarKillSpeed takes all of it, whoever
+    // drives it. Someone with none left dies at the end of the step (see
     // fallen()).
     [[nodiscard]] const Health& pedestrianHealth(std::size_t i) const { return people().health(i); }
     // True while the person runs away from a shot.
@@ -380,6 +381,11 @@ public:
     // can be hit several times. Always 0 in the test scene.
     [[nodiscard]] std::uint64_t peopleHit() const { return peopleHit_; }
     [[nodiscard]] std::uint64_t kills() const { return pedestrians_ ? pedestrians_->kills() : 0; }
+    // How many of them an AI car killed. Such a death breaks no rule. An AI
+    // car that somebody shoved into a person counts too.
+    [[nodiscard]] std::uint64_t killsByAiCars() const {
+        return pedestrians_ ? pedestrians_->killsByAiCars() : 0;
+    }
 
     // The player's money (see cash.hpp). The player starts with kStartCash.
     [[nodiscard]] const Wallet& wallet() const { return wallet_; }
@@ -537,7 +543,8 @@ private:
     //    with the velocities they just got.
     // 2. Box2D moves them all at once.
     // 3. After it, each one reads where it went. The pedestrians check if
-    //    a car knocked one of them down.
+    //    a car knocked one of them down or killed one. A dead person stays
+    //    until removeDead(), so the traffic still sees them.
     void stepMovers(Vec2 walk, bool run, DriveInput drive);
 
     // Right after the physics step: stops each car at the pedestrians and at

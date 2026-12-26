@@ -196,14 +196,38 @@ TEST_CASE("a spinning car hits with the speed of its swinging end") {
 
 TEST_CASE("only a hit faster than 3 m/s knocks a person down") {
     const Vec2 person{kCarHalfSize.x + kPedestrianRadius, 0.0F};
-    CHECK_FALSE(knocksDown(std::array{carAt({}, {1.0F, 0.0F})}, person, {}));
-    CHECK_FALSE(knocksDown(std::array{carAt({}, {2.9F, 0.0F})}, person, {}));
-    CHECK(knocksDown(std::array{carAt({}, {3.1F, 0.0F})}, person, {}));
+    CHECK_FALSE(hardestHit(std::array{carAt({}, {1.0F, 0.0F})}, person, {}));
+    CHECK_FALSE(hardestHit(std::array{carAt({}, {2.9F, 0.0F})}, person, {}));
+    CHECK(hardestHit(std::array{carAt({}, {3.1F, 0.0F})}, person, {}));
     // A person who walks away at 1.5 m/s takes a 4 m/s hit as 2.5 m/s.
-    CHECK_FALSE(knocksDown(std::array{carAt({}, {4.0F, 0.0F})}, person, {1.5F, 0.0F}));
+    CHECK_FALSE(hardestHit(std::array{carAt({}, {4.0F, 0.0F})}, person, {1.5F, 0.0F}));
     // A person who runs into a parked car is not knocked down.
-    CHECK_FALSE(knocksDown(std::array{carAt({})}, person, {-kPedestrianRunSpeed, 0.0F}));
+    CHECK_FALSE(hardestHit(std::array{carAt({})}, person, {-kPedestrianRunSpeed, 0.0F}));
     // No car, no knock. A far car is skipped.
-    CHECK_FALSE(knocksDown({}, person, {}));
-    CHECK_FALSE(knocksDown(std::array{carAt({30.0F, 0.0F}, {-20.0F, 0.0F})}, person, {}));
+    CHECK_FALSE(hardestHit({}, person, {}));
+    CHECK_FALSE(hardestHit(std::array{carAt({30.0F, 0.0F}, {-20.0F, 0.0F})}, person, {}));
+}
+
+TEST_CASE("of two cars that hit a person, the faster hit counts") {
+    // The person stands between two cars that come at them from both sides.
+    const Vec2 person{kCarHalfSize.x + kPedestrianRadius, 0.0F};
+    const CarView slow = carAt({}, {5.0F, 0.0F});
+    CarView fast = carAt({2.0F * person.x, 0.0F}, {-12.0F, 0.0F});
+    fast.aiDriver = true;
+    // The order of the cars does not matter.
+    for (const std::array<CarView, 2>& cars : {std::array{slow, fast}, std::array{fast, slow}}) {
+        const std::optional<CarHit> hit = hardestHit(cars, person, {});
+        REQUIRE(hit);
+        CHECK(hit->speed == doctest::Approx(12.0F));
+        CHECK(hit->byAiCar);
+    }
+    const std::optional<CarHit> alone = hardestHit(std::array{slow}, person, {});
+    REQUIRE(alone);
+    CHECK(alone->speed == doctest::Approx(5.0F));
+    CHECK_FALSE(alone->byAiCar);
+    // A car with a broken speed hits nobody, and does not hide a real hit.
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const CarView broken = carAt({}, {nan, nan});
+    CHECK_FALSE(hardestHit(std::array{broken}, person, {}));
+    CHECK(hardestHit(std::array{broken, fast}, person, {}));
 }

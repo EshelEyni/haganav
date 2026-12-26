@@ -194,18 +194,24 @@ std::optional<float> hitSpeed(const CarView& car, Vec2 person, Vec2 personVeloci
     return carToward - personAway;
 }
 
-bool knocksDown(std::span<const CarView> cars, Vec2 person, Vec2 personVelocity) {
-    return std::ranges::any_of(cars, [&](const CarView& car) {
+std::optional<CarHit> hardestHit(std::span<const CarView> cars, Vec2 person, Vec2 personVelocity) {
+    std::optional<CarHit> hardest;
+    for (const CarView& car : cars) {
         // A cheap test first: a car whose center is farther away than its
         // corners, plus the touch circle, cannot touch the person.
         const float reach = lengthOf(car.box.halfSize) + kPedestrianRadius + kKnockTouchMargin;
         const Vec2 apart = sub(car.box.center, person);
         if (dot(apart, apart) > reach * reach) {
-            return false;
+            continue;
         }
         const std::optional<float> speed = hitSpeed(car, person, personVelocity);
-        return speed && *speed > kKnockSpeed;
-    });
+        // The speed to beat: the hardest hit so far, or kKnockSpeed. A NaN
+        // speed beats nothing, so it is never a hit.
+        if (speed && *speed > (hardest ? hardest->speed : kKnockSpeed)) {
+            hardest = CarHit{.speed = *speed, .byAiCar = car.aiDriver};
+        }
+    }
+    return hardest;
 }
 
 } // namespace haganav::core

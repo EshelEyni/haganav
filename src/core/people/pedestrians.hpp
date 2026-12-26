@@ -8,8 +8,8 @@
 // picks a velocity and Box2D moves the body. So people bump into walls,
 // cars, the player and each other. People wait at crossings for the cars,
 // step out of the way of a fast car or the running player, and a car that
-// hits them fast knocks them down (car_awareness.hpp). A person who hears a
-// shot runs away, and a person with no health left dies (#343).
+// hits them fast knocks them down, or kills them (car_awareness.hpp). A person
+// who hears a shot runs away, and a person with no health left dies (#343).
 //
 // The PhysicsWorld owns the bodies. Like Cars, this class keeps only their
 // ids, so it gets the PhysicsWorld as a parameter whenever it needs a body.
@@ -218,8 +218,11 @@ public:
     // went, moves the walk cycles on, and notes who was pushed.
     // It also checks each person against `cars`: their boxes after the
     // step, with the velocities they had in it. A car that hit a person
-    // faster than kKnockSpeed (see knocksDown()) knocks them down, unless
+    // faster than kKnockSpeed (see hardestHit()) knocks them down, unless
     // they lie down already or fell less than kKnockCooldownSteps ago.
+    // A hit faster than kCarKillSpeed takes all their health instead, also
+    // from a person who lies down. It is no knockdown. The person stays in the
+    // world, with no health left, until kill().
     // The person's own speed in that check is how fast they really moved
     // in the step before.
     void afterStep(const PhysicsWorld& physics, std::span<const CarView> cars, float dt);
@@ -260,6 +263,8 @@ public:
     void kill(PhysicsWorld& physics, std::size_t i);
     // How many people have died since the pool was made.
     [[nodiscard]] std::uint64_t kills() const { return kills_; }
+    // How many of them died because an AI car hit them.
+    [[nodiscard]] std::uint64_t killsByAiCars() const { return killsByAiCars_; }
 
     // How many knockdowns there have been since the pool was made.
     [[nodiscard]] std::uint64_t knockdowns() const { return knockdowns_; }
@@ -328,6 +333,8 @@ private:
         // the moving player's car touched them (kPlayerHitExcuseSteps).
         int playerHitStepsLeft = 0;
         Health health;
+        // An AI car's hit took the last of the person's health.
+        bool killedByAiCar = false;
         // The shooter's place, if the person heard a shot in the last step.
         // As with a knock, the brain hears of it in the next one.
         std::optional<Vec2> danger;
@@ -370,6 +377,7 @@ private:
     bool filled_ = false; // true once the first step filled the pool
     std::uint64_t knockdowns_ = 0;
     std::uint64_t kills_ = 0;
+    std::uint64_t killsByAiCars_ = 0;
     // The center and ring of the last spawn and despawn pass.
     Vec2 spawnCenter_;
     SpawnRing ring_;

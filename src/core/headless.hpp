@@ -50,6 +50,10 @@ struct HeadlessReport {
     // World::peopleHit() and World::kills()). The test scene has no people.
     std::uint64_t peopleHit = 0;
     std::uint64_t kills = 0;
+    // How many of the dead an AI car killed (see World::killsByAiCars()). Such
+    // a death is allowed, so no check fails on it. But it should be rare. A
+    // jump in this number is a sign that the traffic broke.
+    std::uint64_t killsByAiCars = 0;
     // The player's cash at the end, in shekels (see World::cash()).
     int cash = 0;
     Vec2 finalCameraFocus;

@@ -2,6 +2,7 @@
 #include "core/car.hpp"
 #include "core/cars.hpp"
 #include "core/collision_map.hpp"
+#include "core/combat/cash.hpp"
 #include "core/combat/fallen.hpp"
 #include "core/combat/health.hpp"
 #include "core/combat/weapon.hpp"
@@ -610,17 +611,27 @@ TEST_CASE("pedestrians who walk into a standing player slide round with clean in
     }
 }
 
-TEST_CASE("the player's car hits a group of pedestrians at 30 m/s with no overlap") {
+TEST_CASE("the player's car hits a group of pedestrians with no overlap") {
+    // Just under kCarKillSpeed, the car pushes on through people who lie on
+    // the road. At top speed it kills the ones in front.
+    float speed = 0.0F;
+    SUBCASE("at 9 m/s") {
+        speed = 9.0F;
+    }
+    SUBCASE("at 30 m/s") {
+        speed = kCarTopSpeed;
+    }
     World world(gridCity());
     world.update(InputState{});
     // The parked car closest to the start stands on the primary road at
     // y = 0. The player gets in.
     const std::size_t car = getInParkedCar(world);
 
-    // The car drives east at top speed, in the lane south of the center
-    // line. Five people stand 5.5 m ahead of it in a tight group, too
-    // close to step aside in time.
-    world.placeCar(car, {-40.0F, -2.0F}, 0.0F, {kCarTopSpeed, 0.0F});
+    // The car drives east, in the lane south of the center line. Five people
+    // stand right ahead of it in a tight group, 0.3 m from its bumper. That is
+    // too close to step aside in time.
+    world.placeCar(car, {-34.5F - kPedestrianRadius - 0.3F - kCarHalfSize.x, -2.0F}, 0.0F,
+                   {speed, 0.0F});
     const std::vector<std::size_t> people = activePeople(world);
     REQUIRE(people.size() >= 5);
     const std::vector<Vec2> group{
@@ -629,18 +640,25 @@ TEST_CASE("the player's car hits a group of pedestrians at 30 m/s with no overla
         world.placePedestrian(people[k], group[k]);
     }
 
-    // Full throttle for 2 s: the car hits the group and pushes on into it.
-    InputState gas;
-    gas.drive.throttle = 1.0F;
-    CHECK(runChecked(world, gas, 2 * kSimHz).empty());
+    // Hold the speed for 2 s: the car hits the group and pushes on into it.
+    for (int step = 0; step < 2 * kSimHz; ++step) {
+        const std::vector<std::string> broken = runChecked(world, holdSpeed(world, speed), 1);
+        CAPTURE(step);
+        CAPTURE(broken);
+        REQUIRE(broken.empty());
+    }
     // The car really hit them: it pushed on into the spot where they stood.
-    // It slows down hard on the way. Each person's brain sets their
-    // velocity again in every step, so a person soaks up the car's push.
-    // A person in front had no time to step aside, so the hit knocked
-    // them down.
     CHECK(world.carPosition(car).x > group.front().x);
-    CHECK(world.knockdowns() >= 1);
-    CHECK(world.knockdowns() <= group.size());
+    if (speed > kCarKillSpeed) {
+        CHECK(world.kills() >= 1);
+        CHECK(world.kills() <= group.size());
+    } else {
+        // It slows down hard on the way. Each person's brain sets their
+        // velocity again in every step, so a person soaks up the car's push.
+        CHECK(world.knockdowns() >= 1);
+        CHECK(world.knockdowns() <= group.size());
+        CHECK(world.kills() == 0);
+    }
 }
 
 TEST_CASE("the player's car presses a crowd against a wall and sinks into nobody") {
@@ -648,8 +666,9 @@ TEST_CASE("the player's car presses a crowd against a wall and sinks into nobody
     // pinned to a wall. Then a third person stops the car. Box2D pushes the
     // two apart, and the first one springs back at the car while it drives
     // on. They meet in the middle of a step, and Box2D's sweep misses that.
-    // Without Cars::stopAtPeople(), the car sank 10 to 29 cm into a person in
-    // 4 of these 40 runs.
+    // Without Cars::stopAtPeople(), the car sank 16 to 17 cm into a person in
+    // 4 of these 40 runs. The car is slower than kCarKillSpeed: a dead person
+    // is gone at once, and then this rule has nothing to check.
     World world(gridCity());
     REQUIRE(stepQuiet(world, InputState{}).empty());
     const std::size_t car = getInParkedCar(world);
@@ -685,7 +704,7 @@ TEST_CASE("the player's car presses a crowd against a wall and sinks into nobody
         }
         // Each run starts the car 5 mm farther back.
         const float back = kCarHalfSize.x + 1.2F + (0.005F * static_cast<float>(run));
-        aimCar(world, car, {kInFront - (way.x * back), 50.0F - (way.y * back)}, way, 17.0F);
+        aimCar(world, car, {kInFront - (way.x * back), 50.0F - (way.y * back)}, way, 8.5F);
         const std::uint64_t knocksBefore = world.knockdowns();
         for (int step = 0; step < kSimHz / 2; ++step) {
             const std::vector<std::string> broken = stepQuiet(world, gas);
@@ -695,6 +714,7 @@ TEST_CASE("the player's car presses a crowd against a wall and sinks into nobody
         }
         CHECK(world.knockdowns() > knocksBefore); // the car really hit them
     }
+    CHECK(world.kills() == 0);
 }
 
 TEST_CASE("a person who gave up on the network leaves once out of view") {
@@ -1009,11 +1029,8 @@ TEST_CASE("with no car near, pedestrians cross after the shortest wait") {
     CHECK(*std::ranges::max_element(waited) <= kMostSteps);
 }
 
-TEST_CASE(
-    "the player's car drives at a pedestrian at 15 m/s: they jump clear, or fall and get up") {
-    const CityMap map = gridCity();
-    const WalkNetwork network = gridNetwork(map);
-    World world(map);
+TEST_CASE("the player's car drives at a pedestrian at 15 m/s: they jump clear, or die") {
+    World world(gridCity());
     REQUIRE(stepQuiet(world, InputState{}).empty());
     const std::size_t car = getInParkedCar(world);
     clearTraffic(world);
@@ -1029,9 +1046,8 @@ TEST_CASE(
 
     bool stepped = false;
     bool touched = false;
-    bool knocked = false;
     float fastest = 0.0F;
-    for (int step = 0; step < 3 * kSimHz && !knocked; ++step) {
+    for (int step = 0; step < 3 * kSimHz && world.kills() == 0; ++step) {
         // The car keeps 15 m/s until it is 5 m past the person, then brakes.
         const Vec2 toPerson{world.pedestrianPosition(person).x - world.carPosition(car).x,
                             world.pedestrianPosition(person).y - world.carPosition(car).y};
@@ -1041,13 +1057,11 @@ TEST_CASE(
         const Vec2 now = world.pedestrianPosition(person);
         stepped = stepped || world.pedestrianState(person) == WalkerState::Dodge;
         touched = touched || gapToCar(world, car, now) <= kPedestrianRadius + kKnockTouchMargin;
-        knocked = world.pedestrianState(person) == WalkerState::Down;
     }
     CHECK(fastest > 14.5F);
-    if (knocked) {
-        MESSAGE("the car knocked the person down");
-        CHECK(world.knockdowns() >= 1);
-        checkFallAndGetUp(world, network, person);
+    if (world.kills() > 0) {
+        MESSAGE("the car killed the person");
+        CHECK(world.fallen().size() == 1);
     } else {
         MESSAGE("the person jumped clear");
         CHECK(stepped);
@@ -1055,7 +1069,7 @@ TEST_CASE(
     }
 }
 
-TEST_CASE("a car at 10 m/s that a person cannot escape knocks them down, and they get up") {
+TEST_CASE("a car at 9 m/s that a person cannot escape knocks them down, and they get up") {
     const CityMap map = gridCity();
     const WalkNetwork network = gridNetwork(map);
     World world(map);
@@ -1067,20 +1081,22 @@ TEST_CASE("a car at 10 m/s that a person cannot escape knocks them down, and the
     const std::size_t person = *pick;
     sendOthersAway(world, person); // the car hits nobody else
     // Head on, with the front bumper 1 m from the person. A step aside
-    // takes longer than the 0.1 s the car needs.
+    // takes longer than the 0.11 s the car needs.
     const Vec2 at = world.pedestrianPosition(person);
     const Vec2 ahead = facingOf(world, person);
     const float from = kCarHalfSize.x + kPedestrianRadius + 1.0F;
     aimCar(world, car, {at.x + (ahead.x * from), at.y + (ahead.y * from)}, {-ahead.x, -ahead.y},
-           10.0F);
+           9.0F);
     const std::uint64_t before = world.knockdowns();
     for (int step = 0; step < kSimHz && world.pedestrianState(person) != WalkerState::Down;
          ++step) {
-        REQUIRE(stepQuiet(world, holdSpeed(world, 10.0F)).empty());
+        REQUIRE(stepQuiet(world, holdSpeed(world, 9.0F)).empty());
     }
     REQUIRE(world.pedestrianState(person) == WalkerState::Down);
     CHECK(world.knockdowns() == before + 1);
     checkFallAndGetUp(world, network, person);
+    CHECK(world.pedestrianHealth(person).points == kMaxHealth); // unhurt
+    CHECK(world.kills() == 0);
 }
 
 TEST_CASE("a car that keeps pushing a person knocks them down only once") {
@@ -1125,17 +1141,17 @@ TEST_CASE("a second fast hit on a person who lies down does not count") {
     sendOthersAway(world, person); // the car hits nobody else
     const Vec2 ahead = facingOf(world, person);
     const float from = kCarHalfSize.x + kPedestrianRadius + 1.0F;
-    // The car comes at the person at 10 m/s, from 1 m in front of them, along
+    // The car comes at the person at `speed`, from 1 m in front of them, along
     // `ahead`. They cannot step aside in time.
-    const auto hit = [&]() {
+    const auto hit = [&](float speed) {
         const Vec2 at = world.pedestrianPosition(person);
         aimCar(world, car, {at.x + (ahead.x * from), at.y + (ahead.y * from)}, {-ahead.x, -ahead.y},
-               10.0F);
+               speed);
     };
-    hit();
+    hit(9.0F);
     for (int step = 0; step < kSimHz && world.pedestrianState(person) != WalkerState::Down;
          ++step) {
-        REQUIRE(stepQuiet(world, holdSpeed(world, 10.0F)).empty());
+        REQUIRE(stepQuiet(world, holdSpeed(world, 9.0F)).empty());
     }
     REQUIRE(world.pedestrianState(person) == WalkerState::Down);
     const std::uint64_t first = world.knockdowns();
@@ -1146,10 +1162,22 @@ TEST_CASE("a second fast hit on a person who lies down does not count") {
         REQUIRE(stepQuiet(world, brakes()).empty());
     }
     REQUIRE(world.pedestrianState(person) == WalkerState::Down);
-    hit();
+    SUBCASE("a hit faster than kCarKillSpeed kills them as they lie there") {
+        hit(12.0F);
+        for (int step = 0; step < kSimHz / 4 && world.kills() == 0; ++step) {
+            REQUIRE(stepQuiet(world, holdSpeed(world, 12.0F)).empty());
+        }
+        CHECK(world.kills() == 1);
+        CHECK(world.knockdowns() == first);
+        // They lay flat already, so they do not fall again.
+        REQUIRE(world.fallen().size() == 1);
+        CHECK(downAmount(world.fallen().front()) == 1.0F);
+        return;
+    }
+    hit(9.0F);
     bool touched = false;
     for (int step = 0; step < kSimHz / 4 && !touched; ++step, ++downSteps) {
-        REQUIRE(stepQuiet(world, holdSpeed(world, 10.0F)).empty());
+        REQUIRE(stepQuiet(world, holdSpeed(world, 9.0F)).empty());
         touched = gapToCar(world, car, world.pedestrianPosition(person)) <=
                   kPedestrianRadius + kKnockTouchMargin;
         if (touched) {
@@ -1357,12 +1385,12 @@ TEST_CASE("the player's car pushes a person into an AI car: that fails no rule")
     // kCarOverlapTolerance. The player started that pile-up, so it must not
     // fail the run.
     // `gap` is how far from the AI car's left side the person stands. At
-    // 2 cm the player's car squeezes them against it at once. At 1 m it
-    // first pushes them across the gap. `hit` is the player's car's speed:
-    // as in #228, and nearly as fast as a car goes.
+    // 2 cm the player's car squeezes them against it at once. At 0.4 m it
+    // first pushes them across the gap. `hit` is the player's car's speed. It
+    // stays under kCarKillSpeed: a dead person is gone at once.
     for (int run = 0; run < 4; ++run) {
-        const float gap = run < 2 ? 0.02F : 1.0F;
-        const float hit = run % 2 == 0 ? 11.0F : 20.0F;
+        const float gap = run < 2 ? 0.02F : 0.4F;
+        const float hit = run % 2 == 0 ? 8.0F : 8.5F;
         CAPTURE(gap);
         CAPTURE(hit);
         const CityMap map = gridCity();
@@ -1393,6 +1421,7 @@ TEST_CASE("the player's car pushes a person into an AI car: that fails no rule")
         // The hit was fast, and the person really sank into the AI car,
         // deeper than the rule allows a car on its own.
         CHECK(world.knockdowns() > knocksBefore);
+        CHECK(world.kills() == 0);
         CHECK(aiDepth > kCarOverlapTolerance);
         // The rule still holds for the player's car, and it kept to it.
         CHECK(playerDepth <= kCarOverlapTolerance);
@@ -1400,8 +1429,8 @@ TEST_CASE("the player's car pushes a person into an AI car: that fails no rule")
 }
 
 TEST_CASE("a person dies while the player's car pushes them into an AI car: no rule fails") {
-    // The hit of the test above, at 11 m/s. The person dies in the step in
-    // which they are deepest in the AI car's side.
+    // The hit of the test above, at 9 m/s. The person dies in the step in
+    // which they are deepest in the AI car's side, as if a bullet hit them.
     const CityMap map = gridCity();
     World world(map);
     const PileUp scene = startPileUp(world, map);
@@ -1410,17 +1439,17 @@ TEST_CASE("a person dies while the player's car pushes them into an AI car: no r
     const Vec2 left = leftOf(world, scene.ai);
     const float back = kPedestrianRadius + 0.3F + kCarHalfSize.x;
     aimCar(world, scene.car, {at.x + (left.x * back), at.y + (left.y * back)}, {-left.x, -left.y},
-           11.0F);
+           9.0F);
     int step = 0;
     while (depthInto(world, scene.ai, scene.person) <= kCarOverlapTolerance) {
         REQUIRE(step < 2 * kSimHz);
-        REQUIRE(stepPileUp(world, scene, holdSpeed(world, 11.0F)).empty());
+        REQUIRE(stepPileUp(world, scene, holdSpeed(world, 9.0F)).empty());
         ++step;
     }
     const float down = world.pedestrianDown(scene.person);
     REQUIRE(down > 0.0F); // the hit also knocked them down
     world.setPedestrianHealth(scene.person, Health{.points = 0.0F});
-    REQUIRE(stepPileUp(world, scene, holdSpeed(world, 11.0F)).empty());
+    REQUIRE(stepPileUp(world, scene, holdSpeed(world, 9.0F)).empty());
     CHECK_FALSE(world.pedestrianActive(scene.person));
     CHECK(world.kills() == 1);
     REQUIRE(world.fallen().size() == 1);
@@ -1428,11 +1457,152 @@ TEST_CASE("a person dies while the player's car pushes them into an AI car: no r
     // start again.
     CHECK(downAmount(world.fallen().front()) > down);
     for (step = 0; step < 2 * kSimHz; ++step) {
-        const std::vector<std::string> broken = stepPileUp(world, scene, holdSpeed(world, 11.0F));
+        const std::vector<std::string> broken = stepPileUp(world, scene, holdSpeed(world, 9.0F));
         CAPTURE(step);
         CAPTURE(broken);
         REQUIRE(broken.empty());
     }
+}
+
+TEST_CASE("the player's car kills a person beside an AI car at top speed: no rule fails") {
+    // The same place as above, but the hit itself kills. Then nobody stands
+    // between the player's car and the AI car, and it rams the AI car's side.
+    // The player started all of it, so for the next 5 s nothing may fail:
+    // no overlap, no lane rule and no crash.
+    for (const float gap : {0.02F, 1.0F}) {
+        for (const float hit : {11.0F, 20.0F, kCarTopSpeed}) {
+            for (const bool brake : {false, true}) {
+                CAPTURE(gap);
+                CAPTURE(hit);
+                CAPTURE(brake);
+                const CityMap map = gridCity();
+                World world(map);
+                const PileUp scene = startPileUp(world, map);
+                const Vec2 at =
+                    besideCar(world, scene.ai, kCarHalfSize.y + kPedestrianRadius + gap);
+                world.placePedestrian(scene.person, at);
+                const Vec2 left = leftOf(world, scene.ai);
+                const float back = kPedestrianRadius + 0.3F + kCarHalfSize.x;
+                aimCar(world, scene.car, {at.x + (left.x * back), at.y + (left.y * back)},
+                       {-left.x, -left.y}, hit);
+                const float laneX = world.carPosition(scene.ai).x; // it drives north
+                float shoved = 0.0F;
+                for (int step = 0; step < 5 * kSimHz; ++step) {
+                    // The player keeps the speed, or brakes after the hit.
+                    const bool stop = brake && world.kills() > 0;
+                    const std::vector<std::string> broken =
+                        stepPileUp(world, scene, stop ? brakes() : holdSpeed(world, hit));
+                    CAPTURE(step);
+                    CAPTURE(broken);
+                    REQUIRE(broken.empty());
+                    shoved = std::max(shoved, std::abs(world.carPosition(scene.ai).x - laneX));
+                }
+                CHECK(world.kills() == 1);
+                CHECK(world.killsByAiCars() == 0);
+                CHECK(world.knockdowns() == 0);
+                CHECK(shoved > 0.5F); // the player's car really rammed the AI car
+            }
+        }
+    }
+}
+
+TEST_CASE("a car kills at 12 m/s, knocks down at 8 and pushes at 2, whoever drives it") {
+    for (const bool byAi : {false, true}) {
+        for (const float speed : {12.0F, 8.0F, 2.0F}) {
+            CAPTURE(byAi);
+            CAPTURE(speed);
+            const CityMap map = gridCity();
+            World world(map);
+            const PileUp scene = startPileUp(world, map);
+            // The person stands 2 cm ahead of the car's front bumper. So even
+            // an AI car that brakes for them still touches them.
+            const std::size_t car = byAi ? scene.ai : scene.car;
+            const Vec2 from = world.carPosition(car);
+            const float heading = world.carHeading(car);
+            const Vec2 way{std::cos(heading), std::sin(heading)};
+            const float reach = kCarHalfSize.x + kPedestrianRadius + 0.02F;
+            const Vec2 at{from.x + (way.x * reach), from.y + (way.y * reach)};
+            world.placePedestrian(scene.person, at);
+            aimCar(world, car, from, way, speed);
+
+            std::vector<std::string> broken = stepPileUp(world, scene, InputState{});
+            CAPTURE(broken);
+            REQUIRE(broken.empty());
+            const bool dies = speed > kCarKillSpeed;
+            const bool falls = !dies && speed > kKnockSpeed;
+            CHECK(world.kills() == (dies ? 1 : 0));
+            CHECK(world.killsByAiCars() == (dies && byAi ? 1 : 0));
+            CHECK(world.knockdowns() == (falls ? 1 : 0));
+            CHECK(world.pedestrianActive(scene.person) == !dies);
+            // Each dead person falls and drops cash, whoever hit them.
+            REQUIRE(world.fallen().size() == (dies ? 1 : 0));
+            REQUIRE(world.cashDrops().size() == (dies ? 1 : 0));
+            if (dies) {
+                CHECK(distanceBetween(world.fallen().front().position, at) < 0.3F);
+                CHECK(distanceBetween(world.cashDrops().front().position, at) < 0.3F);
+                CHECK(world.cashDrops().front().amount >= kMinDrop);
+            } else {
+                CHECK(world.pedestrianHealth(scene.person).points == kMaxHealth);
+                CHECK(distanceBetween(world.pedestrianPosition(scene.person), at) > 0.005F);
+            }
+            // The rules hold for the next 5 s too, also for the AI car.
+            for (int step = 0; step < 5 * kSimHz; ++step) {
+                broken = stepPileUp(world, scene, brakes());
+                CAPTURE(step);
+                REQUIRE(broken.empty());
+                if (step == 0) {
+                    const bool down = world.pedestrianState(scene.person) == WalkerState::Down;
+                    CHECK((!dies && down) == falls);
+                }
+            }
+            CHECK(world.kills() == (dies ? 1 : 0));
+        }
+    }
+}
+
+TEST_CASE("a hit kills only above 10 m/s, and the dead stay until the end of the step") {
+    const CityMap map = gridCity();
+    PhysicsWorld physics;
+    Pedestrians people(physics, gridNetwork(map), map.city.boundsMin);
+    stepAlone(people, physics, {0.0F, 0.0F});
+    std::size_t person = 0;
+    while (!people.active(person)) {
+        ++person;
+    }
+    // A car drives east into the person's west side.
+    const auto hitAt = [&](float speed, bool ai) {
+        const Vec2 at = people.position(person);
+        const CarView car{
+            .box = {{at.x - kPedestrianRadius - kCarHalfSize.x, at.y}, kCarHalfSize, 0.0F},
+            .velocity = {speed, 0.0F},
+            .aiDriver = ai};
+        people.place(physics, person, at); // they stand still
+        people.afterStep(physics, std::array{car}, kStep);
+    };
+    hitAt(9.9F, true);
+    CHECK(people.knockdowns() == 1);
+    CHECK(people.health(person).points == kMaxHealth);
+
+    // A person who was just knocked down can still be killed.
+    hitAt(10.1F, true);
+    CHECK(isOut(people.health(person)));
+    CHECK(people.knockdowns() == 1);
+    // The traffic must still see them in this step.
+    CHECK(people.active(person));
+    CHECK(people.kills() == 0);
+    CHECK(people.killsByAiCars() == 0);
+    people.kill(physics, person);
+    CHECK_FALSE(people.active(person));
+    CHECK(people.kills() == 1);
+    CHECK(people.killsByAiCars() == 1);
+
+    // The next person in the slot dies of something else.
+    while (!people.active(person)) {
+        stepAlone(people, physics, {0.0F, 0.0F});
+    }
+    people.kill(physics, person);
+    CHECK(people.kills() == 2);
+    CHECK(people.killsByAiCars() == 1);
 }
 
 TEST_CASE("the player's car throws a person into another car inside one step: no rule fails") {
@@ -1548,14 +1718,14 @@ TEST_CASE("an AI car that presses a knocked-down person into a parked car is rep
     const std::string rule = "a car sinks into pedestrian " + std::to_string(scene.person);
 
     // The player's car waits off the street, facing north. The person stands
-    // 0.3 m ahead of it, and it hits them at 11 m/s. Once they are down, the
+    // 0.3 m ahead of it, and it hits them at 9 m/s. Once they are down, the
     // car goes back 20 m and stops, so it touches them no more.
     const Vec2 spot = world.carPosition(scene.car);
     const float heading = world.carHeading(scene.car);
     const Vec2 ahead{std::cos(heading), std::sin(heading)};
     const float reach = kCarHalfSize.x + kPedestrianRadius + 0.3F;
     world.placePedestrian(scene.person, {spot.x + (ahead.x * reach), spot.y + (ahead.y * reach)});
-    aimCar(world, scene.car, spot, ahead, 11.0F);
+    aimCar(world, scene.car, spot, ahead, 9.0F);
     int sinceHit = 0; // steps
     while (world.pedestrianState(scene.person) != WalkerState::Down) {
         REQUIRE(sinceHit < kSimHz / 2);

@@ -175,17 +175,27 @@ void Pedestrians::afterStep(const PhysicsWorld& physics, std::span<const CarView
         } else if (slot.pushedStepsLeft > 0) {
             --slot.pushedStepsLeft;
         }
-        // A car that hit the person fast knocks them down. Their own speed
-        // is how fast they really moved in the step before this one. Not
-        // this step: the hit itself has already pushed them along. And not
-        // the speed their controls asked for: a car that keeps pushing a
-        // person moves them at its own speed, so it only pushes them.
+        // A car that hit the person fast knocks them down, and one that hit
+        // them very fast kills them. Their own speed is how fast they really
+        // moved in the step before this one. Not this step: the hit itself
+        // has already pushed them along. And not the speed their controls
+        // asked for: a car that keeps pushing a person moves them at its own
+        // speed, so it only pushes them.
+        const std::optional<CarHit> hit = hardestHit(cars, slot.position, slot.motion);
+        const bool killed = hit && hit->speed > kCarKillSpeed;
+        if (killed) {
+            // Take all their health, but leave them in the world. The traffic
+            // has not looked at this step yet, and it must still see them. The
+            // world calls kill() at the end of the step.
+            core::harm(slot.health, kMaxHealth);
+            slot.killedByAiCar = hit->byAiCar;
+        }
         // A person who lies down already stays down: the brain ignores a
-        // new knock then, so it does not count either.
+        // new knock then, so it does not count either. But a very fast hit
+        // kills them there too.
         if (slot.knockStepsLeft > 0) {
             --slot.knockStepsLeft;
-        } else if (slot.walker.state != WalkerState::Down &&
-                   knocksDown(cars, slot.position, slot.motion)) {
+        } else if (hit && !killed && slot.walker.state != WalkerState::Down) {
             slot.knocked = true;
             slot.knockStepsLeft = kKnockCooldownSteps;
             ++knockdowns_;
@@ -252,8 +262,11 @@ void Pedestrians::kill(PhysicsWorld& physics, std::size_t i) {
     if (!slot.active) {
         return;
     }
-    freeSlot(physics, slot);
+    if (slot.killedByAiCar) {
+        ++killsByAiCars_; // read it first: freeSlot() clears the slot
+    }
     ++kills_;
+    freeSlot(physics, slot);
 }
 
 void Pedestrians::forgetPerson(Slot& slot) {
@@ -264,6 +277,7 @@ void Pedestrians::forgetPerson(Slot& slot) {
     slot.knockStepsLeft = 0;
     slot.playerHitStepsLeft = 0;
     slot.health = {}; // full health
+    slot.killedByAiCar = false;
     slot.danger.reset();
 }
 
