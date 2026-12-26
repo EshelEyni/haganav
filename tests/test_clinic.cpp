@@ -303,10 +303,15 @@ TEST_CASE("the player never wakes up behind the wall next to the clinic spot") {
     World world(twoClinics(), props);
     REQUIRE(samePoint(world.clinicSpots()[1], spot));
     world.placePlayer({250.0F, 100.0F});
-    world.placeCar(0, {spot.x, spot.y + 0.3F}, 0.0F);
+    world.placeCar(0, {spot.x, spot.y + 0.6F}, 0.0F);
     passOut(world);
     play(world, {}, 1);
     CHECK(world.playerPosition().y > wallY);
+    // It had a choice: the yard has a free spot that is closer.
+    const Vec2 yard{spot.x, spot.y - 2.0F};
+    CHECK_FALSE(world.touchesSolid(yard, kSpawnClearance));
+    CHECK_FALSE(world.touchesCar(yard, kSpawnClearance));
+    CHECK(distanceBetween(world.playerPosition(), spot) > 2.0F);
     CHECK_FALSE(world.touchesCar(world.playerPosition(), kPlayerRadius));
 }
 
