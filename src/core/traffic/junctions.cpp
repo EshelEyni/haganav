@@ -123,6 +123,20 @@ std::vector<Vec2> turnBack(const Routes& routes, std::size_t edge, const WayOn& 
     return pointsOf(turnPath(routes, *in, *out, through));
 }
 
+// True if the turn from the end of `edge` into `next` is wide enough for a
+// car. Routes::waysOn() leaves out a turn that is too tight. It lists only
+// turns between lanes with a real path. So a turn from or into a one-point
+// lane counts as wide enough, to be safe.
+bool canTurn(const Routes& routes, std::size_t edge, std::size_t next) {
+    const auto onePoint = [&routes](std::size_t e) {
+        const std::optional<LaneTrim> trim = routes.trim(e);
+        return trim && !(trim->start < trim->end);
+    };
+    return onePoint(edge) || onePoint(next) ||
+           std::ranges::any_of(routes.waysOn(edge),
+                               [next](const WayOn& way) { return way.to == next; });
+}
+
 // A stretch of a lane path, in meters along it.
 struct LaneStretch {
     float from = 0.0F;
@@ -419,26 +433,31 @@ JunctionZones::JunctionZones(const CityMap& map, const Routes& routes)
         }
     }
 
-    // 2. The junction nodes. An arm is a neighbor node that a lane open to
-    // AI cars joins, either way. So a two-way road is one arm, and a
-    // driveway (a service road) is none.
+    // 2. The junction nodes. An arm is a lane open to AI cars, together with
+    // the lane the other way on the same road. So a two-way road is one arm,
+    // and a driveway (a service road) is none. Two roads that lead to the
+    // same next node are two arms (#286).
     const auto aiLane = [&](std::size_t e) {
         return routes.trim(e).has_value() && e < lanes.size() && lanes[e].aiAllowed &&
                edges[e].from < nodeCount && edges[e].to < nodeCount;
     };
-    std::vector<std::vector<std::size_t>> neighbors(nodeCount);
+    std::vector<std::vector<std::size_t>> arms(nodeCount);
     for (std::size_t e = 0; e < edges.size(); ++e) {
         if (aiLane(e)) {
-            neighbors[edges[e].from].push_back(edges[e].to);
-            neighbors[edges[e].to].push_back(edges[e].from);
+            // Both lanes of a two-way road give the arm the same name: the
+            // lower of their two edge indexes. So the arm counts once below.
+            const std::optional<std::size_t> back = routes.reverseOf(e);
+            const std::size_t arm = back && aiLane(*back) ? std::min(e, *back) : e;
+            arms[edges[e].from].push_back(arm);
+            arms[edges[e].to].push_back(arm);
         }
     }
     for (std::size_t n = 0; n < nodeCount; ++n) {
-        std::vector<std::size_t>& near = neighbors[n];
-        std::ranges::sort(near);
-        const auto repeats = std::ranges::unique(near);
-        near.erase(repeats.begin(), repeats.end());
-        if (near.size() >= kJunctionArms && isFinite(nodes[n])) {
+        std::vector<std::size_t>& here = arms[n];
+        std::ranges::sort(here);
+        const auto repeats = std::ranges::unique(here);
+        here.erase(repeats.begin(), repeats.end());
+        if (here.size() >= kJunctionArms && isFinite(nodes[n])) {
             zoneOfNode_[n] = zones_.size();
             zones_.push_back(
                 {.center = nodes[n], .radius = routes.setback(n) + kZoneMargin, .topRank = 0});
@@ -501,7 +520,7 @@ JunctionZones::JunctionZones(const CityMap& map, const Routes& routes)
     // rank is the smaller road's.
     for (std::size_t e = 0; e < edges.size(); ++e) {
         const std::size_t n = edges[e].to;
-        if (!aiLane(e) || neighbors[n].size() != 2 || zoneOfNode_[n] != kNoZone || !narrow(e) ||
+        if (!aiLane(e) || arms[n].size() != 2 || zoneOfNode_[n] != kNoZone || !narrow(e) ||
             !isFinite(nodes[n])) {
             continue;
         }
@@ -509,6 +528,16 @@ JunctionZones::JunctionZones(const CityMap& map, const Routes& routes)
         for (const std::size_t next : routes.outEdges(n)) {
             if (!aiLane(next) || routes.reverseOf(e) == next) {
                 continue; // closed to AI cars, or a U-turn
+            }
+            // Two cars meet in a bend only where cars can turn both ways. At
+            // the corner of a small block, one way can be too tight. A zone
+            // there would only make cars wait, and with a still car nearby,
+            // they could wait for good (#286).
+            const std::optional<std::size_t> nextBack = routes.reverseOf(next);
+            const std::optional<std::size_t> back = routes.reverseOf(e);
+            if (!nextBack || !back || !canTurn(routes, e, next) ||
+                !canTurn(routes, *nextBack, *back)) {
+                continue;
             }
             const std::span<const Vec2> out = lanes[next].points;
             if (in.size() < 2 || out.size() < 2) {
