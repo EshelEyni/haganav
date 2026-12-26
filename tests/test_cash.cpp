@@ -4,7 +4,6 @@
 
 #include <limits>
 #include <map>
-#include <vector>
 
 using namespace haganav::core;
 
@@ -219,29 +218,6 @@ TEST_CASE("a drop of nothing is not added") {
     drops.add({0.0F, 0.0F}, 0);
     drops.add({0.0F, 0.0F}, -5);
     CHECK(drops.all().empty());
-}
-
-TEST_CASE("drops must lie in the area, and there are at most 30") {
-    const Vec2 low{-10.0F, -20.0F};
-    const Vec2 high{10.0F, 20.0F};
-    const auto fine = [&](Vec2 at) {
-        const std::vector<CashDrop> drops{{.position = {0.0F, 0.0F}, .amount = 10},
-                                          {.position = at, .amount = 10}};
-        return dropsInArea(drops, low, high);
-    };
-    CHECK(fine({10.0F, 20.0F}));
-    CHECK(fine({-10.0F, -20.0F}));
-    CHECK_FALSE(fine({10.1F, 0.0F}));
-    CHECK_FALSE(fine({-10.1F, 0.0F}));
-    CHECK_FALSE(fine({0.0F, 20.1F}));
-    CHECK_FALSE(fine({0.0F, -20.1F}));
-    CHECK_FALSE(fine({0.0F, std::numeric_limits<float>::quiet_NaN()}));
-
-    std::vector<CashDrop> many(30);
-    CHECK(dropsInArea(many, low, high));
-    many.emplace_back();
-    CHECK_FALSE(dropsInArea(many, low, high));
-    CHECK(dropsInArea({}, low, high));
 }
 
 TEST_CASE("cash is shown with the shekel sign and commas") {

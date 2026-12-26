@@ -1,6 +1,5 @@
 #include "core/combat/cash.hpp"
 
-#include <algorithm>
 #include <cmath>
 
 namespace haganav::core {
@@ -83,15 +82,6 @@ int CashDrops::takeNear(Vec2 position, float radius) {
         return taken;
     });
     return sum;
-}
-
-bool dropsInArea(std::span<const CashDrop> drops, Vec2 areaMin, Vec2 areaMax) {
-    return drops.size() <= kMaxCashDrops && std::ranges::all_of(drops, [&](const CashDrop& drop) {
-               // Every compare with NaN is false, so a broken position fails.
-               const Vec2 at = drop.position;
-               return at.x >= areaMin.x && at.x <= areaMax.x && at.y >= areaMin.y &&
-                      at.y <= areaMax.y;
-           });
 }
 
 std::string formatCash(int amount) {

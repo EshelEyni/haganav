@@ -103,10 +103,6 @@ private:
     std::vector<CashDrop> drops_;
 };
 
-// True if there are at most kMaxCashDrops drops, and each one lies between
-// `areaMin` and `areaMax`. A broken (NaN) position is not in there.
-[[nodiscard]] bool dropsInArea(std::span<const CashDrop> drops, Vec2 areaMin, Vec2 areaMax);
-
 // --- Text -----------------------------------------------------------------------
 
 // The amount as the HUD shows it, in UTF-8: "₪ 12,480".

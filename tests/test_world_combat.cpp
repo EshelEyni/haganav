@@ -898,6 +898,18 @@ TEST_CASE("driving over cash gives nothing, and getting out next to it does") {
     CHECK(world.cashDrops().size() == 1); // the one that the car drove over
 }
 
+TEST_CASE("the player reaches cash 1 m away, and no farther") {
+    World world;
+    const Vec2 at = world.playerPosition();
+    world.dropCash({at.x + 1.01F, at.y}, 25);
+    world.update({});
+    CHECK(world.cash() == kStartCash);
+    world.dropCash({at.x, at.y - 0.99F}, 10);
+    world.update({});
+    CHECK(world.cash() == kStartCash + 10);
+    CHECK(world.cashDrops().size() == 1);
+}
+
 TEST_CASE("cash is gone after 60 s") {
     World world;
     const Vec2 spot{5.0F, 0.0F};
@@ -942,4 +954,7 @@ TEST_CASE("cash that the player cannot reach is reported") {
     World scene;
     scene.dropCash(scene.buildings()[0].center, 25);
     CHECK(reports(scene.checkInvariants(), rule));
+    World outside;
+    outside.dropCash({kTestAreaHalfSize + 1.0F, 0.0F}, 25);
+    CHECK(reports(outside.checkInvariants(), rule));
 }

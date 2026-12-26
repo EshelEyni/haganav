@@ -245,9 +245,10 @@ void World::checkCash(std::vector<std::string>& broken) const {
     }
     // People stand clear of walls, so the place where one died is free, and
     // the player can walk there. The radius 0 asks only about the center.
-    const bool inSolid = std::ranges::any_of(
-        cashDrops(), [&](const CashDrop& drop) { return touchesSolid(drop.position, 0.0F); });
-    if (inSolid || !dropsInArea(cashDrops(), areaMin_, areaMax_)) {
+    // Everything outside the area counts as solid, and so does a NaN point.
+    const bool anyInSolid = std::ranges::any_of(
+        cashDrops(), [this](const CashDrop& drop) { return touchesSolid(drop.position, 0.0F); });
+    if (anyInSolid || cashDrops().size() > kMaxCashDrops) {
         broken.emplace_back("dropped cash is out of reach");
     }
 }
