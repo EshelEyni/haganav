@@ -35,6 +35,18 @@ bool isNumberSeparator(char32_t c) {
     return c == U'.' || c == U',' || c == U':' || c == U'/' || c == U'+' || c == U'-';
 }
 
+// Signs that belong to the number they touch: 50%, ₪1,500, 20°.
+// Unicode calls them "European number terminators" (class ET). This list
+// leaves out the signs of scripts the game does not use, such as Thai.
+bool isNumberTerminator(char32_t c) {
+    return c == U'#' || c == U'$' || c == U'%' ||
+           (c >= 0x00A2 && c <= 0x00A5) || // cent, pound, currency sign, yen
+           c == 0x00B0 || c == 0x00B1 ||   // degree, plus-minus
+           (c >= 0x2030 && c <= 0x2034) || // per mille and prime marks
+           (c >= 0x20A0 && c <= 0x20CF) || // currency signs, with the shekel ₪
+           c == 0x212E || c == 0x2213;     // estimated sign, minus-plus
+}
+
 Direction directionOf(char32_t c) {
     if (isRtlLetter(c) || c == kRightToLeftMark) {
         return Direction::Rtl;
@@ -240,7 +252,31 @@ std::u32string toVisualOrder(std::u32string_view logical) {
         }
     }
 
-    // Step 2: a number after a Latin letter belongs to the Latin text, as in
+    // Step 2: a run of terminators that touches a number, before or after it,
+    // is part of the number (Unicode rule W5). Without this, "50%" inside
+    // Hebrew would draw as "%50". In "1,500 ₪" the space keeps the two
+    // apart, so there the sign follows the text around it.
+    // This must come after step 1. Otherwise "1,500" would not be whole yet.
+    std::size_t t = 0;
+    while (t < n) {
+        if (!isNumberTerminator(logical[t])) {
+            ++t;
+            continue;
+        }
+        std::size_t end = t; // [t, end) is a run of terminators
+        while (end < n && isNumberTerminator(logical[end])) {
+            ++end;
+        }
+        const bool numberBefore = t > 0 && dirs[t - 1] == Direction::Number;
+        const bool numberAfter = end < n && dirs[end] == Direction::Number;
+        if (numberBefore || numberAfter) {
+            std::fill(dirs.begin() + static_cast<std::ptrdiff_t>(t),
+                      dirs.begin() + static_cast<std::ptrdiff_t>(end), Direction::Number);
+        }
+        t = end;
+    }
+
+    // Step 3: a number after a Latin letter belongs to the Latin text, as in
     // "Route 66". The start of the line counts as a letter of the paragraph
     // direction.
     Direction lastLetter = paragraph;
@@ -252,12 +288,12 @@ std::u32string toVisualOrder(std::u32string_view logical) {
         }
     }
 
-    // Step 3: a run of neutral characters takes the direction of the
+    // Step 4: a run of neutral characters takes the direction of the
     // characters on both sides, if they agree. Otherwise it takes the
     // paragraph direction. Past either end of the line, the paragraph
     // direction counts as the neighbor. So in "Main St." the final dot sits
     // between a Latin letter and the end of an LTR line: it stays LTR.
-    // A number not taken by Latin text in step 2 counts as RTL here, as in
+    // A number not taken by Latin text in step 3 counts as RTL here, as in
     // the Unicode rules.
     const auto asNeighbor = [](Direction d) { return d == Direction::Number ? Direction::Rtl : d; };
     std::size_t i = 0;
@@ -278,7 +314,7 @@ std::u32string toVisualOrder(std::u32string_view logical) {
         i = end;
     }
 
-    // Step 4: give every character a level. Mirror brackets on odd (RTL)
+    // Step 5: give every character a level. Mirror brackets on odd (RTL)
     // levels: "(" in Hebrew text must be drawn as ")" once reversed. Drop
     // the direction marks: their work is done, and they have no glyph.
     std::u32string visual;
@@ -294,7 +330,7 @@ std::u32string toVisualOrder(std::u32string_view logical) {
         levels.push_back(level);
     }
 
-    // Step 5: reverse from the highest level down to level 1. Reversing the
+    // Step 6: reverse from the highest level down to level 1. Reversing the
     // level-2 islands first means the level-1 pass flips them back, so they
     // end up in their own left-to-right order.
     reverseRuns(visual, levels, 2);
