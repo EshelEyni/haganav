@@ -78,11 +78,11 @@ On a Mac, the program options below are the same. Only the path changes: `build/
 | Hold `Space` (in a car) | Handbrake. In a fast turn the rear slides out, and the car drifts |
 | Mouse wheel | Zoom in and out |
 | `F2` | Turn the color grade on or off |
-| `F3` | Turn the free camera on or off (for debugging) |
+| `F3` | Turn the debug view on or off: the free camera, and the debug text (the frame rate, the tick count and a list of keys) |
 | `Esc` | Quit |
 
 The camera follows the player.
-In the free camera, `WASD` and the arrow keys pan the camera, and the player stands still.
+In the debug view, `WASD` and the arrow keys pan the camera, and the player stands still.
 Press `F3` again, and the camera glides back to the player.
 
 To start the player somewhere else, give a ground point in map meters (x east, y north).
