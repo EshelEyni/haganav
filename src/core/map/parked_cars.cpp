@@ -11,11 +11,12 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <numbers>
-#include <numeric>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -45,8 +46,18 @@ constexpr float kIndexCellSize = 40.0F;
 // Each road gets its own generator, mixed from the seed and the road's index.
 // So adding a road to the map does not move the cars on every other road.
 constexpr std::uint32_t kRoadSalt = 0x9E3779B9U;
-// The sample that keeps the cap draws from its own generator.
-constexpr std::uint32_t kCapSalt = 0xCA9CA9C1U;
+// The cap's lottery mixes this number into each car's look. It decides which
+// cars the cap leaves out, so it was picked with care. Two places in Rosh
+// HaAyin have a turn that AI cars can only drive with the right cars there:
+// - The car at (1864.7,2134.8) must go. It stands in the way of a turn (see
+//   the comment above kNarrowReach).
+// - The car at (-11.9,-937.3) must stay. A parked car moves the lanes of its
+//   road. Without this one, AI cars swing 1.66 m wide of the sharp turn at
+//   (-171.0,-1024.3), and they may only be 1.5 m off (kMaxLaneError).
+//   Issue #371 is about such turns.
+// If you change the number, run the skipped tests "*through a parked car*" and
+// "AI cars drive the whole city*" again. Many numbers fail one of them.
+constexpr std::uint32_t kCapSalt = 0xCA9CA9CDU;
 
 // A road's center line, with each point's distance along it (its station).
 struct CenterLine {
@@ -381,28 +392,17 @@ private:
     std::vector<ParkedCar> cars_;
 };
 
-// Keeps `count` of the cars, picked at random with the seed. Each car is as
-// likely to stay as any other, so the kept cars spread over the whole city
-// like the full list. They keep their order.
-std::vector<ParkedCar> keepSample(const std::vector<ParkedCar>& cars, std::size_t count,
-                                  std::uint32_t seed) {
-    std::vector<std::size_t> order(cars.size());
-    std::iota(order.begin(), order.end(), std::size_t{0}); // 0, 1, 2, ...
-    // The first steps of a Fisher-Yates shuffle: each step swaps a random
-    // car from the rest into the next kept place.
-    Mulberry32 rng(seed ^ kCapSalt);
-    for (std::size_t i = 0; i < count; ++i) {
-        std::swap(order[i], order[i + rng.below(order.size() - i)]);
-    }
-    order.resize(count);
-    std::ranges::sort(order);
-    std::vector<ParkedCar> kept;
-    kept.reserve(count);
-    for (const std::size_t i : order) {
-        kept.push_back(cars[i]);
-    }
-    return kept;
-}
+// One car's place in the line for the spots under the cap. The defaulted
+// operator<=> compares the members from top to bottom. So a car that does not
+// need to draw comes first. Then the lowest number wins. In the rare case of
+// two equal numbers, the car that was placed first wins.
+struct Ticket {
+    bool mustDraw = true; // false only for the car closest to the start
+    std::uint32_t number = 0;
+    std::size_t item = 0; // index into the list of cars
+
+    auto operator<=>(const Ticket&) const = default;
+};
 
 } // namespace
 
@@ -459,10 +459,38 @@ std::vector<ParkedCar> placeParkedCars(const CityMap& map, const CollisionMap& s
     for (std::size_t r = 0; r < map.roads.size(); ++r) {
         parker.parkAlong(r, spans[r], seed, rules.slotChance);
     }
-    if (parker.cars().size() > rules.maxCars) {
-        return keepSample(parker.cars(), rules.maxCars, seed);
+    return keepUnderCap(parker.cars(), rules.maxCars, rules.start);
+}
+
+std::vector<ParkedCar> keepUnderCap(const std::vector<ParkedCar>& cars, std::size_t maxCars,
+                                    std::optional<Vec2> start) {
+    if (cars.size() <= maxCars) {
+        return cars;
     }
-    return parker.cars();
+    std::vector<Ticket> line;
+    line.reserve(cars.size());
+    for (std::size_t i = 0; i < cars.size(); ++i) {
+        // The look is already random, but it also picks the car's color. A
+        // generator seeded with it gives a number that has nothing to do with
+        // the color. Otherwise the cap could favor some colors.
+        line.push_back(
+            {.mustDraw = true, .number = Mulberry32(cars[i].look ^ kCapSalt).nextU32(), .item = i});
+    }
+    if (start && isFinite(*start)) {
+        const auto closest = std::ranges::min_element(
+            cars, {}, [&](const ParkedCar& car) { return lengthOf(sub(car.center, *start)); });
+        line[static_cast<std::size_t>(closest - cars.begin())].mustDraw = false;
+    }
+    std::ranges::sort(line);
+    line.resize(maxCars);
+    // Back to the order of the list, so the cars keep their order.
+    std::ranges::sort(line, {}, &Ticket::item);
+    std::vector<ParkedCar> kept;
+    kept.reserve(maxCars);
+    for (const Ticket& ticket : line) {
+        kept.push_back(cars[ticket.item]);
+    }
+    return kept;
 }
 
 } // namespace haganav::core

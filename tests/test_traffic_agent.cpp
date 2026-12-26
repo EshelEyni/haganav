@@ -7,6 +7,7 @@
 #include "core/map/mesh_helpers.hpp"
 #include "core/map/parked_cars.hpp"
 #include "core/math.hpp"
+#include "core/spawn.hpp"
 #include "core/traffic/agent.hpp"
 #include "core/traffic/detour.hpp"
 #include "core/traffic/lanes.hpp"
@@ -718,8 +719,11 @@ std::optional<CityRoutes> loadCityRoutes() {
     }
     CityMap map = std::move(*loaded.map);
     const CollisionMap solids = makeCollisionMap(map, placeCityProps(map));
-    Routes routes(map, buildLanes(map, placeParkedCars(map, solids, kCarHalfSize, kParkedCarSeed),
-                                  kCarHalfSize));
+    // The same parked cars as in the game: they move the lanes.
+    const ParkingRules rules{.start = findSpawnPoint(map, solids, {0.0F, 0.0F})};
+    const std::vector<ParkedCar> parked =
+        placeParkedCars(map, solids, kCarHalfSize, kParkedCarSeed, rules);
+    Routes routes(map, buildLanes(map, parked, kCarHalfSize));
     return CityRoutes{.map = std::move(map), .routes = std::move(routes)};
 }
 

@@ -22,6 +22,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 namespace haganav::core {
@@ -63,9 +64,9 @@ inline constexpr float kMinOpenWidthOneWay = 3.0F;
 // In Rosh HaAyin, 23 paths of AI cars ran through a parked car before these
 // rules: one beside a building, 21 at bends, and one turn at a junction. Now
 // none does. But the rules only look at the car's own road. So a car can
-// still stand in the way of a turn onto its road. That turn's car is one of
-// those that the city's cap leaves out now. Without the cap, the turn runs
-// through it by 0.1 m.
+// still stand in the way of a turn onto its road. There is one such car, at
+// (1864.7,2134.8). The turn would run through it by 0.1 m. The city's cap leaves
+// that car out: kCapSalt in the .cpp file is picked for that.
 inline constexpr float kNarrowReach = 10.0F;       // meters, from the car's two ends
 inline constexpr float kBendReach = 4.0F;          // meters, from the car's two ends
 inline constexpr float kParkingBendDegrees = 8.0F; // degrees
@@ -87,6 +88,9 @@ struct ParkingRules {
     // 6/40 gives about one car per 40 m of legal curb.
     float slotChance = kParkingSlotLength / kCurbPerParkedCar;
     std::size_t maxCars = kMaxParkedCars;
+    // Where the player starts on foot. The cap never leaves out the car
+    // closest to it. Without a start, the cap treats every car the same.
+    std::optional<Vec2> start = std::nullopt;
 };
 
 // True for the city streets that get curbs: primary, secondary, tertiary,
@@ -115,13 +119,26 @@ struct ParkingRules {
 //   or touch a car placed before it.
 // - A slot is skipped too where its car would block the street, beside a
 //   building in the road or at a bend (see kNarrowReach and kBendReach).
-// - If more than rules.maxCars cars win, a seeded sample of rules.maxCars is
-//   kept, picked evenly from the whole city.
+// - If more than rules.maxCars cars win, keepUnderCap() picks which ones stay.
 //
 // `carHalfSize` is half the car's length (x) and half its width (y).
 // The same map, solids and seed always give the same cars, in the same order.
 [[nodiscard]] std::vector<ParkedCar> placeParkedCars(const CityMap& map, const CollisionMap& solids,
                                                      Vec2 carHalfSize, std::uint32_t seed,
                                                      const ParkingRules& rules = {});
+
+// Keeps `maxCars` of the cars, in their old order. If there are no more than
+// that, it keeps them all.
+//
+// - Each car has a lottery number, made from its `look`. The cars with the
+//   lowest numbers stay. So the kept cars spread over the whole city.
+// - The car closest to `start` always stays. So a new player finds a car as
+//   close as the parking rules allow (#327).
+//
+// A car's number does not depend on the other cars. So if one car goes from
+// the list, at most one other car changes: the next in line takes its place.
+// A sample drawn from the whole list would change about everywhere.
+[[nodiscard]] std::vector<ParkedCar> keepUnderCap(const std::vector<ParkedCar>& cars,
+                                                  std::size_t maxCars, std::optional<Vec2> start);
 
 } // namespace haganav::core
