@@ -17,6 +17,8 @@
 
 #include <functional>
 #include <optional>
+#include <span>
+#include <vector>
 
 namespace haganav::core {
 
@@ -36,20 +38,33 @@ inline constexpr float kSidewalkSpotSpacing = 2.0F;
 // this far apart, and so are the spots on each ring, in meters.
 inline constexpr float kFreeSpotStep = 0.5F;
 
-// Finds the sidewalk spot closest to `near` where the player can stand.
+// The sidewalk spots at most `radius` meters from `near`, in map order.
 //
 // Every road with a sidewalk (see streetStyle()) gets a row of spots on each
 // side, kSidewalkSpotSpacing apart. A spot lies past the road's half width,
 // in the middle of the paving between the curb and the sidewalk's outer edge.
-// A spot counts only if:
-// - a circle of kSpawnClearance there touches nothing in `solids`, and
-// - the player there would not stand on a road for cars. Where a side
+// Something may stand on a spot, so ask canStandAt() before you use one.
+[[nodiscard]] std::vector<Vec2> sidewalkSpots(const CityMap& map, Vec2 near, float radius);
+
+// True if the player can stand at this sidewalk spot:
+// - A circle of kSpawnClearance there touches nothing in `solids`.
+// - The player there would not stand on a road for cars. Where a side
 //   street meets a road, the road's sidewalk row crosses the side street's
-//   asphalt. Those spots are skipped.
+//   asphalt. Those spots do not count.
+[[nodiscard]] bool canStandAt(const CityMap& map, const CollisionMap& solids, Vec2 spot);
+
+// The spot in `spots` closest to `near` where canStandAt() is true, or
+// std::nullopt if there is none. When two spots are equally close, the one
+// that comes first in `spots` wins.
+[[nodiscard]] std::optional<Vec2> closestStandingSpot(const CityMap& map,
+                                                      const CollisionMap& solids,
+                                                      std::span<const Vec2> spots, Vec2 near);
+
+// Finds the sidewalk spot closest to `near` where the player can stand (see
+// the three functions above).
 //
 // Returns std::nullopt if no spot within kSpawnSearchRadius of `near` counts.
-// It is deterministic: the same inputs always give the same spot. When two
-// spots are equally close, the one that comes first in map order wins.
+// It is deterministic: the same inputs always give the same spot.
 [[nodiscard]] std::optional<Vec2> findSpawnPoint(const CityMap& map, const CollisionMap& solids,
                                                  Vec2 near);
 

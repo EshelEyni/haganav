@@ -161,18 +161,20 @@ World::World(const CityMap& map, const CityProps& props)
     // Buildings, solid props and the city edge become solid. Nothing moves
     // yet, so the static shapes go in first, as addStaticBody() asks.
     solids_ = makeCollisionMap(map, props);
-    colliders_ = addCityColliders(physics_, *solids_);
+    const CollisionMap& citySolids = *solids_; // it stays filled from here on
+    colliders_ = addCityColliders(physics_, citySolids);
 
     // The player starts on the sidewalk closest to the city center (the map
     // origin, or as close as the bounds allow). The parked cars need to know
     // the spot first, so that the closest one to it is always there.
     const Vec2 center = clampToBox({0.0F, 0.0F}, areaMin_, areaMax_);
-    std::optional<Vec2> start = findSpawnPoint(map, *solids_, center);
+    std::optional<Vec2> start = findSpawnPoint(map, citySolids, center);
 
     // The parked cars stand along the curbs. They are the first bodies that
     // can move, so they come after every static shape.
-    const std::vector<ParkedCar> parked = placeParkedCars(
-        map, *solids_, kCarHalfSize, kParkedCarSeed, ParkingRules{.start = start.value_or(center)});
+    const std::vector<ParkedCar> parked =
+        placeParkedCars(map, citySolids, kCarHalfSize, kParkedCarSeed,
+                        ParkingRules{.start = start.value_or(center)});
     cars_.add(physics_, parked);
     // The traffic pool comes after them. Its cars wait, turned off, at the
     // south-west corner. Nothing touches them there, and nothing draws them.
@@ -193,12 +195,13 @@ World::World(const CityMap& map, const CityProps& props)
         });
     }
     addPlayer(start.value_or(center));
+    weaponSpots_ = placeWeaponSpots(map, citySolids, playerPosition_, kWeaponSpotSeed);
 
     // The pedestrians come last, so the bodies before them keep the ids
     // they had before pedestrians existed. Like the traffic pool, they wait
     // turned off at the south-west corner. The walk network is built once,
     // here. Its lines are cut at every solid, trunks and poles too.
-    pedestrians_.emplace(physics_, buildWalkNetwork(map, *solids_), areaMin_);
+    pedestrians_.emplace(physics_, buildWalkNetwork(map, citySolids), areaMin_);
 }
 
 void World::standPlayer(Vec2 at) {
@@ -368,6 +371,9 @@ void World::update(const InputState& input) {
     turnAndFire(input);
     removeDead();
     pickUpCash();
+    if (input.buy && !freeCamera_) {
+        buyAtSpot();
+    }
 
     // The driven car's velocity after the step. On foot and in free camera
     // it counts as zero. The camera then aims right at the player, and the

@@ -68,6 +68,7 @@ add_executable(haganav_tests
     test_wall_colors.cpp
     test_walls_and_lamps.cpp
     test_weapon.cpp
+    test_weapon_spots.cpp
     test_world.cpp
     test_world_combat.cpp
 )
@@ -150,4 +151,14 @@ if(TARGET haganav)
             "-DHAGANAV_SOURCE_DIR=${PROJECT_SOURCE_DIR}"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/headless_determinism.cmake")
     set_tests_properties(headless_city_determinism PROPERTIES LABELS slow)
+
+    # The weapon spots of the real city (#346). The test case reads the big map
+    # file, so it is skipped in a normal run, and it is slow in debug too.
+    # A filter that matches nothing would pass, so the output must show that
+    # one test case ran and passed.
+    add_test(NAME weapon_spots_in_the_city
+        COMMAND haganav_tests --no-skip "--test-case=weapon spots of the whole city")
+    set_tests_properties(weapon_spots_in_the_city PROPERTIES
+        LABELS slow
+        PASS_REGULAR_EXPRESSION "test cases: +1 \\| +1 passed \\| +0 failed")
 endif()

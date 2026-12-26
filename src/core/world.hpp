@@ -8,6 +8,7 @@
 #include "core/combat/fallen.hpp"
 #include "core/combat/health.hpp"
 #include "core/combat/weapon.hpp"
+#include "core/combat/weapon_spots.hpp"
 #include "core/fixed_timestep.hpp"
 #include "core/input.hpp"
 #include "core/map/city_map.hpp"
@@ -114,6 +115,12 @@ struct Shot {
     int age = 0; // steps since it was fired, 0 to kShotShownSteps - 1
 };
 
+// What a weapon spot said to the last press of the buy key there.
+struct BuyReport {
+    BuyAnswer answer = BuyAnswer::Bought;
+    std::uint64_t tick = 0; // World::tick() before the step of the press
+};
+
 // The whole game state. It runs in one of two modes:
 // - Test scene: some box buildings, walls, a few parked cars, and one
 //   bouncing physics crate.
@@ -142,11 +149,12 @@ public:
     // appear, each AI car's agent drives it, and each person's brain picks
     // a velocity. Then physics moves everything. At the end of the step the
     // player turns and fires, the dead leave the street and drop cash, the
-    // player picks up what lies near, and the camera glides toward the player.
+    // player picks up what lies near and may buy something, and the camera
+    // glides toward the player.
     // While the player drives, the camera looks a little ahead of the car
     // and rises as it speeds up (see "The driving camera" in camera_rig.hpp).
     // In free camera the move input pans the camera. The player gets no move
-    // and no drive input then, and E and the gun do nothing.
+    // and no drive input then, and E, B and the gun do nothing.
     void update(const InputState& input);
 
     [[nodiscard]] std::uint64_t tick() const { return tick_; }
@@ -387,6 +395,17 @@ public:
     // lose money.
     void setWallet(const Wallet& wallet) { wallet_ = wallet; }
 
+    // The marked spots where the player buys the gun and ammo (see
+    // weapon_spots.hpp). They never change. The test scene has none.
+    [[nodiscard]] std::span<const Vec2> weaponSpots() const { return weaponSpots_; }
+    // True if the player is on foot, at most kBuyReach from a spot. Then the
+    // buy key buys one thing (see buyGunOrAmmo()).
+    [[nodiscard]] bool atWeaponSpot() const;
+    // The answer to the last press of the buy key at a spot, or std::nullopt
+    // before the first one. A press anywhere else changes nothing. The HUD
+    // can compare its tick with tick() to see how old it is.
+    [[nodiscard]] const std::optional<BuyReport>& lastBuy() const { return lastBuy_; }
+
     // Replaces the health of pedestrian `i` (see Pedestrians::setHealth()).
     // With 0 points they die at the end of the next step. Only tests use it.
     void setPedestrianHealth(std::size_t i, const Health& health);
@@ -588,6 +607,10 @@ private:
     // removeDead(), so cash that drops at the player's feet is taken at once.
     void pickUpCash();
 
+    // The player on foot at a weapon spot pressed the buy key. It runs after
+    // pickUpCash(), so cash from this step can pay.
+    void buyAtSpot();
+
     std::vector<Building> buildings_;
     PhysicsWorld physics_;
     std::optional<b2BodyId> crate_;
@@ -623,6 +646,8 @@ private:
     Wallet wallet_;
     CashDrops cashDrops_;
     Mulberry32 cashRandom_{kCashSeed};
+    std::vector<Vec2> weaponSpots_;
+    std::optional<BuyReport> lastBuy_;
     // The step of the last shot, and how many steps before it the shot
     // before was. checkInvariants() checks the gap. World counts it on its
     // own, so a fault in the Weapon's own countdown shows up too.
