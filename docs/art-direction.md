@@ -190,9 +190,9 @@ No sprite, art, character or pose comes from another game.
 - Near a wall: a person who is knocked down or killed lies flat about 2.3 m long, so the head could land inside a building.
   So the figure turns as it falls, the smallest turn that keeps it clear: 45, 90, 135 or 180 degrees.
   It turns back as the person gets up. In a gap too narrow for any way, the person only tips as far as fits.
-- Only the pedestrians in view are drawn: at most 60, the ones closest to the middle of the view.
-  All of them go into one mesh each frame.
-- Far out, when the view is taller than 300 m (a camera about 280 m up), no pedestrian is drawn.
+- Only the people in view are drawn: at most 60, the ones closest to the middle of the view.
+  The [dead people](#dead-people) count too. All of them go into one mesh each frame.
+- Far out, when the view is taller than 300 m (a camera about 280 m up), no pedestrian and no dead person is drawn.
   A person is then under 3 pixels wide. Higher up, the corners of the view would also reach the ring where people appear,
   so they would pop in and out in plain view.
 
@@ -202,7 +202,8 @@ Dead people arrive in M6. The user chose that people can die, and that a small d
 The color, the sizes and the times here are defaults. The user can change them.
 
 - A dead person falls flat, exactly as a knocked-down person does, and does not get up.
-- It lies there for up to 20 s. Then it goes away. It may go sooner when it is out of view.
+- It lies there for up to 20 s. Then it goes away. It goes sooner when it is out of view.
+  At most 20 dead people lie in the city at once. One more makes the oldest one go, even in plain view.
 - A small dark stain lies flat on the ground under the person. Its color is `#3b2522`, and it is about 0.6 m wide.
   - It has an uneven edge. Each person's look number picks the shape, so the stains differ.
   - It starts when the person lies flat, and grows to its full size in 1 s.
@@ -283,7 +284,8 @@ at marked spots (#334). The looks below are defaults. The user can change them.
   A trunk, a pole or the city edge gives dust in the color of dusty yard ground, `#958a76`. A car gives none.
   A person who is hit gives no splash (see [Dead people](#dead-people)).
 - **The aim mark** is a small open ring in the player accent `#c8641c`.
-  It shows only while the player holds a gun on foot. It is part of the [HUD](#hud).
+  It shows only while the player holds a gun on foot. It does not show in the free camera,
+  or while the player lies on the ground. It is part of the [HUD](#hud).
 - **A weapon spot** is a small open crate on the sidewalk, with a stripe in the player accent `#c8641c`.
   The rest of the crate is muted, like the world around it.
   - It is 1.4 m long, 0.9 m wide and only 0.3 m tall. The spot is not solid, so people walk through the crate.
@@ -375,7 +377,8 @@ The status panel in M6:
 
 The place of the ammo count, the aim mark and the missing armor bar are defaults. The user can change them.
 
-The line at a weapon spot shows only where the `B` key works: on foot, within 1 m of the spot.
+The line at a weapon spot shows only where the `B` key works: on foot, within 1 m of the spot,
+and not in the free camera or while the player lies on the ground.
 It says one of these, and it is a default too:
 
 | When | Line |

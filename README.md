@@ -15,8 +15,15 @@ The game loads Rosh HaAyin from OpenStreetMap data and draws it.
 You walk the streets on foot, get into any parked car, and drive it anywhere in the city.
 Buildings, garden walls, tree trunks, and lamp poles block your way. A car drives through trunks and poles.
 AI cars drive the streets around you, and people walk the sidewalks.
-A car can knock a person down. They get up again unhurt.
-Milestone 5 (traffic and pedestrians) is in progress.
+
+You start with ₪200. At a weapon spot on the sidewalk you buy a submachine gun and ammo.
+Three bullets kill a person, and people nearby run away. A car that hits a person faster than 10 m/s (36 km/h) kills them too.
+A slower car only pushes them or knocks them down, and they get up again unhurt.
+A dead person drops ₪10 to ₪40. The cash lies there for 60 s.
+Fast cars and hard crashes hurt you too. With no health left, you wake up at the closest clinic,
+without the gun and with 20% less cash.
+
+Milestone 6 (weapons, health and cash) is in progress. There are no police yet. They come in milestone 7.
 See the [GitHub milestones](https://github.com/EshelEyni/haganav/milestones) for the plan.
 
 ## Build on Windows
@@ -62,7 +69,8 @@ Run the game:
 build/mac-debug/haganav
 ```
 
-The debug tests take about 5 minutes. The `mac-release` preset runs them in about 30 s.
+The debug tests take about 6 minutes. The `mac-release` preset runs them in about 30 s.
+Add `--parallel 4` to `ctest` to run four test files at once. Then the debug tests take about 100 s, and the release tests about 10 s.
 On a Mac, the program options below are the same. Only the path changes: `build/mac-debug/haganav`.
 
 ### Controls
@@ -76,6 +84,9 @@ On a Mac, the program options below are the same. Only the path changes: `build/
 | `S` or `Down` (in a car) | Brake. When the car has stopped, reverse |
 | `A` `D` or `Left` `Right` (in a car) | Steer |
 | Hold `Space` (in a car) | Handbrake. In a fast turn the rear slides out, and the car drifts |
+| Left mouse button (on foot, with the gun) | Shoot at the mouse cursor. Hold it to keep firing |
+| `F` (on foot, with the gun) | Shoot the way the player faces, for example on a trackpad. Hold it to keep firing |
+| `B` (on foot, at a weapon spot) | Buy the gun with 60 shots for ₪100. With the gun, buy 60 more shots for ₪40 |
 | Mouse wheel | Zoom in and out |
 | `F2` | Turn the color grade on or off |
 | `F3` | Turn the debug view on or off: the free camera, and the debug text (the frame rate, the tick count and a list of keys) |
@@ -83,7 +94,11 @@ On a Mac, the program options below are the same. Only the path changes: `build/
 
 The camera follows the player.
 In the debug view, `WASD` and the arrow keys pan the camera, and the player stands still.
+`E`, `B` and the gun do nothing there.
 Press `F3` again, and the camera glides back to the player.
+
+Weapon spots are gold squares on the minimap, and clinics are white dots. One weapon spot is close to the start.
+To pick up cash, walk over it. It needs no key, and it does not work from a car.
 
 To start the player somewhere else, give a ground point in map meters (x east, y north).
 If that spot is inside a building or another solid, the player starts at the closest free spot.
@@ -92,7 +107,15 @@ If that spot is inside a building or another solid, the player starts at the clo
 build\debug\haganav.exe --player-at -156.8,134.7
 ```
 
-Run without a window (used by tests and CI). The player follows a fixed script: they walk, run, take a parked car, and drive.
+To start with the gun and full ammo (300 shots), add `--armed`:
+
+```powershell
+build\debug\haganav.exe --armed
+```
+
+`--help` lists all the options.
+
+Run without a window (used by tests and CI). The player follows a fixed script: they walk, run, take a parked car, drive, and shoot.
 After every step, the game checks its rules. For example, nobody ends up inside a building, and no two AI cars crash.
 
 ```powershell
@@ -118,7 +141,7 @@ uv pip install --python .venv/bin/python clang-format==22.1.3 clang-tidy==22.1.8
 .venv/bin/python -m pytest tools -q
 ```
 
-On a Mac, clang-tidy still reports 21 problems in 6 files that CI on Windows does not report.
+On a Mac, clang-tidy still reports 20 problems in 5 files that CI on Windows does not report.
 It reads Apple's standard library there, not Microsoft's. CI decides.
 
 ## Map data and attribution

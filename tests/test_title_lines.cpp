@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <limits>
 #include <string>
+#include <string_view>
 
 using namespace haganav::core;
 
@@ -14,22 +15,33 @@ TEST_CASE("The title line names the game, the place and the tick") {
     CHECK(lines.title == "Haganav - Rosh HaAyin   tick 42");
 }
 
-TEST_CASE("The controls hint is its own line") {
+TEST_CASE("The controls hints name every key, on their own lines") {
     // One line with both parts ran under the street plate (issue #126).
     const TitleLines lines = makeTitleLines("Rosh HaAyin", 42);
-    constexpr std::array<const char*, 7> kKeys{"WASD", "Shift", "E get in",       "wheel",
-                                               "F2",   "F3",    "Space handbrake"};
-    for (const char* key : kKeys) {
+    std::string hints;
+    for (const std::string_view hint : lines.hints) {
+        hints += hint;
+        hints += '\n';
+    }
+    // Every key that window_app.cpp reads. A new control goes here too.
+    constexpr std::array<std::string_view, 12> kKeys{
+        "WASD",  "arrows",     "Shift run", "E get in", "Space handbrake", "Click", "F fire",
+        "B buy", "wheel zoom", "F2",        "F3",       "Esc quit"};
+    for (const std::string_view key : kKeys) {
         CAPTURE(key);
-        CHECK(lines.hint.find(key) != std::string::npos);
+        CHECK(hints.find(key) != std::string::npos);
         CHECK(lines.title.find(key) == std::string::npos);
     }
 }
 
-TEST_CASE("Both lines are short enough to fit beside the street plate") {
+TEST_CASE("Every line is short enough to fit beside the street plate") {
     // The biggest tick has the most digits, so it makes the longest title.
     const TitleLines lines =
         makeTitleLines("Rosh HaAyin", std::numeric_limits<std::uint64_t>::max());
     CHECK(lines.title.size() <= kTitleLineMaxChars);
-    CHECK(lines.hint.size() <= kTitleLineMaxChars);
+    for (const std::string_view hint : lines.hints) {
+        CAPTURE(hint);
+        CHECK_FALSE(hint.empty());
+        CHECK(hint.size() <= kTitleLineMaxChars);
+    }
 }
