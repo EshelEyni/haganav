@@ -21,6 +21,7 @@ add_executable(haganav_tests
     test_fixed_timestep.cpp
     test_frame_stats.cpp
     test_headless.cpp
+    test_health.cpp
     test_input.cpp
     test_label_font.cpp
     test_lanes.cpp
