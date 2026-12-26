@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -505,6 +506,26 @@ std::vector<NearSolid> PhysicsWorld::solidsNear(Vec2 center, float radius, float
                      .upperBound = toB2({center.x + reach, center.y + reach})};
     b2World_OverlapAABB(id_, b2Pos_zero, box, b2DefaultQueryFilter(), visit, &search);
     return found;
+}
+
+std::optional<RayHit> PhysicsWorld::castRay(Vec2 from, Vec2 to) const {
+    // Box2D wants a start and a way to go, not two points.
+    const Vec2 way{to.x - from.x, to.y - from.y};
+    // Box2D stops with an assert on a value that is not finite. If `to` is
+    // not finite, then `way` is not either. Two huge numbers can also give a
+    // `way` that is too big for a float.
+    if (!isFinite(from) || !isFinite(way) || (way.x == 0.0F && way.y == 0.0F)) {
+        return std::nullopt;
+    }
+    // The default filter hits every category, so also trunks and poles.
+    const b2RayResult result =
+        b2World_CastRayClosest(id_, toB2(from), toB2(way), b2DefaultQueryFilter());
+    if (!result.hit) {
+        return std::nullopt;
+    }
+    return RayHit{.body = b2Shape_GetBody(result.shapeId),
+                  .point = fromB2(result.point),
+                  .normal = fromB2(result.normal)};
 }
 
 std::vector<BodyMove> PhysicsWorld::movedBodies() const {
