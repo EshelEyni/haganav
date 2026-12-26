@@ -18,6 +18,7 @@ add_executable(haganav_tests
     test_collision_map.cpp
     test_color_grade.cpp
     test_drawn_height.cpp
+    test_fallen.cpp
     test_file_io.cpp
     test_fixed_timestep.cpp
     test_frame_stats.cpp

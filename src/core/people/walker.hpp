@@ -181,9 +181,9 @@ struct WalkerSurroundings {
     std::span<const Threat> threats;
     bool crossingClear = true; // #198 fills this in
     bool knocked = false;      // #198 fills this in
-    // Where the shooter stood, if a shot was heard in this step. #343 fills
-    // this in. Never pass the place that the bullet hit: if the two places took
-    // turns, a person between them would turn round at every shot.
+    // Where the shooter stood, if a shot was heard (Pedestrians::hearShot()
+    // fills this in). Never pass the place that the bullet hit: if the two
+    // places took turns, a person between them would turn round at every shot.
     std::optional<Vec2> danger = std::nullopt;
 };
 

@@ -8,7 +8,8 @@
 // picks a velocity and Box2D moves the body. So people bump into walls,
 // cars, the player and each other. People wait at crossings for the cars,
 // step out of the way of a fast car or the running player, and a car that
-// hits them fast knocks them down (car_awareness.hpp).
+// hits them fast knocks them down (car_awareness.hpp). A person who hears a
+// shot runs away, and a person with no health left dies (#343).
 //
 // The PhysicsWorld owns the bodies. Like Cars, this class keeps only their
 // ids, so it gets the PhysicsWorld as a parameter whenever it needs a body.
@@ -16,6 +17,7 @@
 // This is pure logic with no raylib.
 
 #include "core/art/mulberry32.hpp"
+#include "core/combat/health.hpp"
 #include "core/fixed_timestep.hpp"
 #include "core/math.hpp"
 #include "core/people/car_awareness.hpp"
@@ -67,6 +69,11 @@ inline constexpr float kPedestrianSpawnClearance = 0.6F; // meters
 // A person who gave up on getting back to the network (see kReturnReach)
 // leaves once they are this far past the edge of the view.
 inline constexpr float kGaveUpViewMargin = 5.0F; // meters
+
+// People this close to the shooter hear a shot. So do people this close to
+// the place where it hit something. All of them run away from the shooter.
+inline constexpr float kShotHeardRange = 30.0F; // meters
+inline constexpr float kHitHeardRange = 10.0F;  // meters
 
 // --- What World::checkInvariants() allows --------------------------------------
 
@@ -182,6 +189,10 @@ public:
     [[nodiscard]] std::uint32_t look(std::size_t i) const { return slots_.at(i).look; }
     // What the brain is doing.
     [[nodiscard]] WalkerState state(std::size_t i) const { return slots_.at(i).walker.state; }
+    // True while the person runs from a shot (see kFleeSeconds).
+    [[nodiscard]] bool flees(std::size_t i) const { return slots_.at(i).walker.fleeTimer > 0.0F; }
+    // Each new person starts with full health. A wounded person does not heal.
+    [[nodiscard]] const Health& health(std::size_t i) const { return slots_.at(i).health; }
     // The index of the person with this body, active or not. std::nullopt
     // for any other body (a car, the player), and for a body of another
     // physics world. A shot asks it whom it hit.
@@ -226,6 +237,29 @@ public:
     // them farther than that inside one step (#283). For everyone else, the
     // count runs down by one step.
     void notePlayerCar(const PhysicsWorld& physics, const std::optional<PlayerCar>& playerCar);
+
+    // Takes `damage` points of health from person `i` (see harm() in
+    // health.hpp). A person with none left stays in the world until kill().
+    void harm(std::size_t i, float damage);
+    // Replaces the health of person `i`. The game never does this. Tests use
+    // it to kill someone at once, or to break the health rule.
+    void setHealth(std::size_t i, const Health& health) { slots_.at(i).health = health; }
+
+    // Everyone near the shot hears it (see kShotHeardRange and
+    // kHitHeardRange). `hit` is where the shot hit something, or
+    // std::nullopt if it hit nothing. The brains hear of it in the next
+    // step. They always run from the shooter, never from the place of the hit
+    // (see WalkerSurroundings::danger).
+    void hearShot(Vec2 shooter, std::optional<Vec2> hit);
+
+    // Takes person `i` out of the world and frees the slot, as if they had
+    // walked far away. A new person can appear in it, out of view. It does
+    // nothing for an inactive slot.
+    // Call it at the end of a step, once the traffic has seen everyone. The
+    // traffic reads hitByPlayer(), and a free slot always gives false there.
+    void kill(PhysicsWorld& physics, std::size_t i);
+    // How many people have died since the pool was made.
+    [[nodiscard]] std::uint64_t kills() const { return kills_; }
 
     // How many knockdowns there have been since the pool was made.
     [[nodiscard]] std::uint64_t knockdowns() const { return knockdowns_; }
@@ -293,6 +327,10 @@ private:
         // Steps left in which other cars may sink into the person, after
         // the moving player's car touched them (kPlayerHitExcuseSteps).
         int playerHitStepsLeft = 0;
+        Health health;
+        // The shooter's place, if the person heard a shot in the last step.
+        // As with a knock, the brain hears of it in the next one.
+        std::optional<Vec2> danger;
     };
 
     // The lines where people may appear: every sidewalk and corner link.
@@ -302,6 +340,12 @@ private:
         SpawnSampler sampler;
     };
     [[nodiscard]] static SpawnLines findSpawnLines(const WalkNetwork& network);
+
+    // Forgets all that happened to the last person in the slot. What the
+    // renderer reads (the place, the facing and so on) stays as it is.
+    static void forgetPerson(Slot& slot);
+    // Takes the person in `slot` out of the world. The slot is then free.
+    static void freeSlot(PhysicsWorld& physics, Slot& slot);
 
     // Removes the people who are too far away, or who gave up and are out
     // of view.
@@ -325,6 +369,7 @@ private:
     Mulberry32 rng_{kPedestrianSeed};
     bool filled_ = false; // true once the first step filled the pool
     std::uint64_t knockdowns_ = 0;
+    std::uint64_t kills_ = 0;
     // The center and ring of the last spawn and despawn pass.
     Vec2 spawnCenter_;
     SpawnRing ring_;

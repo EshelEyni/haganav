@@ -761,3 +761,63 @@ TEST_CASE("lengthInside measures how much of a line is inside solids") {
     CHECK(std::isnan(
         solids.lengthInside({0.0F, 0.0F}, {std::numeric_limits<float>::infinity(), 0.0F})));
 }
+
+TEST_CASE("a line that grazes a solid has no length inside it") {
+    CollisionMap solids({-50.0F, -50.0F}, {50.0F, 50.0F});
+    solids.addPolygon(
+        std::vector<Vec2>{{0.0F, 0.0F}, {10.0F, 0.0F}, {10.0F, 10.0F}, {0.0F, 10.0F}});
+    // One line along each side, moved `in` meters toward the inside. Each one
+    // starts before the side and ends past it.
+    struct Side {
+        const char* name = "";
+        Vec2 from;
+        Vec2 to;
+        Vec2 inward;
+    };
+    const auto check = [&solids](const std::vector<Side>& sides, float in, float expected) {
+        for (const Side& side : sides) {
+            CAPTURE(side.name);
+            CAPTURE(in);
+            const Vec2 from{side.from.x + (side.inward.x * in), side.from.y + (side.inward.y * in)};
+            const Vec2 to{side.to.x + (side.inward.x * in), side.to.y + (side.inward.y * in)};
+            CHECK(solids.lengthInside(from, to) == doctest::Approx(expected));
+            CHECK(solids.lengthInside(to, from) == doctest::Approx(expected));
+        }
+    };
+    const std::vector<Side> square{
+        {"bottom", {-5.0F, 0.0F}, {15.0F, 0.0F}, {0.0F, 1.0F}},
+        {"top", {-5.0F, 10.0F}, {15.0F, 10.0F}, {0.0F, -1.0F}},
+        {"left", {0.0F, -5.0F}, {0.0F, 15.0F}, {1.0F, 0.0F}},
+        {"right", {10.0F, -5.0F}, {10.0F, 15.0F}, {-1.0F, 0.0F}},
+    };
+    // The four sides of the city: outside them, everything is solid.
+    const std::vector<Side> city{
+        {"south", {-40.0F, -50.0F}, {40.0F, -50.0F}, {0.0F, -1.0F}},
+        {"north", {-40.0F, 50.0F}, {40.0F, 50.0F}, {0.0F, 1.0F}},
+        {"west", {-50.0F, -40.0F}, {-50.0F, 40.0F}, {-1.0F, 0.0F}},
+        {"east", {50.0F, -40.0F}, {50.0F, 40.0F}, {1.0F, 0.0F}},
+    };
+    for (const float in : {-0.005F, -0.0001F, 0.0F, 0.0001F, 0.005F}) {
+        check(square, in, 0.0F);
+        check(city, in, 0.0F);
+    }
+    // 2 cm inside is no graze.
+    check(square, 0.02F, 10.0F);
+    check(city, 0.02F, 80.0F);
+
+    // Straight out over each side of the city: 5 m of it are outside.
+    for (const Vec2 way :
+         {Vec2{1.0F, 0.0F}, Vec2{-1.0F, 0.0F}, Vec2{0.0F, 1.0F}, Vec2{0.0F, -1.0F}}) {
+        CAPTURE(way.x);
+        CAPTURE(way.y);
+        const Vec2 inside{(way.x * 40.0F) + 20.0F * way.y, (way.y * 40.0F) + 20.0F * way.x};
+        const Vec2 outside{inside.x + (way.x * 15.0F), inside.y + (way.y * 15.0F)};
+        CHECK(solids.lengthInside(inside, outside) == doctest::Approx(5.0F));
+        CHECK(solids.lengthInside(outside, inside) == doctest::Approx(5.0F));
+    }
+
+    // A line that crosses a side at a flat angle does get inside: it goes in
+    // at (5, 0), and is 10 cm deep at the other end.
+    CHECK(solids.lengthInside({0.0F, -0.1F}, {10.0F, 0.1F}) ==
+          doctest::Approx(5.0F).epsilon(0.001));
+}

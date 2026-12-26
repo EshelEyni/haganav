@@ -1284,6 +1284,22 @@ TEST_CASE("AI cars that touch crash, unless a person the player's car hit touche
         CHECK_FALSE(crashed(broken, 1));
         CHECK(world.trafficContactSteps() == contactsBefore + 1);
     }
+    SUBCASE("the same person dies in that step: the excuse holds for its whole 3 s") {
+        // The dead leave the street at the end of the step, after the traffic
+        // has seen them (see World::removeDead()).
+        world.placePedestrian(thrown, behindBack(0.002F));
+        world.setPedestrianHealth(thrown, Health{.points = 0.0F});
+        world.update(InputState{});
+        REQUIRE_FALSE(world.pedestrianActive(thrown));
+        CHECK(world.trafficContactSteps() == contactsBefore + 1);
+        for (int step = 0; step < kCrashExcuseSteps; ++step) {
+            const std::vector<std::string> broken = world.checkInvariants();
+            CAPTURE(step);
+            CAPTURE(broken);
+            REQUIRE(broken.empty());
+            world.update(InputState{});
+        }
+    }
     SUBCASE("a person the player's car never touched excuses nobody") {
         // A person on foot cannot move a car (#237, #239). So their touch
         // does not show that anyone but the AI started the crash.
