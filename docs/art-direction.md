@@ -241,7 +241,9 @@ No model, sprite, name or look comes from another game. No car shows a real bran
 - Shadows: every car casts a sun shadow into the one shadow mask, by the rule in [Light and shadow](#light-and-shadow).
   The player's car casts one too. Only people on foot have no shadow: the player and the pedestrians.
 - Draw order: the city and its shadow mask first, then the weapon spots and the cash, then the parked cars and the AI cars, then the pedestrians, then the player's car,
-  then the player, then the faint copy of the player's car.
+  then the player, then the shots, then the faint copy of the player's car.
+  The stains under dead people are part of the city: they lie on the ground and the roads, under the shadows.
+  The shots are see-through, so they come after everything solid.
   Cars and pedestrians are drawn after the mask is blended, like the player. So no shadow falls on them.
 - Under a tree canopy, the player's car shows as a faint copy at half opacity, like the player on foot.
   The copy is drawn last, with its own depth. So its hidden inner faces, such as the cabin floor, never show through.

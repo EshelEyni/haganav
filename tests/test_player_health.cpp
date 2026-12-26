@@ -202,6 +202,39 @@ TEST_CASE("a car that keeps pushing the player hurts them only once") {
     CHECK(healthOf(world) == doctest::Approx(75.0F));
 }
 
+TEST_CASE("a player who lets go of the keys in the step of a hit is still as fast as before it") {
+    World world;
+    world.placePlayer({-80.0F, 0.0F});
+    InputState east;
+    east.move = {1.0F, 0.0F};
+    east.run = true;
+    play(world, east, kSimHz);
+    REQUIRE(world.playerPosition().x - world.previousPlayerPosition().x ==
+            doctest::Approx(kRunSpeed / static_cast<float>(kSimHz)).epsilon(0.001));
+    // A car right behind them is 2.5 m/s faster: a push, not a hit. The keys
+    // are up now, so the controls slow the player down in this same step. That
+    // must not turn the push into a hit.
+    const Vec2 at{world.playerPosition().x - (kCarHalfSize.x + kPlayerRadius + 0.02F), 0.0F};
+    world.placeCar(kMyCar, at, 0.0F, {kRunSpeed + 2.5F + kParkedLoss, 0.0F});
+    play(world, {}, 1);
+    CHECK(healthOf(world) == kMaxHealth);
+}
+
+TEST_CASE("the pedals count before the crash, in the step of the crash") {
+    // A crash of up to 8 m/s is free (kCrashFreeSpeed). The nose of the car
+    // is at the wall, so the crash comes in the first step.
+    const auto healthAfter = [](float speed, DriveInput drive) {
+        World world;
+        getIn(world);
+        world.placeCar(kMyCar, {kTestAreaHalfSize - kCarHalfSize.x, 0.0F}, 0.0F, {speed, 0.0F});
+        play(world, driving(drive), 1);
+        return healthOf(world);
+    };
+    // The brake takes 0.23 m/s in one step. So the car hits at less than 8.
+    CHECK(healthAfter(8.1F, {.brake = 1.0F}) == kMaxHealth);
+    CHECK(healthAfter(8.1F, {.throttle = 1.0F}) < kMaxHealth);
+}
+
 TEST_CASE("a wall at 30 m/s takes 66 health") {
     // The car leaves the wall sideways at about 2 m/s. So its plain speed
     // falls by only 28 m/s, which would be 59 health.
@@ -335,10 +368,14 @@ TEST_CASE("a player whose health runs out in a car brakes to a stop") {
     CHECK(speedOfCar(world, kMyCar) < 0.01F);
     CHECK(world.carPosition(kMyCar).x == doctest::Approx(100.0F).epsilon(0.001));
     const Vec2 stop = world.carPosition(kMyCar);
-    while (*world.playerDownSteps() < kPlayerDownSteps) {
+    // A fixed number of steps, not "until the time is over". A broken game
+    // could keep the player down forever, and then the test would never end.
+    const int stepsLeft = kPlayerDownSteps - world.playerDownSteps().value_or(0);
+    for (int i = 0; i < stepsLeft; ++i) {
         play(world, everyKey({0.0F, 0.0F}), 1);
         REQUIRE(world.playerDown());
     }
+    CHECK(world.playerDownSteps() == kPlayerDownSteps);
     CHECK(distanceBetween(world.carPosition(kMyCar), stop) < 0.01F); // it never reverses
     CHECK(world.playerCar() == kMyCar);
 }

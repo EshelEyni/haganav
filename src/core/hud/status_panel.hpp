@@ -13,6 +13,7 @@
 #include <array>
 #include <cstddef>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -80,6 +81,19 @@ struct StatusPanelLayout {
 // The bottom edge of the panel never moves. Rows are added on top, so the
 // panel grows upward. The chase lights of M7 will go above the health bar.
 [[nodiscard]] StatusPanelLayout layoutStatusPanel(bool withAmmo);
+
+// The line at a weapon spot is this tall. Its box ends kSpotLineRise above the
+// window's bottom edge, because the map credit is under it.
+inline constexpr float kSpotLineHeight = 28.0F;
+inline constexpr float kSpotLineRise = 27.0F;
+
+// Where the line at a weapon spot goes: at the bottom, in the middle of a
+// window that is `windowWidth` design pixels wide. `lineWidth` is the width of
+// its box. `corners` holds the boxes in the bottom corners of the window: the
+// status panel and the minimap. A narrow window has no room between them, and
+// then the line goes above the ones it would cover.
+[[nodiscard]] HudBox placeSpotLine(float windowWidth, float lineWidth,
+                                   std::span<const HudBox> corners);
 
 // The cash is at the top right. These are the distances from the window's
 // right edge to the end of the text, and from its top edge to the text box.

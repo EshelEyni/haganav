@@ -138,10 +138,12 @@ public:
     // How many meters of the straight line from `from` to `to` lie inside a
     // solid: a polygon, a circle, or outside the city bounds. Where solids
     // overlap, each meter counts once. NaN if a value is not finite.
-    // A line that only grazes a solid, along its edge or less than 1 cm
-    // inside, has 0 m inside it. That close, rounding decides on which side
-    // of the edge the line lies, and Box2D may see it the other way. A line
-    // on the seam between two solids only grazes them both.
+    // A line that only grazes a polygon or the city edge, along the edge or
+    // less than 1 cm inside, has 0 m inside it. That close, rounding decides on
+    // which side of the edge the line lies, and Box2D may see it the other way.
+    // A line on the seam between two polygons only grazes them both.
+    // Circles have no such rule: every meter inside one counts. A line 5 mm
+    // inside the rim of a trunk 1 m wide has 14 cm inside it.
     // World::checkInvariants() uses it to check that no shot flew through a
     // wall. Box2D found where the shot stopped, so this answer must not come
     // from Box2D too.

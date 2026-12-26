@@ -101,8 +101,8 @@ void Pedestrians::beforeStep(PhysicsWorld& physics, SpawnView view, const Blocke
     } else {
         // The first step: fill the whole pool, from close by. Nothing has
         // been drawn yet, so nobody sees them appear. The step after refill()
-        // does the same. A try can miss, for
-        // example on a spot too close to a car, so allow a few extra tries.
+        // does the same. A try can miss, for example on a spot too close to a
+        // car, so allow a few extra tries.
         spawn(physics, kFirstFillInner, ring_.outer, blocked, kFirstFillTries);
         filled_ = true;
     }
@@ -280,6 +280,7 @@ void Pedestrians::forgetPerson(Slot& slot) {
     slot.health = {}; // full health
     slot.killedByAiCar = false;
     slot.danger.reset();
+    slot.walker.fleeTimer = 0.0F; // a free slot runs away from nothing
 }
 
 void Pedestrians::freeSlot(PhysicsWorld& physics, Slot& slot) {

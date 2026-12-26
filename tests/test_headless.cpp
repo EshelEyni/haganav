@@ -531,6 +531,51 @@ TEST_CASE("the shoot part aims at the closest person with a free line") {
     CHECK_FALSE(scriptedInput(kScriptShootStart, world).aimPoint);
 }
 
+TEST_CASE("the shoot part never aims at someone who just died") {
+    World world(sampleMap());
+    world.update(InputState{});
+    const std::vector<std::size_t> people = sendEveryoneAway(world);
+    REQUIRE(people.size() >= 2);
+    world.placePlayer({60.0F, 40.0F});
+    world.placePedestrian(people[0], {60.0F, 45.0F});
+    world.setPedestrianHealth(people[0], {.points = 0.0F});
+    world.update(InputState{});
+    REQUIRE_FALSE(world.pedestrianActive(people[0]));
+    // The free slot still knows where they died, and nothing is in the way.
+    const Vec2 died = world.pedestrianPosition(people[0]);
+    REQUIRE(std::hypot(died.x - 60.0F, died.y - 40.0F) < 6.0F);
+    REQUIRE(world.lineIsFree(world.playerPosition(), died));
+    CHECK_FALSE(scriptedInput(kScriptShootStart, world).aimPoint);
+
+    // A living person farther away is the target, not the dead one.
+    const Vec2 alive{60.0F, 50.0F};
+    world.placePedestrian(people[1], alive);
+    const std::optional<Vec2> aim = scriptedInput(kScriptShootStart, world).aimPoint;
+    REQUIRE(aim);
+    CHECK(aim->x == alive.x);
+    CHECK(aim->y == alive.y);
+}
+
+TEST_CASE("when two people are equally close, the shoot part aims at the lower index") {
+    World world(sampleMap());
+    world.update(InputState{});
+    const std::vector<std::size_t> people = sendEveryoneAway(world);
+    REQUIRE(people.size() >= 2);
+    world.placePlayer({60.0F, 40.0F});
+    // Whole numbers, so both distances are exactly 5 m.
+    const Vec2 north{60.0F, 45.0F};
+    const Vec2 south{60.0F, 35.0F};
+    for (const bool firstInNorth : {true, false}) {
+        CAPTURE(firstInNorth);
+        const Vec2 first = firstInNorth ? north : south;
+        world.placePedestrian(people[0], first);
+        world.placePedestrian(people[1], firstInNorth ? south : north);
+        const std::optional<Vec2> aim = scriptedInput(kScriptShootStart, world).aimPoint;
+        REQUIRE(aim);
+        CHECK(aim->y == first.y);
+    }
+}
+
 TEST_CASE("the shoot part kills a person in plain view") {
     World world(sampleMap());
     world.update(InputState{});

@@ -12,6 +12,7 @@
 #include "core/people/pedestrian_size.hpp"
 #include "core/people/pedestrians_in_view.hpp"
 #include "core/player.hpp"
+#include "core/player_scale.hpp"
 #include "core/spawn_ring.hpp"
 #include "core/walk_cycle.hpp"
 #include "core/world.hpp"
@@ -282,6 +283,12 @@ TEST_CASE("the fall strip runs from the feet back under the lying figure") {
     CHECK(fallStrip(feet, facing, 0.0F).halfSize.x == 0.0F);
     CHECK(fallStrip(feet, facing, 0.5F).halfSize.x ==
           doctest::Approx(kLyingLength * std::sin(kPi / 4.0F) / 2.0F));
+    // A figure of another size covers a strip that is longer and wider by the
+    // same factor. The player's figure is bigger than a pedestrian's.
+    REQUIRE(kPlayerFigureScale > kPedestrianFigureScale);
+    const TurnedBox player = fallStrip(feet, facing, 1.0F, kPlayerFigureScale);
+    CHECK(player.halfSize.x == doctest::Approx(kPersonHeight * kPlayerFigureScale / 2.0F));
+    CHECK(player.halfSize.y == doctest::Approx(kPersonBodyHalfWidth * kPlayerFigureScale));
     // The strip is narrower than the physics circle. So a person who stands
     // against a wall at the side still has room to fall along it.
     CHECK(kLyingHalfWidth < kPedestrianRadius);
@@ -354,6 +361,14 @@ TEST_CASE("a person knocked down in a narrow hole only tips as far as fits") {
     CHECK_FALSE(solids.overlapsBox(fallStrip(pose.position, pose.facing, clear.down)));
     CHECK(solids.overlapsBox(fallStrip(pose.position, pose.facing, clear.down + 0.01F)));
 
+    // The player's figure is bigger, so it tips less in the same hole.
+    const PedestrianPose player = keepFallClear(pose, solids, kPlayerFigureScale);
+    CHECK(player.down < clear.down - 0.02F);
+    CHECK_FALSE(
+        solids.overlapsBox(fallStrip(pose.position, pose.facing, player.down, kPlayerFigureScale)));
+    CHECK(solids.overlapsBox(
+        fallStrip(pose.position, pose.facing, player.down + 0.01F, kPlayerFigureScale)));
+
     // Still falling, and not yet that far down: the fall goes on as before.
     pose.down = 0.1F;
     CHECK(keepFallClear(pose, solids).down == 0.1F);
@@ -421,6 +436,68 @@ TEST_CASE("a dead person lies on the street, and a stain grows next to the chest
         CHECK(std::abs(stain.y) - (kStainWidth / 2.0F) < kLyingHalfWidth);
         CHECK(std::abs(stain.y) + (kPatchMinReach * kStainWidth / 2.0F) > halfBody + 0.2F);
     }
+}
+
+TEST_CASE("a dead person next to a wall lies clear of it, and so does the stain") {
+    World world(sampleMap());
+    run(world, 1);
+    const std::vector<std::size_t> active = activePeople(world);
+    REQUIRE_FALSE(active.empty());
+    // The house reaches from (10, 5) to (20, 15). The person stands with their
+    // back to one of its walls, 0.5 m away. Which wall that is depends on the
+    // way they face.
+    const float facing = world.pedestrianFacing(active[0]);
+    const Vec2 ahead{std::cos(facing), std::sin(facing)};
+    constexpr float kFromMiddle = 5.0F + 0.5F;
+    const Vec2 feet = std::abs(ahead.x) > std::abs(ahead.y)
+                          ? Vec2{15.0F + std::copysign(kFromMiddle, ahead.x), 10.0F}
+                          : Vec2{15.0F, 10.0F + std::copysign(kFromMiddle, ahead.y)};
+    world.placePlayer({feet.x + (6.0F * ahead.x), feet.y + (6.0F * ahead.y)});
+    killAt(world, active[0], feet);
+    run(world, 2 * kSimHz); // flat, with a grown stain
+    REQUIRE(world.fallen().size() == 1);
+    const FallenPerson dead = world.fallen()[0];
+    REQUIRE(world.solids());
+    const CollisionMap& solids = *world.solids();
+    // Straight back, they would lie inside the house.
+    REQUIRE(solids.overlapsBox(fallStrip(dead.position, dead.facing, 1.0F)));
+
+    std::vector<PedestrianPose> poses =
+        pedestriansInView(world, 1.0F, viewAround(dead.position, 10.0F));
+    std::erase_if(poses, [](const PedestrianPose& pose) { return pose.stain.width == 0.0F; });
+    REQUIRE(poses.size() == 1);
+    const PedestrianPose& pose = poses[0];
+    CHECK(samePlace(pose.position, dead.position));
+    CHECK(pose.down == 1.0F);
+    CHECK_FALSE(solids.overlapsBox(fallStrip(pose.position, pose.facing, pose.down)));
+    // The stain goes with the turned body, on the side with room.
+    const float half = kStainWidth / 2.0F;
+    CHECK_FALSE(solids.overlapsBox({.center = pose.stain.center, .halfSize = {half, half}}));
+    const Vec2 stain =
+        personSpace(groundToRender(pose.stain.center, 0.0F), pose.position, pose.facing);
+    CHECK(stain.x == doctest::Approx(-0.65F * kLyingLength).epsilon(0.01));
+    CHECK(std::abs(stain.y) == doctest::Approx(kStainAside).epsilon(0.01));
+}
+
+TEST_CASE("a dead person out of view is not drawn") {
+    World world(sampleMap());
+    run(world, 1);
+    const std::vector<std::size_t> active = activePeople(world);
+    REQUIRE_FALSE(active.empty());
+    world.placePlayer(kNextToOpenSpot);
+    killAt(world, active[0], kOpenSpot);
+    run(world, 2 * kSimHz);
+    REQUIRE(world.fallen().size() == 1);
+    const auto deadIn = [&world](GroundBox view) {
+        return std::ranges::count_if(
+            pedestriansInView(world, 1.0F, view),
+            [](const PedestrianPose& pose) { return pose.stain.width > 0.0F; });
+    };
+    // The view ends just past the edge of the figure's bounds, or just before it.
+    const Vec2 at = world.fallen()[0].position;
+    const float reach = kPedestrianFigureReach;
+    CHECK(deadIn({{at.x + reach - 0.1F, at.y - 5.0F}, {at.x + 20.0F, at.y + 5.0F}}) == 1);
+    CHECK(deadIn({{at.x + reach + 0.1F, at.y - 5.0F}, {at.x + 20.0F, at.y + 5.0F}}) == 0);
 }
 
 TEST_CASE("the closest people are kept, dead or alive, and each dead one has one stain") {

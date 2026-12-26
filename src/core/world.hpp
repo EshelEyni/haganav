@@ -82,7 +82,9 @@ inline constexpr int kAimHoldSteps = kSimHz / 2;
 // How long the player remembers a quick click after the button is up: 0.5 s.
 // The shot leaves as soon as the player faces the point. A half turn takes
 // about 15 steps. It takes up to 29 when the player starts to run right after
-// a click close by, because the way to the point then turns too.
+// a click close by, because the way to the point then turns too. That is for a
+// player who keeps running one way. One who also changes direction may need
+// longer, and then the click is forgotten.
 inline constexpr int kClickMemorySteps = kSimHz / 2;
 
 // How many steps a shot stays in World::shots(). The renderer draws it then.
@@ -414,7 +416,8 @@ public:
     [[nodiscard]] int cash() const { return wallet_.cash; } // shekels in hand
     // The cash on the ground, oldest first. Each dead person drops some where
     // they died, whoever killed them. On foot, the player picks up every drop
-    // within kCashReach. In a car, or lying down, they pick up nothing.
+    // within kCashReach, in free camera too. In a car, or lying down, they pick
+    // up nothing.
     [[nodiscard]] std::span<const CashDrop> cashDrops() const { return cashDrops_.all(); }
     // Puts `amount` shekels on the ground. Like placePlayer(), it does not
     // check for solids. Tests use it to put cash anywhere.
@@ -459,6 +462,9 @@ public:
     // in the world, so cars still stop for it and still push it. In a car,
     // both pedals are down, so the car stops.
     [[nodiscard]] bool playerDown() const { return playerDownSteps_.has_value(); }
+    // True if the keys move the player or the car. In free camera they move
+    // the camera instead, and a player who lies down can do nothing.
+    [[nodiscard]] bool playerHasControl() const { return !freeCamera_ && !playerDown(); }
     // For how many steps the player has been down. std::nullopt while they are up.
     [[nodiscard]] std::optional<int> playerDownSteps() const { return playerDownSteps_; }
     // Replaces the player's health, or the time they have been down. The game
@@ -485,7 +491,8 @@ public:
     // On foot, with the gun in hand and `fire` on, the player turns to the
     // aim point and shoots. With no aim point, or one inside the player's own
     // circle, the player shoots the way they face, and still turns the way
-    // they walk. There are no shots in a car or in free camera.
+    // they walk. A quick click still counts for kClickMemorySteps steps after
+    // the button is up. There are no shots in a car or in free camera.
     [[nodiscard]] const Weapon& weapon() const { return weapon_; }
     // Gives the player the gun, and `ammo` shots on top of what they have.
     void giveWeapon(int ammo) { core::giveWeapon(weapon_, ammo); }
@@ -569,10 +576,6 @@ private:
     // Adds the invariants of the player's health to `broken` (see
     // checkInvariants()).
     void checkPlayerHealth(std::vector<std::string>& broken) const;
-
-    // True if the keys move the player or the car. In free camera they move
-    // the camera instead, and a player who lies down can do nothing.
-    [[nodiscard]] bool playerHasControl() const { return !freeCamera_ && !playerDown(); }
 
     // Add the player's invariants to `broken`, on foot or in car `car`.
     void checkPlayerOnFoot(std::vector<std::string>& broken) const;

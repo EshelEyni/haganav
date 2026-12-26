@@ -250,12 +250,26 @@ struct Stretch {
 // CollisionMap::lengthInside()).
 constexpr float kGrazeWidth = 0.01F; // meters
 
+// Adds a cut where the line passes right by a corner of a solid's outline (see
+// addPiecesInside()). A corner a little farther away than kGrazeWidth gets one
+// too, so rounding never loses a cut. A cut too many does no harm.
+void cutBesideCorner(const Line& line, Vec2 corner, std::vector<float>& cuts) {
+    const Vec2 way = sub(corner, line.from);
+    if (std::abs(dot(way, leftOf(line.along))) <= 2.0F * kGrazeWidth) {
+        cuts.push_back(dot(way, line.along));
+    }
+}
+
 // `cuts` are the places where the line crosses a solid's outline. Between two
 // cuts, the line is all inside or all outside, so its middle tells which.
 // The middle itself may lie right on the outline, and there the answer could be
 // either one. So this asks on both sides of the line, kGrazeWidth away. On an
 // outline, one of the two is outside. Each piece where both are inside goes
 // into `stretches`.
+// An inner corner of a solid (as in an L) can lie right beside the line. There
+// one side is outside, even deep inside the building. So `cuts` must hold those
+// places too (see cutBesideCorner()). Then the corner is at the end of two
+// pieces, and never beside the middle of one.
 template <class IsInside>
 void addPiecesInside(const Line& line, std::vector<float> cuts, IsInside isInside,
                      std::vector<Stretch>& stretches) {
@@ -294,6 +308,7 @@ void addStretchesInside(const SolidPolygon& solid, const Line& line,
             const float part = sideA / (sideA - sideB); // the way from a to b
             cuts.push_back(dot(lerp(a, b, part), line.along));
         }
+        cutBesideCorner(line, ring[i], cuts);
     }
     addPiecesInside(
         line, std::move(cuts), [ring](Vec2 p) { return insidePolygon(ring, p); }, stretches);
@@ -620,6 +635,8 @@ float CollisionMap::lengthInside(Vec2 from, Vec2 to) const {
     cutAt(from.x, to.x, boundsMax_.x);
     cutAt(from.y, to.y, boundsMin_.y);
     cutAt(from.y, to.y, boundsMax_.y);
+    // No cutBesideCorner() here: right by a corner of the city, the line crosses
+    // at least one of those four lines, so it has a cut there already.
     const GrowingBox city{boundsMin_, boundsMax_};
     addPiecesInside(
         line, std::move(cuts), [&city](Vec2 p) { return !city.contains(p); }, stretches);

@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <format>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -27,6 +28,9 @@ constexpr float kLabelGap = 4.0F; // between the label and its bar
 constexpr float kBarHeight = 16.0F;
 constexpr float kSegmentGap = 3.0F;
 constexpr float kRowGap = 9.0F; // between the health bar and the ammo row
+
+// The line at a weapon spot stays this far from the boxes in the corners.
+constexpr float kSpotLineGap = 8.0F;
 
 // What the buy key would say now. The two parameters are copies, not
 // references. So this tries out the real rule, and the player pays nothing.
@@ -75,7 +79,7 @@ std::string weaponSpotLine(const Wallet& wallet, const Weapon& weapon) {
 PlayerStatus playerStatus(const World& world) {
     // The buy key and the gun do nothing in the free camera, or while the
     // player lies on the ground.
-    const bool inControl = !world.freeCamera() && !world.playerDown();
+    const bool inControl = world.playerHasControl();
     const Weapon& weapon = world.weapon();
     PlayerStatus status{
         .cash = formatCash(world.cash()),
@@ -116,6 +120,23 @@ StatusPanelLayout layoutStatusPanel(bool withAmmo) {
     y -= kPadTop;
     layout.panel = {.x = kPanelLeft, .y = y, .width = kPanelWidth, .height = kPanelBottom - y};
     return layout;
+}
+
+HudBox placeSpotLine(float windowWidth, float lineWidth, std::span<const HudBox> corners) {
+    HudBox line{.x = (windowWidth - lineWidth) / 2.0F,
+                .y = kHudDesignHeight - kSpotLineRise - kSpotLineHeight,
+                .width = lineWidth,
+                .height = kSpotLineHeight};
+    // The corner boxes stand on the bottom edge, as the line does. So only
+    // left and right matter: a box that the line meets there is in its way.
+    for (const HudBox& corner : corners) {
+        const bool meets =
+            line.x < corner.right() + kSpotLineGap && corner.x < line.right() + kSpotLineGap;
+        if (meets) {
+            line.y = std::min(line.y, corner.y - kSpotLineGap - line.height);
+        }
+    }
+    return line;
 }
 
 } // namespace haganav::core

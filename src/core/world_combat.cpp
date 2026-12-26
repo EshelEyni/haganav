@@ -1,7 +1,8 @@
 // The part of World that deals with the gun, the people it hits, the cash
-// they drop and what it buys, the player's health and the clinic. A class may
-// spread its functions over several .cpp files. The header still lists them
-// all, and the linker puts them together. world.cpp was long enough already.
+// they drop, the spots where the player spends it, the player's health and
+// the clinic. A class may spread its functions over several .cpp files. The
+// header still lists them all, and the linker puts them together. world.cpp
+// was long enough already.
 
 #include "core/collision_map.hpp"
 #include "core/combat/cash.hpp"
@@ -267,6 +268,8 @@ void World::removeDead() {
 void World::pickUpCash() {
     // A player who lies down takes nothing. So the clinic's fee is 20% of the
     // cash they had when they fell.
+    // The free camera does not matter here. The player stands still then, but
+    // cash can still land at their feet, and picking it up needs no key.
     if (!playerCar_ && !playerDown()) {
         pickUp(wallet_, cashDrops_.takeNear(playerPosition_, kCashReach));
     }
