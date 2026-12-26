@@ -347,17 +347,41 @@ The street-name labels over the map are drawn after the grade too, so they stay 
 | Top left | Blue street-name plate in Hebrew, with the area name under it | M2.5 |
 | Bottom right | Round minimap of the real streets, north up | M2.5 |
 | Bottom center | The OpenStreetMap credit. It is always visible. | M2 (already in) |
+| Bottom center, above the credit | One line at a weapon spot: what `B` buys and the price | M6 |
 | Top right | Cash in shekels | M6 |
-| Bottom left | One status panel, from top to bottom: chase lights (**מרדף**, five siren lights), the health bar (**חיים**, as in the mockup), the ammo count (**תחמושת**) | M6 (health and ammo), M7 (chase lights) |
+| Bottom left | One status panel, from top to bottom: chase lights (**מרדף**, five siren lights), the health bar (**חיים**, as in the mockup), the ammo count (**תחמושת**, only while the player has a gun) | M6 (health and ammo), M7 (chase lights) |
 | At the mouse cursor | The aim mark, only while the player holds a gun on foot | M6 |
 
 The status panel in M6:
 
 - Ammo goes under health. It does not go beside the cash.
   Cash and ammo together in a top corner is a layout that other games are known for.
+- The ammo row shows only while the player has a gun. A gun with no shots left keeps its row, with a 0.
+- The bottom edge of the panel stays in place. A new row makes the panel grow upward.
+  So the chase lights of M7 can go on top.
+- A lit segment stands for a twelfth of the health, rounded up. So a living player always sees at least one lit segment.
 - There is no armor bar in M6, because nothing gives armor yet. The mockup shows one, and its colors stay in the table below.
 
 The place of the ammo count, the aim mark and the missing armor bar are defaults. The user can change them.
+
+The line at a weapon spot shows only where the `B` key works: on foot, within 1 m of the spot.
+It says one of these, and it is a default too:
+
+| When | Line |
+| --- | --- |
+| No gun | **לחצו B לקניית תת-מקלע ו-60 כדורים ב-100 ₪** |
+| With a gun | **לחצו B לקניית 60 כדורים ב-40 ₪** |
+| Too little cash | **אין מספיק מזומן: תת-מקלע עולה 100 ₪**, or **אין מספיק מזומן: 60 כדורים עולים 40 ₪** |
+| 60 more shots do not fit | **אין מקום לעוד 60 כדורים** |
+
+On screen, the shekel sign always stands to the left of the number, with a space between them: in the cash and in every price.
+In the code, a price in a Hebrew sentence is written with the number first (`formatPriceInHebrew()`).
+The drawing order then puts the sign on the left.
+
+The aim mark takes the place of the arrow cursor. While it shows, the arrow is hidden.
+A screenshot never shows the mark, because the mouse can be anywhere.
+
+In the debug view (`F3`) the cash stays in its corner. The frame counter and the title lines start below it.
 
 The area name is the city's Hebrew name from the map file (`city.name_he`).
 Later, the map pipeline may add neighborhoods from OpenStreetMap (`place=neighbourhood`).
@@ -377,14 +401,15 @@ Sizes are in pixels on a 1280 × 800 window. Scale them with the window height.
 | Street-name plate | fill `#24467a`, inner border `#f4f1ea` 2 px, street name `#ffffff` (bold, 24 px) |
 | Area name | `#d8dbe6` (14 px) |
 | Labels (chase, health, ammo, armor) and the ammo count | `#e8e8ee` (bold, 13 px) |
-| Cash | `#e3b94a`, with a 6 px outline of `#141018` (heavy, 44 px) |
+| Cash | `#e3b94a`, with a 6 px outline of `#141018` (heavy, 44 px). The letters cover half of the outline, so 3 px show. |
+| Line at a weapon spot | `#e8e8ee` (bold, 16 px), on a panel |
 | Chase lights | socket `rgba(18, 20, 30, 0.75)`. Lit blue: dome `#79a6ff`, glow `#3b7bff`. Lit red: dome `#ff6b6b`, glow `#ff3b3b`. Unlit dome `#3a3d4a`. |
 | Health bar | 12 segments, top-to-bottom gradient `#8fc46a` → `#4a8a3c` |
 | Armor bar (not in M6) | 12 segments, gradient `#8fb4d6` → `#3d6390` |
 | Empty bar segment | gradient `#2b2e3a` → `#22242e` |
 | Minimap | background `rgba(150, 140, 120, 0.92)`. Main roads `#3b3f47` 4 px, minor roads `#6b6f78` 2.2 px. Screen view box `rgba(255, 255, 255, 0.25)`. Ring: `#141018` 5 px under `#c9a645` 2 px. |
 | Minimap markers | player: arrow `#c8641c` with a `#141018` outline. Police: dot `#3b7bff`. Weapon spot: small square `#e3b94a`. Clinic: dot `#ffffff` with the letter **מ** in `#141018`. Both have a `#141018` outline. North: `N` in `#ffffff` with a `#141018` outline. |
-| Aim mark | small open ring `#c8641c` |
+| Aim mark | small open ring `#c8641c`, 2 px wide and 18 px across, with a 1 px edge of `#141018` on both sides |
 | OSM credit | `rgba(255, 255, 255, 0.75)` (12 px), with a thin dark edge `rgba(20, 16, 24, 0.59)`: the text drawn 1 px off in four directions, under the text, so it stays readable on light ground |
 
 The HUD blues and reds are a little lighter than the world's police colors, so they read well on the dark panels.

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <string>
+#include <string_view>
 
 namespace haganav::core {
 
@@ -25,6 +26,7 @@ constexpr std::array kLabelFontRanges{
     CodepointRange{0x05C6, 0x05C7}, // nun hafukha, qamats qatan
     CodepointRange{0x05D0, 0x05EA}, // Hebrew letters alef to tav
     CodepointRange{0x05F0, 0x05F4}, // Yiddish ligatures, geresh, gershayim
+    CodepointRange{0x20AA, 0x20AA}, // ₪
 };
 
 bool inLabelFont(char32_t c) {
@@ -43,6 +45,11 @@ std::vector<char32_t> labelFontCodepoints() {
         }
     }
     return codepoints;
+}
+
+std::vector<char32_t> cashFontCodepoints() {
+    constexpr std::u32string_view kCharacters = U" ,-0123456789₪";
+    return {kCharacters.begin(), kCharacters.end()};
 }
 
 bool labelFontCanDraw(std::string_view utf8) {

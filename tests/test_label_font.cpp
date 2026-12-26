@@ -19,13 +19,13 @@ bool hasCodepoint(const std::vector<char32_t>& list, char32_t c) {
 
 } // namespace
 
-TEST_CASE("the label font list is sorted, has no repeats, and has 150 entries") {
+TEST_CASE("the label font list is sorted, has no repeats, and has 151 entries") {
     const std::vector<char32_t> list = labelFontCodepoints();
     CHECK(std::ranges::is_sorted(list));
     CHECK(std::ranges::adjacent_find(list) == list.end());
     // raylib found 150 of these in DejaVuSans.ttf before this list was
-    // trimmed. Now we ask for exactly those 150.
-    CHECK(list.size() == 150);
+    // trimmed. Now we ask for exactly those 150, and the shekel sign.
+    CHECK(list.size() == 151);
 }
 
 TEST_CASE("the label font list has the characters street names use") {
@@ -39,6 +39,7 @@ TEST_CASE("the label font list has the characters street names use") {
     CHECK(hasCodepoint(list, 0x05BE)); // maqaf ־
     CHECK(hasCodepoint(list, 0x05F3)); // geresh ׳
     CHECK(hasCodepoint(list, 0x05F4)); // gershayim ״
+    CHECK(hasCodepoint(list, 0x20AA)); // the shekel sign ₪
 }
 
 TEST_CASE("the label font list skips what DejaVu Sans cannot draw") {

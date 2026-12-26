@@ -1,4 +1,5 @@
 #include "core/combat/cash.hpp"
+#include "core/text/bidi.hpp"
 
 #include <doctest/doctest.h>
 
@@ -236,4 +237,17 @@ TEST_CASE("a negative amount keeps its minus sign") {
     CHECK(formatCash(-100) == "₪ -100");
     CHECK(formatCash(-1000) == "₪ -1,000");
     CHECK(formatCash(std::numeric_limits<int>::min()) == "₪ -2,147,483,648");
+}
+
+TEST_CASE("a price in a Hebrew sentence looks like the cash in the corner") {
+    CHECK(formatPriceInHebrew(1240) == "1,240 ₪"); // logical order
+    for (const int amount : {0, 40, 100, 1240, 12480}) {
+        CAPTURE(amount);
+        // "bet", a space and the price, in the order they have on screen.
+        const std::string sentence = "ב " + formatPriceInHebrew(amount);
+        CHECK(toVisualOrder(std::string_view(sentence)) == formatCash(amount) + " ב");
+        // The other form comes apart: the sign lands on the right.
+        const std::string wrong = "ב " + formatCash(amount);
+        CHECK_FALSE(toVisualOrder(std::string_view(wrong)) == formatCash(amount) + " ב");
+    }
 }

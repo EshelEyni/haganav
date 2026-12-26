@@ -108,4 +108,11 @@ private:
 // The amount as the HUD shows it, in UTF-8: "₪ 12,480".
 [[nodiscard]] std::string formatCash(int amount);
 
+// The amount for use inside a Hebrew sentence, in logical order: "12,480 ₪".
+// After toVisualOrder() the sign stands to the left of the number, with a
+// space between them. So on screen it looks just like formatCash().
+// Do not put formatCash() into a Hebrew sentence. The space cuts the sign off
+// from its number, and the sign would end up on the right.
+[[nodiscard]] std::string formatPriceInHebrew(int amount);
+
 } // namespace haganav::core

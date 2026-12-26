@@ -9,7 +9,9 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <map>
 #include <numbers>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -218,6 +220,41 @@ TEST_CASE("cash is a small flat stack in the cash color") {
               2.0F);
         CHECK(c.a == 255);
     }
+}
+
+TEST_CASE("the lower two notes of a stack are darker, and their edges show") {
+    const MeshData mesh = cashMesh({3.0F, -4.0F});
+    // Every face that looks straight up is the top of a note.
+    std::map<float, int> redByHeight; // sorted by height, the lowest note first
+    for (std::size_t i = 0; i < mesh.positions.size(); i += 3) {
+        const Vec3 n = normalOf(mesh, i);
+        if (n.y > 1e-6F) {
+            redByHeight[mesh.positions[i].y] = mesh.colors[i].r;
+        }
+    }
+    REQUIRE(redByHeight.size() == 3);
+    std::vector<int> reds;
+    for (const auto& [height, red] : redByHeight) {
+        reds.push_back(red);
+    }
+    CHECK(reds[0] < reds[1]);
+    CHECK(reds[1] < reds[2]);
+    CHECK(reds[2] == kCashColor.r);
+
+    // Look at the stack from above, on a grid of points 2 cm apart. Each of
+    // the three colors shows somewhere.
+    std::set<int> seen;
+    for (int x = -25; x <= 25; ++x) {
+        for (int y = -25; y <= 25; ++y) {
+            const Vec2 at{3.0F + (0.02F * static_cast<float>(x)),
+                          -4.0F + (0.02F * static_cast<float>(y))};
+            const Rgba color = colorFromAbove(mesh, at);
+            if (color.a > 0) {
+                seen.insert(color.r);
+            }
+        }
+    }
+    CHECK(seen == std::set<int>(reds.begin(), reds.end()));
 }
 
 TEST_CASE("each stack of cash keeps its own turn") {
