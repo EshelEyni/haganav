@@ -1020,6 +1020,10 @@ bool nearZone(float toLine, float speed) {
            toLine <= std::max(comfortStop(v) + kAskMargin, v * kMainRoadSeconds);
 }
 
+bool clearlyFirst(const ZoneCar& car, const ZoneCar& other) {
+    return car.secondsToZone + kFirstSeconds <= other.secondsToZone;
+}
+
 Vec2 personLater(Vec2 position, Vec2 velocity) {
     if (!isFinite(velocity)) {
         return position;
@@ -1072,31 +1076,88 @@ std::vector<ZoneVerdict> judgeZone(std::span<const ZoneCar> cars) {
                std::tuple(!pastLine(b), givesWay(b), cars[b].askedAt, cars[b].car);
     });
 
-    // Who is in the zone for the car judged now (rule 1). Every committed
-    // car that is near the zone is. One that is still far gets there later,
-    // and the gap rule keeps it behind a car that went in first.
+    // Who may be in the zone for the car judged now (rule 1): every
+    // committed car, near or far.
     std::vector<std::size_t> inZone;
     for (std::size_t k = 0; k < count; ++k) {
-        if (cars[k].committed && cars[k].near) {
+        if (cars[k].committed) {
             inZone.push_back(k);
         }
     }
 
+    // True if car k has to wait while car `other` goes through the zone. A
+    // committed car that is already ahead on car k's way, on the same lane,
+    // does not count: car k only follows it.
+    // The same holds the other way round (#265). A push can leave car k in
+    // the zone, ahead of another car on that car's way. That car only
+    // follows car k, and the gap rule keeps it behind. So it does not count
+    // either. If car k waited for it, each car would wait for the other one,
+    // for good.
+    const auto inWay = [&](std::size_t k, std::size_t other) {
+        const ZoneCar& car = cars[k];
+        const ZoneCar& o = cars[other];
+        const bool followed = o.committed && o.inside && aheadOnTrack(car.track, o.track);
+        const bool leads = car.inside && aheadOnTrack(o.track, car.track);
+        return !followed && !leads && conflict(k, other);
+    };
+
+    // True if car k can drive off while car `other` stands where it is, and
+    // `other` cannot hit it after that (see "Queues" in the header).
+    const auto leavesBehind = [&](std::size_t k, std::size_t other) {
+        // Car `other` may stand off its line, and at a slant. So car k needs
+        // as much room as beside a car on a detour.
+        const std::array<Vec2, 2> body{cars[other].rear, cars[other].front};
+        if (tracksConflict(cars[k].ahead, body, kDetourConflictGap)) {
+            return false; // too close to drive past it
+        }
+        // If their ways split and meet again at a later zone, `other` could
+        // overtake car k. They come to that zone on different lanes, so
+        // neither one follows the other there.
+        return std::ranges::none_of(cars[k].later, [&](const ZonePass& p) {
+            return std::ranges::any_of(cars[other].later, [&p](const ZonePass& q) {
+                return p.zone == q.zone && p.fromEdge != q.fromEdge;
+            });
+        });
+    };
+
+    // True if the committed car `other` stands in a queue that cannot move
+    // before car k does (see "Queues" in the header). It walks along the
+    // queue, from each car to the one that it waits for. It looks at no more
+    // than `count` cars: a longer walk means that the queue is a circle.
+    const auto queueWaitsFor = [&](std::size_t other, std::size_t k) {
+        std::optional<std::size_t> next = cars[other].waitsFor;
+        for (std::size_t looked = 0; next && looked < count; ++looked) {
+            const auto ahead = std::ranges::find(cars, *next, &ZoneCar::car);
+            if (ahead == cars.end()) {
+                return false; // not a car of this zone, so it may move at any moment
+            }
+            if (ahead->car == cars[k].car) {
+                return true;
+            }
+            // A car that asks needs the rules to let it in, and they do not
+            // do that while car k is in its way.
+            const auto front = static_cast<std::size_t>(ahead - cars.begin());
+            if (ahead->asking && !ahead->committed && inWay(front, k)) {
+                return true;
+            }
+            next = ahead->waitsFor;
+        }
+        return false;
+    };
+
     for (std::size_t place = 0; place < line.size(); ++place) {
         const std::size_t k = line[place];
         const ZoneCar& car = cars[k];
-        // Rule 1. A committed car that is already ahead on this car's way,
-        // on the same lane, does not count: this car only follows it.
-        // The same holds the other way round (#265). A push can leave this
-        // car in the zone, ahead of another car on that car's way. That car
-        // only follows this one, and the gap rule keeps it behind. So it
-        // does not count either. If this car waited for it, each car would
-        // wait for the other one, for good.
+        // Rule 1. A committed car counts, unless it waits for this car. One
+        // that is still far gets there later. The gap rule keeps it behind a
+        // car that went in clearly before it.
         const auto blocksK = [&](std::size_t other) {
             const ZoneCar& o = cars[other];
-            const bool followed = o.committed && o.inside && aheadOnTrack(car.track, o.track);
-            const bool leads = car.inside && aheadOnTrack(o.track, car.track);
-            return !followed && !leads && conflict(k, other);
+            const bool goesFirst = !o.near && clearlyFirst(car, o);
+            if (o.committed && (goesFirst || (queueWaitsFor(other, k) && leavesBehind(k, other)))) {
+                return false;
+            }
+            return inWay(k, other);
         };
         const bool rule1 = std::ranges::none_of(inZone, blocksK);
         const bool rule2 = car.wayClear;

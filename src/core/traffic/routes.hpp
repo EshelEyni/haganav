@@ -179,41 +179,74 @@ inline constexpr float kMinChainRadius = 4.0F; // meters
 //
 // So a lane path and a turn path move sideways away from a solid that stops
 // a car (a building, a garden wall or the city edge). At each point of the
-// path, two boxes must be clear of every such solid:
+// path, three boxes must be clear of every such solid:
 // - the car's box on the path, facing along it, and
 // - the car's box on the chord that cuts the bend there: the line between the
 //   path's points kSolidChordReach before and after this one. The driver
 //   steers by pure pursuit, and a car that aims kMinLookAhead ahead drives
-//   about that chord through a bend.
-// Both boxes are kSolidClearance bigger than the car on every side. Where
-// either box touches a solid, the path moves to the side by the smallest
-// step of kSolidPushStep that clears both, up to kMaxSolidPush. Where no step
-// clears them, the path stays where it is: the road there is too narrow,
-// and moving the path would not help.
+//   about that chord through a bend, and
+// - the car's box on the path, facing the way the path ran kNoseLag before.
+//   A car's nose comes round later than the path does. A car that came out of
+//   a turn was right on its path, and still caught a building with its front
+//   corner, because its nose was 16 degrees behind (#289).
+// All three boxes are kSolidClearance bigger than the car on every side.
+// Where one of them touches a solid, the path moves to the side by the
+// smallest step of kSolidPushStep that clears them all, up to kMaxSolidPush.
+// Where no step clears them, the path stays where it is: the road there is
+// too narrow, and moving the path would not help.
+//
+// A path stays on its street. With the roads given (RoadCover), no point
+// moves to where its car would stick out over the curb, onto the sidewalk or
+// through a garden wall. So it mostly moves toward the middle of the street.
+// If that takes it too close to the oncoming lane, the stretch gets a tight
+// zone, where the cars take turns (see kTightLaneGap in junctions.hpp).
 //
 // The path slides over to its new line and back again. It keeps each shift
 // for kSolidPushHold on both sides of the point that needs it, so a bend
 // moves out evenly and does not get sharper. It moves sideways no more than
-// kSolidPushSlope meters per meter along. Its two end points never move, so
-// the paths before and after it still meet it.
+// kSolidPushSlope meters per meter along.
+//
+// --- The ends of a path (#289) ---
+// Paths join end to start, so the end of a path can only move together with
+// every other path that meets it there. Before #289, no end ever moved. In
+// Rosh HaAyin, a car on 24 lane paths and 32 turn paths then touched a
+// building or a wall, nearly always just beside such an end. AI cars got
+// caught on the corner, and some stood there for ten minutes.
+//
+// Now Routes works out one shift for each end of a lane (LaneTrim), from what
+// the lane path and all the turns there need. The lane path and the turns
+// all use the moved end, so they still meet. In Rosh HaAyin, 67 of the ends
+// move, by up to 3 m, and no path that a car drives touches a solid.
 inline constexpr float kSolidClearance = 0.3F;                  // meters, on every side of the car
 inline constexpr float kSolidChordReach = kMinLookAhead / 2.0F; // meters
+inline constexpr float kNoseLag = 2.0F;                         // meters
 inline constexpr float kSolidPushStep = 0.1F;                   // meters
-inline constexpr float kMaxSolidPush = 2.0F;                    // meters
 inline constexpr float kSolidPushHold = 4.0F;                   // meters
 inline constexpr float kSolidPushSlope = 0.2F;                  // meters sideways per meter along
+// In Rosh HaAyin, the widest shift that a path needs is 3.4 m, where a
+// building covers half of a 6.5 m street. With 2 m, five paths could not get
+// clear, and cars got caught there.
+inline constexpr float kMaxSolidPush = 3.5F; // meters
 
 // A test the traffic passes in: true if a car's box touches a solid that
 // stops a car. An empty test means "no solids", and no path moves.
 using CarSolidTest = std::function<bool(const TurnedBox& box)>;
 
+// How far the two ends of a line move to the side, in meters: + is left.
+struct EndShifts {
+    float start = 0.0F;
+    float end = 0.0F;
+};
+
 // The line, moved sideways away from the solids that `touchesSolid` finds
 // (see the numbers above). It keeps every point, in the same order, and
-// moves each one only to its side. Its first and last points stay exactly
-// where they are. A line with fewer than 3 points, or an empty test, comes
-// back as it is.
+// moves each one only to its side. Its first and last points move by `ends`,
+// so by default they stay exactly where they are. A line with fewer than 2
+// points, or an empty test, comes back as it is. With `roads`, no point moves
+// off the street.
 [[nodiscard]] std::vector<Vec2> clearOfSolids(std::span<const Vec2> line,
-                                              const CarSolidTest& touchesSolid);
+                                              const CarSolidTest& touchesSolid, EndShifts ends = {},
+                                              const RoadCover* roads = nullptr);
 
 // --- Picking the next road ------------------------------------------------------
 // The chance of each road out of a node is its weight over the sum of all
@@ -235,6 +268,10 @@ struct WayOn {
 struct LaneTrim {
     float start = 0.0F;
     float end = 0.0F;
+    // How far each end moves to the left of its lane, to keep clear of the
+    // solids (see "The ends of a path" above). Below zero is to the right.
+    float startShift = 0.0F;
+    float endShift = 0.0F;
 };
 
 // The lanes of a city, joined up at the road graph's nodes. It answers
@@ -250,10 +287,10 @@ public:
     // limit) is left out: it has no path, it is not usable, and it does not
     // count as an arm of its nodes.
     //
-    // lanePath() and turnPath() keep clear of the solids that `touchesSolid`
-    // finds (see clearOfSolids()). Routes keeps the test and calls it later,
-    // so whatever the test reads must outlive the Routes. With no test, the
-    // paths keep to their lanes.
+    // The lanes' ends, lanePath() and turnPath() keep clear of the solids
+    // that `touchesSolid` finds (see clearOfSolids()). Routes keeps the test
+    // and calls it later, so whatever the test reads must outlive the Routes.
+    // With no test, the paths keep to their lanes.
     Routes(const CityMap& map, std::vector<Lane> lanes, CarSolidTest touchesSolid = {});
 
     [[nodiscard]] std::span<const Lane> lanes() const { return lanes_; }
@@ -306,6 +343,26 @@ private:
         LaneTrim trim;
         std::vector<WayOn> waysOn;
     };
+
+    // Works out facts_[e].waysOn for every edge, from the lanes and the trims.
+    void findWays();
+
+    // Moves the lanes' ends clear of the solids (see "The ends of a path"
+    // above): it sets the shifts of every trim. It needs the ways on, for
+    // the turns. True if any end moved.
+    bool moveEnds();
+    // True if AI cars drive the edge's lane path, and it is more than one point.
+    [[nodiscard]] bool hasAiPath(std::size_t edge) const;
+    // What the paths at one end of a lane want. routes.cpp defines it: only
+    // the functions here use it.
+    struct EndWants;
+    // Adds what the turn from the lane of edge `from` along `way` still wants
+    // of the two ends it joins: the `end` of that lane, and the `start` of
+    // the next one.
+    void addTurnWants(std::size_t from, const WayOn& way, EndWants& end, EndWants& start) const;
+    // Moves the start and the end of each edge's lane path by what is wanted.
+    // True if any of them moved.
+    bool applyWants(std::span<const EndWants> starts, std::span<const EndWants> ends);
 
     std::vector<Lane> lanes_;
     std::vector<RoadEdge> edges_;

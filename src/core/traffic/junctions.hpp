@@ -41,13 +41,24 @@
 //
 // A car is "near" a later zone of its group once it would ask there if that
 // zone came first, or once it is kMainRoadSeconds from that zone's line
-// (see nearZone()). A committed car is in a later zone for rule 1 only
-// while it is near. Before that, it is still on its way there, like a
-// main-road car that is far off (rule 3). So a car that waits at that zone
-// may go in first, and the committed car follows it there (the gap rule,
+// (see nearZone()). Before that, a committed car is still on its way to
+// that zone, like a main-road car that is far off (rule 3). So another car
+// may go in before it, and the committed car follows it there (the gap rule,
 // gap.hpp). On a roundabout, a car that has just come in is far from the
-// exits on the other side. The cars at those entries do not wait for it
-// until it comes near: a car on the ring is like a car on a main road.
+// exits on the other side. The cars at those entries need not wait for it.
+//
+// But "far" alone does not say who is there first (#276). Both cars could
+// get there at the same time, and neither one stops for these rules any
+// more. The asking car can be far from the zone too, with other zones of its
+// group in between. Or it waits right at the zone, but it turns slowly, and
+// the committed car comes fast on a main road. So the rules compare times:
+// the asking car goes only if it gets there clearly first (see
+// clearlyFirst()).
+// This has a cost. A committed car can stand for a while, such as in a queue
+// on a roundabout. It may drive off at any moment. So a car at the next
+// entry, up to about 20 m ahead of it, waits for as long as it stands,
+// unless the committed car stands because of it (see "Queues" below).
+//
 // A car that asks keeps its place in the line (rule 4) of every zone of
 // its group, near or far. So first come, first served still holds there.
 //
@@ -71,9 +82,13 @@
 //    aheadOnTrack()). This happens at a merge, such as where a roundabout's
 //    entry meets the ring. Once the car on the ring is past the merge, the
 //    car at the entry need not wait until it has left the whole zone.
+//    A committed car that is still far from the zone does not count
+//    either, if the asking car gets there clearly first (see "Groups").
 //    The same holds the other way round. A push can leave the asking car
 //    in the zone, ahead of another car on that car's way. That car only
 //    follows the asking car, so it does not count either (#265).
+//    A committed car also does not count if its queue waits for the asking
+//    car, and the asking car can drive past it (see "Queues" below).
 // 2. Its way has room: no car slower than kExitCrawlSpeed and no person who
 //    stays there is on its way through the group, or in the first
 //    kExitRoom meters past it. Otherwise it could stop in the junction, in
@@ -99,6 +114,33 @@
 // A car that may enter and can no longer stop before its stop line at
 // kComfortBrake "commits". A committed car never stops for these rules
 // again until it has left its group. Only the gap rule can stop it there.
+//
+// --- Queues ---
+// A car does not wait for a car whose queue cannot move before it does.
+// Take three cars. Car B asks at a junction. Car A asks there too, a little
+// later. Car C has committed, but A stands on its way. So A waits for B
+// (rule 4), and C waits for A (the gap rule). If B waited for C as well
+// (rule 1), the three would stand in a circle for good.
+//
+// So rule 1 follows C's queue, from each car to the one that it waits for
+// (ZoneCar::waitsFor). The walk comes to A. A needs the rules to let it in,
+// and they do not do that while B is in its way. So C cannot move before B
+// does, and C does not hold B. C does not hold A either: it waits for A
+// itself.
+//
+// The walk must end at a car that the rules hold. A car that drives, a
+// person, a parked car, the player's car or a stranded car may go at any
+// moment. Then the queue behind it moves, too. So behind one of those, a
+// committed car counts, as always.
+//
+// The car that goes first must also leave C behind for good. So C still
+// counts in two cases:
+// - The car could not drive past C. C may stand in front of it, nose to nose
+//   or at an angle. So the car's way must keep kDetourConflictGap from the
+//   spot where C stands.
+// - The ways of the two cars split and meet again at a later zone of their
+//   groups. Then C could overtake the car, and meet it there.
+// In both cases the cars may stand for good. That is better than a crash.
 //
 // --- Room to wait ---
 // Take two narrow bends on one street, with room for one car between them.
@@ -128,11 +170,13 @@
 // --- Why the cars do not lock up ---
 // Rule 4 never makes two cars wait for each other: the line is one fixed
 // order, and a car only waits for cars ahead of it. Rule 1 waits for
-// committed cars, and they never wait for these rules. It skips some of
-// them (far ones, and ones ahead on the lane), but skipping only takes
-// waits away. Rule 3 waits for a main-road car that is coming. It soon
-// asks, and it is then ahead of every minor car in the line. What is left
-// is rule 2, a full exit, which only clears when the cars ahead drive on.
+// committed cars. They never wait for these rules, but they can stand
+// behind a car that does. "Queues" above ends most of those circles. Rule 1
+// skips some more committed cars (far ones, and ones ahead on the lane),
+// but skipping only takes waits away. Rule 3 waits for a main-road car that
+// is coming. It soon asks, and it is then ahead of every minor car in the
+// line. What is left is rule 2, a full exit, which only clears when the cars
+// ahead drive on.
 // Where cars have no room to pass, those cars wait past the zone, so a car
 // that comes the other way can still get out ("Room to wait" above). That
 // does not hold for two plain junctions close together on a narrow street.
@@ -277,11 +321,11 @@ inline constexpr float kBendZoneRadius = 8.0F; // meters
 // --- Tight stretches (#275) -------------------------------------------------------
 // A lane path moves away from a building or a wall (clearOfSolids() in
 // routes.hpp), and that can take it toward the oncoming lane. In Rosh
-// HaAyin, 34 pairs of lanes come closer than 1.8 m to each other that way,
-// and the worst pair comes within 0.25 m. A car is 1.8 m wide, so two cars
-// that meet there touch. The lane cannot move back: the wall is there. So
-// the cars must take turns, as drivers do where a street is only wide enough
-// for one.
+// HaAyin, about 40 pairs of lanes come closer than 1.8 m to each other that
+// way. At the worst places, the two lanes run on the same line. A car is
+// 1.8 m wide, so two cars that meet there touch. The lane cannot move back:
+// the wall is there. So the cars must take turns, as drivers do where a
+// street is only wide enough for one.
 //
 // A lane path is "tight" at each point that lies closer than kTightLaneGap
 // to the path of the lane the other way. buildLanes() keeps the two lanes of
@@ -308,13 +352,13 @@ inline constexpr float kBendZoneRadius = 8.0F; // meters
 //   there already.
 //
 // One rule is stricter at a tight zone and at a bend zone. At a junction, a
-// car that has committed to its group counts for rule 1 only once it is near
-// (see "Groups" above). A car that waits at a later zone may then go in
-// first, and the committed car follows it. That does not work on a street
-// with no room to pass: a car that comes the other way would meet the
-// committed car head-on, with nowhere to go. So a committed car counts at
-// every tight zone and bend zone of its group from the moment it commits
-// (see JunctionZone::noPassing() and ZoneCar::near).
+// committed car that is still far does not hold a car that gets there
+// clearly first (see "Groups" above). That car goes in first, and the
+// committed car follows it. That does not work on a street with no room to
+// pass: a car that comes the other way would meet the committed car head-on,
+// with nowhere to go. So a committed car counts at every tight zone and bend
+// zone of its group from the moment it commits, and clearlyFirst() is never
+// asked there (see JunctionZone::noPassing() and ZoneCar::near).
 inline constexpr float kTightLaneGap = 2.2F; // meters
 // A car waits kStopLineGap before the zone. So its front bumper is 9 m from
 // the tight stretch, on a part of its lane that keeps the usual gap. A lane
@@ -610,6 +654,11 @@ inline constexpr float kCommitMargin = 0.5F; // meters
 // once it would get there within kMainRoadSeconds at `speed`.
 [[nodiscard]] bool nearZone(float toLine, float speed);
 
+// A car may go into a zone before a committed car that is still far only if
+// it can be there this much earlier (rule 1, clearlyFirst()). By then it is
+// well into the zone, and the other car sees it there and follows it.
+inline constexpr float kFirstSeconds = 2.5F;
+
 // One AI car at one zone, as the traffic sees it in this step. The rules
 // judge every car whose group holds the zone, even one that does not ask
 // yet: rule 3 looks at main-road cars that are coming.
@@ -622,15 +671,31 @@ struct ZoneCar {
     // From its front bumper to its stop line, along its path. Below zero
     // once the front bumper is past the line.
     float toLine = 0.0F;
+    // How soon its front bumper can be at this zone's own line, in seconds,
+    // if nothing stops it (secondsAlongPath() in driver.hpp). A later zone of
+    // its group lies farther on than the stop line. Zero once it is past.
+    float secondsToZone = 0.0F;
     float speed = 0.0F;     // meters per second, forward
     bool minor = false;     // it comes into this zone on a minor arm (rule 3)
     bool asking = false;    // it asks to enter (see above)
     bool committed = false; // it never stops for these rules (see above)
     // It is near this zone (see "Groups" above). Always true at the first
     // zone of its group, and where cars have no room to pass (see
-    // JunctionZone::noPassing()). A committed car is in the zone for rule 1
-    // only while it is near.
+    // JunctionZone::noPassing()). A committed car that is near is in the zone
+    // for rule 1. One that is far is not, if the asking car is clearlyFirst().
     bool near = true;
+    // The car it stands and waits for, if any: an index in Cars. The rules
+    // follow a queue along it (see "Queues" above). It may be a car that is
+    // not at this zone, such as a parked car.
+    std::optional<std::size_t> waitsFor;
+    // Where its bumpers really are. The car may stand a little off its path.
+    Vec2 rear;
+    Vec2 front;
+    // Its way from its front bumper to the end of its track. Empty once the
+    // front bumper is past that end.
+    std::vector<Vec2> ahead;
+    // The zones of its group past this one, in the order of its way.
+    std::span<const ZonePass> later;
     // Its center is in the zone, so its track starts at its rear bumper.
     // Only then does the start of its track show where the car really is
     // (see rule 1 and aheadOnTrack()).
@@ -647,6 +712,11 @@ struct ZoneCar {
     // one of its lane. The extra room does no harm then.
     bool detour = false;
 };
+
+// True if `car` can be at the zone at least kFirstSeconds before `other`
+// (see `secondsToZone`). False if a time is not a number, which only ever
+// makes a car wait.
+[[nodiscard]] bool clearlyFirst(const ZoneCar& car, const ZoneCar& other);
 
 // What the rules of one zone say about one car.
 struct ZoneVerdict {
