@@ -3,7 +3,9 @@ add_library(haganav_core STATIC
     core/art/canopy_textures.cpp
     core/art/car_mesh.cpp
     core/art/image.cpp
+    core/art/patch_mesh.cpp
     core/art/person_mesh.cpp
+    core/art/shot_mesh.cpp
     core/art/surface_textures.cpp
     core/camera_rig.cpp
     core/car_figures.cpp
@@ -36,6 +38,7 @@ add_library(haganav_core STATIC
     core/map/street_labels.cpp
     core/map/sun_shadow.cpp
     core/map/triangulate.cpp
+    core/map/wall_colors.cpp
     core/map/walls_and_lamps.cpp
     core/options.cpp
     core/people/car_awareness.cpp

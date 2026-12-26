@@ -604,6 +604,10 @@ std::vector<MaterialMesh> MeshBatcher::takeMeshes() {
     return result;
 }
 
+Rgba buildingWallColor(const MapBuilding& building) {
+    return pickColor(kWallPalette, building.osmId, kWallColorSalt);
+}
+
 std::vector<MaterialMesh> buildBuildingMeshes(std::span<const MapBuilding> buildings) {
     MeshBatcher batcher;
     // A std::map never moves its elements when it grows, so these references
@@ -629,7 +633,7 @@ std::vector<MaterialMesh> buildBuildingMeshes(std::span<const MapBuilding> build
         const float slab = parapet ? slabHeight(top) : top;
 
         FacadeStyle style{};
-        style.tint = tintToward(kFacadeWallBase, pickColor(kWallPalette, b.osmId, kWallColorSalt));
+        style.tint = tintToward(kFacadeWallBase, buildingWallColor(b));
         style.floorsTop = slab; // a hip roof has no slab: this is the top of its walls
         style.vGround =
             static_cast<float>(pickIndex(kFacadeFloorsPerTexture, b.osmId, kFloorRowSalt)) * kCellV;

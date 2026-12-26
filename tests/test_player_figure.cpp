@@ -1,9 +1,11 @@
 #include "core/art/person_mesh.hpp"
 #include "core/car.hpp"
+#include "core/combat/weapon.hpp"
 #include "core/input.hpp"
 #include "core/map/city_mesh.hpp"
 #include "core/player.hpp"
 #include "core/player_figure.hpp"
+#include "core/player_scale.hpp"
 #include "core/walk_cycle.hpp"
 #include "core/world.hpp"
 
@@ -139,4 +141,34 @@ TEST_CASE("the figure is empty while the player sits in a car") {
     world.update(pressE);
     REQUIRE_FALSE(world.playerCar().has_value());
     CHECK_FALSE(buildPlayerFigure(world, 1.0F).positions.empty());
+}
+
+TEST_CASE("the player holds the gun only while they have one") {
+    World world;
+    const MeshData before = buildPlayerFigure(world, 1.0F);
+    CHECK(before.triangleCount() == kPersonTriangles);
+    world.giveWeapon(kAmmoPack);
+    const MeshData armed = buildPlayerFigure(world, 1.0F);
+    CHECK(armed.triangleCount() == kPersonTriangles + kGunTriangles);
+
+    // The gun points the way the player faces: that is where a shot goes.
+    const Vec2 at = world.playerPosition();
+    const float facing = world.playerFacing();
+    float reach = 0.0F;
+    for (std::size_t i = 3 * kPersonTriangles; i < armed.positions.size(); ++i) {
+        const Vec2 out{armed.positions[i].x - at.x, -armed.positions[i].z - at.y};
+        reach = std::fmax(reach, (out.x * std::cos(facing)) + (out.y * std::sin(facing)));
+    }
+    CHECK(reach == doctest::Approx(kGunReach * kPlayerFigureScale));
+
+    // Without the gun, the player looks as before.
+    world.setWeapon({});
+    const MeshData after = buildPlayerFigure(world, 1.0F);
+    CHECK(after.colors == before.colors);
+    REQUIRE(after.positions.size() == before.positions.size());
+    for (std::size_t i = 0; i < after.positions.size(); ++i) {
+        CHECK(after.positions[i].x == before.positions[i].x);
+        CHECK(after.positions[i].y == before.positions[i].y);
+        CHECK(after.positions[i].z == before.positions[i].z);
+    }
 }

@@ -30,6 +30,7 @@ add_executable(haganav_tests
     test_minimap.cpp
     test_options.cpp
     test_parked_cars.cpp
+    test_patch_mesh.cpp
     test_pedestrian_figures.cpp
     test_pedestrians.cpp
     test_pedestrians_in_view.cpp
@@ -41,6 +42,7 @@ add_executable(haganav_tests
     test_road_cover.cpp
     test_rooftop_props.cpp
     test_seek_route.cpp
+    test_shot_mesh.cpp
     test_spawn.cpp
     test_spawn_ring.cpp
     test_stop_word.cpp
@@ -63,6 +65,7 @@ add_executable(haganav_tests
     test_walk_cycle.cpp
     test_walk_network.cpp
     test_walker.cpp
+    test_wall_colors.cpp
     test_walls_and_lamps.cpp
     test_weapon.cpp
     test_world.cpp

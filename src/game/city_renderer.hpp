@@ -112,7 +112,11 @@ public:
     // `moverShadows` are this frame's shadows of things that can move, such
     // as cars, in core::kShadowCoverage. They go into the one mask with the
     // rest, so where two shadows overlap the ground is not darker.
-    void draw(const Camera3D& camera, const core::MeshData& moverShadows);
+    // `groundMarks` are this frame's marks that lie flat on the ground, such
+    // as the stains under dead people. They cover the roads, and shadows fall
+    // on them, as on the rest of the ground.
+    void draw(const Camera3D& camera, const core::MeshData& moverShadows,
+              const core::MeshData& groundMarks);
 
 private:
     // The texture for `material`, uploaded on first use. Null for Plain.

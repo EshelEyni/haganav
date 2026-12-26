@@ -200,7 +200,12 @@ The color, the sizes and the times here are defaults. The user can change them.
 - A dead person falls flat, exactly as a knocked-down person does, and does not get up.
 - It lies there for up to 20 s. Then it goes away. It may go sooner when it is out of view.
 - A small dark stain lies flat on the ground under the person. Its color is `#3b2522`, and it is about 0.6 m wide.
-  The drawn person is 0.78 m across at the shoulders. So place the stain where a part of it shows past the body.
+  - It has an uneven edge. Each person's look number picks the shape, so the stains differ.
+  - It starts when the person lies flat, and grows to its full size in 1 s.
+  - The drawn person is 0.78 m across at the shoulders. So the middle of the stain is next to the chest,
+    0.4 m from the body's middle line. Up to half of it shows past the arm. It keeps to the side with no wall.
+  - Sun shadows fall on it, as on the rest of the ground.
+  - A person who is only knocked down has none.
 - The stain goes away together with the person.
 - There is no other blood: no splashes, and no marks on people, cars or walls.
 
@@ -266,8 +271,12 @@ at marked spots (#334). The looks below are defaults. The user can change them.
   - It copies no real gun, and no gun from another game.
   - The Uzi is a famous Israeli gun and a brand. Our gun must not look like it or be named after it.
   - It has no brand and no model name. In Hebrew it is just **תת-מקלע** ("submachine gun").
-- **A shot** is a thin, pale, straight line, `#fff6c8`. It shows for 3 simulation steps (0.05 s).
+  - The player holds it out in front with both hands, at chest height. The arms do not swing then, but the legs walk as before.
+    The gun ends 0.8 m in front of a life-size person, so about 1.6 m in front of the drawn player.
+- **A shot** is a thin, pale, straight line, `#fff6c8`. It shows for 3 simulation steps (0.05 s), and fades out.
+  It starts at the end of the gun, and it is 8 cm wide: about 1.3 pixels at the 45 m start zoom.
   Where it hits a wall, there is a small puff of dust in the wall's own color.
+  A trunk, a pole or the city edge gives dust in the color of dusty yard ground, `#958a76`. A car gives none.
   A person who is hit gives no splash (see [Dead people](#dead-people)).
 - **The aim mark** is a small open ring in the player accent `#c8641c`.
   It shows only while the player holds a gun on foot. It is part of the [HUD](#hud).

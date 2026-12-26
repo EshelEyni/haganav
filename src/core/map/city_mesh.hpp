@@ -126,6 +126,10 @@ struct FacadeLayout {
 // than two insets. Then the roof gets no parapet.
 [[nodiscard]] std::optional<std::vector<Vec2>> insetRing(std::span<const Vec2> ring, float inset);
 
+// The color of a building's outer walls, as it is without light or grime. The
+// building's OSM id picks it, so it never changes.
+[[nodiscard]] Rgba buildingWallColor(const MapBuilding& building);
+
 // Extruded buildings, one mesh per material. Each building gets the height
 // and roof that shapeBuilding() picks: a red-tile hip roof, or a flat
 // concrete roof with a parapet.
