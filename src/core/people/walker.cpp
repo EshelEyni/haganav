@@ -32,6 +32,19 @@ constexpr int kMaxNodesPerStep = 8;
 // A waiting person closer than this to their place stands still.
 constexpr float kStandStill = 0.01F; // meters
 
+// A scared person looks past this many nodes at most. Many links are only a
+// few centimeters long, so kFleeLookAhead alone would not be a limit.
+constexpr int kMaxNodesAhead = 6;
+
+// A way that ends less than this much farther from the danger is not worth
+// the run. It also keeps the rounding of the floats out of the choice.
+constexpr float kWorthTheRun = 0.5F; // meters
+
+// A way may come this much closer to the danger at first, as at a corner. But
+// it may never cut the distance to the danger by more than half. Otherwise a
+// way right past a gun 1 m ahead would not be too close.
+constexpr float kCloserAtFirst = 1.0F; // meters
+
 // A person closer than this to a threat's path counts as right on it.
 constexpr float kOnPath = 0.05F; // meters
 
@@ -114,6 +127,31 @@ LinkSpot spotOn(const WalkLink& link, float station) {
     return spot;
 }
 
+// How close the part of `link` between stations `low` and `high` comes to
+// `target`. It is exact, because a look every few meters could miss a gun that
+// stands between two looks.
+float closestApproach(const WalkLink& link, float low, float high, Vec2 target) {
+    // The start counts too, also when the part has no length.
+    float closest = lengthOf(sub(spotOn(link, low).point, target));
+    const std::vector<Vec2>& points = link.points;
+    float start = 0.0F; // the station where segment i starts
+    for (std::size_t i = 0; i + 1 < points.size() && start <= high; ++i) {
+        const Vec2 along = sub(points[i + 1], points[i]);
+        const float length = lengthOf(along);
+        if (length > 0.0F && start + length >= low) {
+            // The station of the point closest to the target, on this segment
+            // and between `low` and `high`.
+            const float first = std::max(low - start, 0.0F);
+            const float last = std::max(std::min(high - start, length), first);
+            const float nearest = dot(sub(target, points[i]), along) / length;
+            const float t = std::clamp(nearest, first, last) / length;
+            closest = std::min(closest, lengthOf(sub(lerp(points[i], points[i + 1], t), target)));
+        }
+        start += length;
+    }
+    return closest;
+}
+
 // The way the person walks at their station: along the link, or against it.
 Vec2 travelOf(const Walker& walker, const WalkLink& link) {
     const Vec2 direction = spotOn(link, walker.station).direction;
@@ -147,6 +185,98 @@ std::size_t pickNext(const WalkNetwork& network, std::size_t node, std::size_t c
     return current; // never reached: `pick` is below the number of others
 }
 
+// One way out for a scared person: along `link` from `station`, forward or
+// back, and `meters` of the look-ahead are left.
+struct WayOut {
+    std::size_t link = 0;
+    float station = 0.0F;
+    bool forward = true;
+    float meters = kFleeLookAhead;
+    int nodes = 0; // the nodes passed so far
+};
+
+// The way that starts at `node` and follows link `index`.
+WayOut wayFrom(const WalkNetwork& network, std::size_t node, std::size_t index) {
+    const WalkLink& link = network.links()[index];
+    const bool forward = link.from == node;
+    return {.link = index, .station = forward ? 0.0F : link.length, .forward = forward};
+}
+
+// How far from `danger` a person can get who starts with `first` and runs
+// kFleeLookAhead meters, or less. It tries every sidewalk and corner past
+// the first link. A crossing counts only as the first link: farther on, it
+// may not be clear.
+// A way that comes too close to the danger anywhere (see kCloserAtFirst) does
+// not count. Without this rule, a street that leads right past the danger
+// could win.
+float farthestFrom(Vec2 danger, const WalkNetwork& network, const WayOut& first) {
+    const std::span<const WalkLink> links = network.links();
+    const auto distanceAt = [&](const WayOut& way, float ahead) {
+        const float station = way.forward ? way.station + ahead : way.station - ahead;
+        return lengthOf(sub(spotOn(links[way.link], station).point, danger));
+    };
+    const float here = distanceAt(first, 0.0F);
+    const float tooClose = here - std::min(kCloserAtFirst, here / 2.0F);
+    float farthest = here;
+    // The ways still to try. A loop with a list does the work of a function
+    // that calls itself, and it can never run out of stack.
+    std::vector<WayOut> ways{first};
+    while (!ways.empty()) {
+        const WayOut way = ways.back();
+        ways.pop_back();
+        const WalkLink& link = links[way.link];
+        const float left = std::max(way.forward ? link.length - way.station : way.station, 0.0F);
+        const float run = std::min(left, way.meters);
+        const float low = way.forward ? way.station : way.station - run;
+        if (!(closestApproach(link, low, low + run, danger) >= tooClose)) {
+            continue;
+        }
+        farthest = std::max(farthest, distanceAt(way, run));
+        if (left >= way.meters || way.nodes >= kMaxNodesAhead) {
+            continue; // the look-ahead ends on this link
+        }
+        const std::size_t node = way.forward ? link.to : link.from;
+        for (const std::size_t next : network.linksAt(node)) {
+            if (next != way.link && links[next].kind != WalkLinkKind::Crossing) {
+                WayOut onward = wayFrom(network, node, next);
+                onward.meters = way.meters - left;
+                onward.nodes = way.nodes + 1;
+                ways.push_back(onward);
+            }
+        }
+    }
+    return farthest;
+}
+
+// The link at `node` that leads farthest from `danger`, or nullopt if none
+// leads away from it. The link the person came along counts too. It mostly
+// loses, because the danger is behind them.
+// `crossings` = false leaves the crossings out.
+std::optional<std::size_t> pickEscape(const WalkNetwork& network, std::size_t node, Vec2 danger,
+                                      bool crossings) {
+    if (node >= network.nodes().size()) {
+        return std::nullopt; // a broken link leads to no node
+    }
+    std::optional<std::size_t> best;
+    float farthest = lengthOf(sub(network.nodes()[node], danger)) + kWorthTheRun;
+    for (const std::size_t index : network.linksAt(node)) {
+        if (!crossings && network.links()[index].kind == WalkLinkKind::Crossing) {
+            continue;
+        }
+        const float distance = farthestFrom(danger, network, wayFrom(network, node, index));
+        if (distance > farthest) {
+            best = index;
+            farthest = distance;
+        }
+    }
+    return best;
+}
+
+// True while the person runs from a danger.
+bool flees(const Walker& walker) {
+    return walker.fleeTimer > 0.0F;
+}
+
 // Puts the person at the start of link `index`, at `node`, walking away
 // from it.
 void enterLink(Walker& walker, const WalkLink& link, std::size_t index, std::size_t node) {
@@ -161,7 +291,8 @@ WalkerState walkStateOn(const WalkLink& link) {
 }
 
 // Moves the person's station `distance` meters along the network. At each
-// node it picks the next link. Before a crossing it stops and waits.
+// node it picks the next link. Before a crossing it stops and waits. A scared
+// person stops at a node where every link leads toward the danger.
 void walkAlong(Walker& walker, const WalkNetwork& network, float distance, Mulberry32& rng) {
     const std::span<const WalkLink> links = network.links();
     for (int node = 0; node < kMaxNodesPerStep; ++node) {
@@ -174,9 +305,18 @@ void walkAlong(Walker& walker, const WalkNetwork& network, float distance, Mulbe
         }
         distance -= left;
         const std::size_t at = nodeAhead(walker, link);
-        const std::size_t next = pickNext(network, at, walker.link, rng);
-        enterLink(walker, links[next], next, at);
-        walker.state = walkStateOn(links[next]);
+        const std::optional<std::size_t> next =
+            flees(walker) ? pickEscape(network, at, walker.danger, true)
+                          : std::optional(pickNext(network, at, walker.link, rng));
+        if (!next) {
+            // Cornered. They stand at the node, and look again in each step.
+            // They stand on purpose, so they are not stuck.
+            walker.station = walker.forward ? link.length : 0.0F;
+            walker.stuckTimer = 0.0F;
+            return;
+        }
+        enterLink(walker, links[*next], *next, at);
+        walker.state = walkStateOn(links[*next]);
         if (walker.state == WalkerState::Cross) {
             walker.state = WalkerState::WaitToCross; // stop at the curb first
             walker.timer = 0.0F;
@@ -219,6 +359,71 @@ std::optional<Vec2> dodgeAway(std::span<const Threat> threats, Vec2 position, Ve
         away = goLeft ? left : negated(left);
     }
     return away;
+}
+
+// Turns a scared person round if the way back leads away from the danger
+// better than the way they go. Only in the states that move along a link: in
+// WaitToCross they choose a link instead (see chooseAtCrossing()).
+void turnFromDanger(Walker& walker, const WalkNetwork& network) {
+    const bool moves = walker.state == WalkerState::Walk || walker.state == WalkerState::Cross;
+    if (!moves || walker.link >= network.links().size()) {
+        return;
+    }
+    const WayOut ahead{.link = walker.link, .station = walker.station, .forward = walker.forward};
+    WayOut back = ahead;
+    back.forward = !ahead.forward;
+    if (farthestFrom(walker.danger, network, back) > farthestFrom(walker.danger, network, ahead)) {
+        walker.forward = !walker.forward;
+    }
+}
+
+// Counts down the time a scared person still runs, and starts it again when
+// they hear a new danger.
+void hearDanger(Walker& walker, const WalkNetwork& network, std::optional<Vec2> danger, float dt) {
+    walker.fleeTimer = std::max(walker.fleeTimer - dt, 0.0F);
+    if (!danger || !isFinite(*danger)) {
+        return;
+    }
+    const bool same = flees(walker) && lengthOf(sub(*danger, walker.danger)) <= kSameDangerDistance;
+    walker.fleeTimer = kFleeSeconds;
+    if (!same) {
+        walker.danger = *danger;
+        turnFromDanger(walker, network);
+    }
+}
+
+// What a scared person who waits at a crossing does next.
+enum class AtCrossing : std::uint8_t {
+    Cross, // the crossing is clear and leads away: cross it, as anyone does
+    Stay,  // stand at the curb
+    Leave, // they turned to another link, and walk on along that one
+};
+
+// Picks it. A scared person never runs onto a crossing that is not clear, or
+// that leads toward the danger. Then they take a sidewalk or a corner that
+// leads away, if there is one. Another crossing does not count: nobody has
+// looked yet if that one is clear.
+AtCrossing chooseAtCrossing(Walker& walker, const WalkNetwork& network, bool clear) {
+    const std::span<const WalkLink> links = network.links();
+    if (walker.link >= links.size()) {
+        return AtCrossing::Stay;
+    }
+    const WalkLink& crossing = links[walker.link];
+    // The node they stand at is the one behind them.
+    const std::size_t node = walker.forward ? crossing.from : crossing.to;
+    const float here = lengthOf(sub(spotOn(crossing, walker.station).point, walker.danger));
+    const WayOut across = wayFrom(network, node, walker.link);
+    if (clear && farthestFrom(walker.danger, network, across) > here + kWorthTheRun) {
+        return AtCrossing::Cross;
+    }
+    const std::optional<std::size_t> escape = pickEscape(network, node, walker.danger, false);
+    if (!escape) {
+        return AtCrossing::Stay;
+    }
+    enterLink(walker, links[*escape], *escape, node);
+    walker.state = WalkerState::Walk;
+    walker.timer = 0.0F;
+    return AtCrossing::Leave;
 }
 
 // Return: walks straight to the nearest network point. On arrival the
@@ -274,8 +479,12 @@ Vec2 followPlace(Vec2 before, Vec2 after, Vec2 position, float dt) {
 Vec2 walkOn(Walker& walker, const WalkNetwork& network, Vec2 position, Mulberry32& rng, float dt) {
     // The place before the move. moveOnFoot() already checked that it exists.
     const Vec2 before = placeOf(walker, network).value_or(position);
-    const float speed =
-        walker.state == WalkerState::Cross ? walker.speed * kCrossSpeedFactor : walker.speed;
+    float speed = walker.speed;
+    if (flees(walker)) {
+        speed = kFleeSpeed;
+    } else if (walker.state == WalkerState::Cross) {
+        speed *= kCrossSpeedFactor;
+    }
     const float distance = speed * dt;
     walkAlong(walker, network, distance, rng);
     // Turn the side step toward the right of the new way, a little each
@@ -318,11 +527,24 @@ Vec2 moveOnFoot(Walker& walker, const WalkNetwork& network, Vec2 position,
     case WalkerState::Dodge:
         walker.timer += dt;
         return scaled(walker.dodge, kPedestrianRunSpeed);
-    case WalkerState::Return:
-        return returnToNetwork(walker, network, position, dt);
+    case WalkerState::Return: {
+        const Vec2 velocity = returnToNetwork(walker, network, position, dt);
+        if (flees(walker) && walker.state == WalkerState::Walk) {
+            turnFromDanger(walker, network); // back on a sidewalk: which way now?
+        }
+        return velocity;
+    }
     case WalkerState::WaitToCross: {
         walker.timer += dt;
-        if (!around.crossingClear || walker.timer < kMinWaitSeconds) {
+        bool mayCross = around.crossingClear;
+        if (flees(walker)) {
+            const AtCrossing choice = chooseAtCrossing(walker, network, mayCross);
+            if (choice == AtCrossing::Leave) {
+                return walkOn(walker, network, position, rng, dt);
+            }
+            mayCross = choice == AtCrossing::Cross;
+        }
+        if (!mayCross || walker.timer < kMinWaitSeconds) {
             const Vec2 place = placeOf(walker, network).value_or(position);
             return lengthOf(sub(place, position)) < kStandStill
                        ? Vec2{}
@@ -447,6 +669,7 @@ Vec2 stepWalker(Walker& walker, const WalkNetwork& network, Vec2 position,
         walker.timer = downAmount(walker) * kFallSeconds;
         walker.state = WalkerState::Down;
     }
+    hearDanger(walker, network, around.danger, dt);
     turnBackIfStuck(walker, network, position, dt);
     Vec2 velocity{};
     if (walker.state == WalkerState::Down || walker.state == WalkerState::GetUp) {
