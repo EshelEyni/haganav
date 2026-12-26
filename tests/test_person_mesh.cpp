@@ -281,3 +281,85 @@ TEST_CASE("every person has kPersonTriangles triangles") {
         }
     }
 }
+
+namespace {
+
+// The part of an armed person's mesh that is the gun: the last kGunTriangles.
+MeshData gunOf(const MeshData& armed) {
+    REQUIRE(armed.triangleCount() == kPersonTriangles + kGunTriangles);
+    MeshData gun;
+    for (std::size_t i = 3 * kPersonTriangles; i < armed.positions.size(); ++i) {
+        gun.positions.push_back(armed.positions[i]);
+        gun.colors.push_back(armed.colors[i]);
+    }
+    return gun;
+}
+
+} // namespace
+
+TEST_CASE("the gun is in front of the body, in the middle, at chest height") {
+    // The gun is small on screen, so it must stay cheap.
+    CHECK(kGunTriangles <= 80);
+    // How far the chest reaches forward (see addTrunk() in person_mesh.cpp).
+    constexpr float kChestFront = 0.16F;
+    for (const float phase : {0.0F, 0.25F, 0.6F}) {
+        for (const float stride : {0.0F, 1.0F, kRunStride}) {
+            CAPTURE(phase);
+            CAPTURE(stride);
+            const MeshData gun = gunOf(buildPersonMesh(phase, stride, kPlayerColors, Hands::Gun));
+            float back = 1e9F;
+            float front = -1e9F;
+            for (const Vec3 p : gun.positions) {
+                back = std::fmin(back, p.x);
+                front = std::fmax(front, p.x);
+                CHECK(p.y > 0.85F);           // above the hips
+                CHECK(p.y < 1.45F);           // under the top of the shoulders
+                CHECK(std::abs(p.z) < 0.06F); // in the middle, where the shot leaves
+            }
+            CHECK(back > kChestFront);
+            CHECK(front == doctest::Approx(kGunReach));
+            // Every box is closed, and its faces look out.
+            CHECK(signedVolume(gun) > 0.0F);
+            // Dark metal. No face is brighter, so nothing on it shines.
+            for (const Rgba c : gun.colors) {
+                CHECK(c.r <= kGunColor.r);
+                CHECK(c.g <= kGunColor.g);
+                CHECK(c.b <= kGunColor.b);
+            }
+        }
+    }
+}
+
+TEST_CASE("both hands hold the gun, and the legs walk as before") {
+    // Each limb is a run of 24 triangles: the legs come first, then the trunk
+    // (5 parts of 28), then the arms. An arm's last 12 are the forearm.
+    constexpr std::size_t kLimb = 3 * 24;
+    constexpr std::size_t kTrunk = 3 * 5 * 28;
+    const MeshData empty = buildPersonMesh(0.25F, 1.0F, kPlayerColors);
+    const MeshData armed = buildPersonMesh(0.25F, 1.0F, kPlayerColors, Hands::Gun);
+    REQUIRE(empty.positions.size() == 3 * kPersonTriangles);
+    REQUIRE(armed.positions.size() == 3 * (kPersonTriangles + kGunTriangles));
+    for (std::size_t i = 0; i < (2 * kLimb) + kTrunk; ++i) {
+        CHECK(armed.positions[i].x == empty.positions[i].x);
+        CHECK(armed.positions[i].y == empty.positions[i].y);
+        CHECK(armed.positions[i].z == empty.positions[i].z);
+        CHECK(armed.colors[i] == empty.colors[i]);
+    }
+    for (std::size_t arm = 0; arm < 2; ++arm) {
+        CAPTURE(arm);
+        const std::size_t end = (2 * kLimb) + kTrunk + ((arm + 1) * kLimb);
+        float handForward = 0.0F;
+        float handAside = 1.0F;
+        for (std::size_t i = end - (kLimb / 2); i < end; ++i) {
+            handForward = std::fmax(handForward, armed.positions[i].x);
+            handAside = std::fmin(handAside, std::abs(armed.positions[i].z));
+        }
+        CHECK(handForward > 0.42F); // as far out as the grip
+        CHECK(handForward < kGunReach);
+        CHECK(handAside < 0.05F); // it touches the gun
+    }
+    // The arms do not swing with the step.
+    const MeshData later = buildPersonMesh(0.0F, 0.0F, kPlayerColors, Hands::Gun);
+    const std::size_t hand = (2 * kLimb) + kTrunk + kLimb - 1;
+    CHECK(later.positions[hand].x == doctest::Approx(armed.positions[hand].x));
+}

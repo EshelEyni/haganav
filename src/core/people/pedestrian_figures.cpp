@@ -109,4 +109,16 @@ void buildPedestrianFigures(std::span<const PedestrianPose> poses, MeshData& mes
     }
 }
 
+MeshData buildStains(std::span<const PedestrianPose> poses) {
+    MeshData mesh;
+    for (const PedestrianPose& pose : poses) {
+        addPatch(mesh, {.center = pose.stain.center,
+                        .radius = pose.stain.width / 2.0F,
+                        .height = kStainHeight,
+                        .color = kStainColor,
+                        .seed = pose.look});
+    }
+    return mesh;
+}
+
 } // namespace haganav::core

@@ -1,14 +1,16 @@
 #pragma once
 
 // The pedestrians as they are drawn in one frame (#196): who is in view,
-// and how each one stands between the last two simulation steps. See
-// "People on the street" in docs/art-direction.md.
+// and how each one stands between the last two simulation steps. The dead
+// people on the street are among them. See "People on the street" and "Dead
+// people" in docs/art-direction.md.
 //
 // This is pure logic with no raylib. The raylib layer turns the poses into
 // one mesh (buildPedestrianFigures()) and sends it to the GPU.
 
 #include "core/art/person_mesh.hpp"
 #include "core/collision_map.hpp"
+#include "core/combat/fallen.hpp"
 #include "core/math.hpp"
 #include "core/people/pedestrian_figures.hpp"
 #include "core/people/pedestrian_size.hpp"
@@ -19,9 +21,8 @@
 
 namespace haganav::core {
 
-// The most pedestrians drawn in one frame. It matches the pool
-// (kMaxPedestrians), so today everyone in view is drawn. If the pool grows,
-// only the ones closest to the middle of the view are drawn.
+// The most people drawn in one frame, walkers and dead people together. If
+// more are in view, only the ones closest to the middle of it are drawn.
 inline constexpr std::size_t kMaxDrawnPedestrians = 60;
 
 // When the view is taller than this many meters, no pedestrian is drawn.
@@ -63,14 +64,35 @@ inline constexpr float kPedestrianFigureReach = 2.5F;
 // A standing person (down 0) comes back unchanged.
 [[nodiscard]] PedestrianPose keepFallClear(const PedestrianPose& pose, const CollisionMap& solids);
 
-// The pedestrians to draw at `alpha` of the way from the previous
-// simulation step to the current one (0 to 1): each active pedestrian whose
-// figure bounds touch `view`. The position, facing and walk are blended
-// between the two steps. A person who is down keeps clear of the city's
-// solids (keepFallClear()).
+// How long the stain under a dead person grows, in seconds. It starts when
+// the person lies flat. So it never shows under someone who still stands.
+inline constexpr float kStainGrowSeconds = 1.0F;
+
+// The stain lies this far to one side of the body's middle line, in meters.
+// An arm of the drawn body reaches 0.38 m out, and a grown stain about 0.7 m.
+// So up to half of the stain shows past the body.
+inline constexpr float kStainAside = 0.4F;
+
+// The width of the stain under a dead person, from 0 up to kStainWidth.
+[[nodiscard]] float stainWidth(const FallenPerson& person);
+
+// The stain of the person in `pose`, `width` meters wide. It lies next to the
+// chest, partly under the body. The person's look picks the side. If the
+// stain would reach into a solid there, it takes the other side, so it never
+// comes out on the far side of a garden wall. (With solids on both sides, it
+// stays where it was.) `solids` may be null: the test scene has none.
+[[nodiscard]] Stain placeStain(const PedestrianPose& pose, float width, const CollisionMap* solids);
+
+// The people to draw at `alpha` of the way from the previous simulation step
+// to the current one (0 to 1): each active pedestrian, and each dead person,
+// whose figure bounds touch `view`. A pedestrian's position, facing and walk
+// are blended between the two steps. A dead person does not move, and has a
+// stain. A person who is down keeps clear of the city's solids
+// (keepFallClear()).
 // If more than `maxCount` are in view, only the ones closest to the middle
-// of `view` are kept. The poses come back in pedestrian index order, so the
-// same people come in the same order every frame.
+// of `view` are kept. The poses come back in pedestrian index order, and then
+// the dead, oldest first. So the same people come in the same order every
+// frame.
 // A view taller than kMaxPedestrianViewHeight gets none.
 [[nodiscard]] std::vector<PedestrianPose>
 pedestriansInView(const World& world, float alpha, GroundBox view,

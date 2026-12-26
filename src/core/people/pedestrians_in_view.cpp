@@ -1,5 +1,6 @@
 #include "core/people/pedestrians_in_view.hpp"
 
+#include "core/fixed_timestep.hpp"
 #include "core/player.hpp"     // lerpFacing
 #include "core/walk_cycle.hpp" // lerpWalk
 
@@ -8,6 +9,7 @@
 #include <cmath>
 #include <cstddef>
 #include <numbers>
+#include <span>
 #include <utility>
 
 namespace haganav::core {
@@ -26,6 +28,10 @@ constexpr std::array<float, 8> kFallTurns{
 // deepest fall that fits. After 8 halvings the fall is within 1/256 of the
 // best one: well under a pixel.
 constexpr int kFitHalvings = 8;
+
+// How far along the lying body the stain is: 0 at the feet, 1 at the top of
+// the head. This is at the chest.
+constexpr float kStainAlongBody = 0.65F;
 
 // Bad input (NaN or below 0) counts as standing, and more than 1 as lying.
 // The test `down > 0` is false for NaN, because every comparison with NaN
@@ -85,6 +91,37 @@ PedestrianPose keepFallClear(const PedestrianPose& pose, const CollisionMap& sol
     return clear;
 }
 
+float stainWidth(const FallenPerson& person) {
+    const auto stepsFlat = static_cast<float>(person.age - stepsFallen(1.0F));
+    const float grown = stepsFlat / (kStainGrowSeconds * static_cast<float>(kSimHz));
+    return kStainWidth * std::clamp(grown, 0.0F, 1.0F);
+}
+
+Stain placeStain(const PedestrianPose& pose, float width, const CollisionMap* solids) {
+    // The strip's middle is halfway from the feet to the head.
+    const TurnedBox body = fallStrip(pose.position, pose.facing, pose.down);
+    const Vec2 feetToMiddle{body.center.x - pose.position.x, body.center.y - pose.position.y};
+    const Vec2 chest{pose.position.x + (2.0F * kStainAlongBody * feetToMiddle.x),
+                     pose.position.y + (2.0F * kStainAlongBody * feetToMiddle.y)};
+    const auto onSide = [&](float side) {
+        const Vec2 left{-std::sin(pose.facing), std::cos(pose.facing)};
+        return Stain{.center = {chest.x + (side * kStainAside * left.x),
+                                chest.y + (side * kStainAside * left.y)},
+                     .width = width};
+    };
+    const float side = pose.look % 2 == 0 ? 1.0F : -1.0F;
+    // Ask for the room of a grown stain, not of one that still grows. So it
+    // never changes sides.
+    const auto blocked = [solids](const Stain& stain) {
+        const float half = kStainWidth / 2.0F;
+        return solids != nullptr &&
+               solids->overlapsBox({.center = stain.center, .halfSize = {half, half}});
+    };
+    const Stain first = onSide(side);
+    const Stain other = onSide(-side);
+    return blocked(first) && !blocked(other) ? other : first;
+}
+
 std::vector<PedestrianPose> pedestriansInView(const World& world, float alpha, GroundBox view,
                                               std::size_t maxCount) {
     std::vector<PedestrianPose> poses;
@@ -100,6 +137,11 @@ std::vector<PedestrianPose> pedestriansInView(const World& world, float alpha, G
         PedestrianPose pose;
     };
     std::vector<Seen> seen;
+    const auto see = [&seen, middle](std::size_t index, const PedestrianPose& pose) {
+        const float dx = pose.position.x - middle.x;
+        const float dy = pose.position.y - middle.y;
+        seen.push_back({.distanceSquared = (dx * dx) + (dy * dy), .index = index, .pose = pose});
+    };
     for (std::size_t i = 0; i < world.pedestrianCount(); ++i) {
         // A free slot of the pool is not in the world, so it is not drawn.
         if (!world.pedestrianActive(i)) {
@@ -122,9 +164,21 @@ std::vector<PedestrianPose> pedestriansInView(const World& world, float alpha, G
         // step ahead of the rest of the pose.
         pose.down = world.pedestrianDown(i);
         pose.look = world.pedestrianLook(i);
-        const float dx = at.x - middle.x;
-        const float dy = at.y - middle.y;
-        seen.push_back({.distanceSquared = (dx * dx) + (dy * dy), .index = i, .pose = pose});
+        see(i, pose);
+    }
+    const std::span<const FallenPerson> dead = world.fallen();
+    for (std::size_t i = 0; i < dead.size(); ++i) {
+        const FallenPerson& person = dead[i];
+        if (!overlaps(pedestrianFigureBounds(person.position), view)) {
+            continue;
+        }
+        PedestrianPose pose;
+        pose.position = person.position;
+        pose.facing = person.facing;
+        pose.down = downAmount(person);
+        pose.look = person.look;
+        pose.stain.width = stainWidth(person); // its place comes below
+        see(world.pedestrianCount() + i, pose);
     }
     if (seen.size() > maxCount) {
         // nth_element only sorts part of the list: the closest maxCount
@@ -140,10 +194,16 @@ std::vector<PedestrianPose> pedestriansInView(const World& world, float alpha, G
     std::ranges::sort(seen, {}, &Seen::index);
 
     poses.reserve(seen.size());
+    // Only a city has solids to keep clear of. The test scene has no people
+    // anyway.
+    const CollisionMap* solids = world.solids() ? &*world.solids() : nullptr;
     for (const Seen& s : seen) {
-        // Only a city has solids to keep clear of. The test scene has no
-        // pedestrians anyway.
-        poses.push_back(world.solids() ? keepFallClear(s.pose, *world.solids()) : s.pose);
+        PedestrianPose pose = solids != nullptr ? keepFallClear(s.pose, *solids) : s.pose;
+        if (pose.stain.width > 0.0F) {
+            // After keepFallClear(), because that may turn the body.
+            pose.stain = placeStain(pose, pose.stain.width, solids);
+        }
+        poses.push_back(pose);
     }
     return poses;
 }

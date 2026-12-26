@@ -377,7 +377,8 @@ void CityRenderer::addModel(std::vector<GpuModel>& models, const core::MeshData&
     }
 }
 
-void CityRenderer::draw(const Camera3D& camera, const core::MeshData& moverShadows) {
+void CityRenderer::draw(const Camera3D& camera, const core::MeshData& moverShadows,
+                        const core::MeshData& groundMarks) {
     // Roof props, plants, walls and lamps are drawn only for the tiles the
     // camera can see.
     const core::GroundBox view = groundInView(camera);
@@ -417,6 +418,10 @@ void CityRenderer::draw(const Camera3D& camera, const core::MeshData& moverShado
     BeginMode3D(camera); // also draws anything still queued, before the change
     rlDisableDepthMask();
     drawModels(flatModels_);
+    if (!groundMarks.positions.empty()) {
+        drawTriangles(groundMarks);
+        rlDrawRenderBatchActive(); // raylib queued them: draw them before the change below
+    }
     // Depth writes go back on at once. A clear only clears depth while depth
     // writes are on, and the next frame starts with clears (the screen and
     // the shadow mask).

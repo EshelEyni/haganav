@@ -1,5 +1,9 @@
+#include "core/art/patch_mesh.hpp"
+#include "core/art/person_mesh.hpp"
 #include "core/camera_rig.hpp"
 #include "core/collision_map.hpp"
+#include "core/combat/fallen.hpp"
+#include "core/fixed_timestep.hpp"
 #include "core/input.hpp"
 #include "core/map/city_map.hpp"
 #include "core/map/city_mesh.hpp"
@@ -14,8 +18,10 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <numbers>
 #include <utility>
@@ -351,4 +357,140 @@ TEST_CASE("a person knocked down in a narrow hole only tips as far as fits") {
     // Still falling, and not yet that far down: the fall goes on as before.
     pose.down = 0.1F;
     CHECK(keepFallClear(pose, solids).down == 0.1F);
+}
+
+namespace {
+
+// Moves the person to `at` and takes all their health. They die in the next
+// step.
+void killAt(World& world, std::size_t person, Vec2 at) {
+    world.placePedestrian(person, at);
+    world.setPedestrianHealth(person, {.points = 0.0F});
+}
+
+// An open spot in the sample town, far from every sidewalk. The player must
+// be near: dead people out of the player's view go away.
+constexpr Vec2 kOpenSpot{60.0F, 40.0F};
+constexpr Vec2 kNextToOpenSpot{60.0F, 34.0F};
+
+} // namespace
+
+TEST_CASE("a dead person lies on the street, and a stain grows next to the chest") {
+    World world(sampleMap());
+    run(world, 1);
+    const std::vector<std::size_t> active = activePeople(world);
+    REQUIRE(active.size() >= 2);
+    const std::uint32_t look = world.pedestrianLook(active[0]);
+    world.placePlayer(kNextToOpenSpot);
+    killAt(world, active[0], kOpenSpot);
+    const GroundBox view = viewAround(kOpenSpot, 10.0F);
+
+    float widthBefore = 0.0F;
+    const int flatAt = stepsFallen(1.0F);
+    const int grownAt = flatAt + static_cast<int>(kStainGrowSeconds * static_cast<float>(kSimHz));
+    // The person dies in the first step, with age 0.
+    for (int age = 0; age <= grownAt + 10; ++age) {
+        CAPTURE(age);
+        run(world, 1);
+        REQUIRE(world.fallen().size() == 1);
+        REQUIRE(world.fallen()[0].age == age);
+        std::vector<PedestrianPose> poses = pedestriansInView(world, 1.0F, view);
+        // Walkers may come by. They have no stain.
+        std::erase_if(poses, [](const PedestrianPose& pose) { return pose.down == 0.0F; });
+        if (age == 0) {
+            continue; // still upright
+        }
+        REQUIRE(poses.size() == 1);
+        const PedestrianPose& pose = poses[0];
+        CHECK(samePlace(pose.position, world.fallen()[0].position));
+        CHECK(pose.look == look);
+        CHECK(pose.down == doctest::Approx(downAmount(world.fallen()[0])));
+        // No stain before the person lies flat. Then it grows for 1 s.
+        CHECK((pose.stain.width > 0.0F) == (age > flatAt));
+        CHECK(pose.stain.width >= widthBefore);
+        CHECK((pose.stain.width == kStainWidth) == (age >= grownAt));
+        widthBefore = pose.stain.width;
+        if (age <= flatAt) {
+            continue;
+        }
+        // A part of it is under the body, and a part shows past the arms.
+        const Vec2 stain =
+            personSpace(groundToRender(pose.stain.center, 0.0F), pose.position, pose.facing);
+        CHECK(stain.x == doctest::Approx(-0.65F * kLyingLength).epsilon(0.01));
+        const float halfBody = kPersonShoulderWidth / 2.0F * kPedestrianFigureScale;
+        CHECK(std::abs(stain.y) - (kStainWidth / 2.0F) < kLyingHalfWidth);
+        CHECK(std::abs(stain.y) + (kPatchMinReach * kStainWidth / 2.0F) > halfBody + 0.2F);
+    }
+}
+
+TEST_CASE("the closest people are kept, dead or alive, and each dead one has one stain") {
+    World world(sampleMap());
+    run(world, 1);
+    const std::vector<std::size_t> active = activePeople(world);
+    REQUIRE(active.size() >= 5);
+    world.placePlayer(kNextToOpenSpot);
+    // Dead people 1, 3 and 5 m east of the spot.
+    for (std::size_t k = 0; k < 3; ++k) {
+        killAt(world, active[k], {kOpenSpot.x + 1.0F + (2.0F * static_cast<float>(k)), 40.0F});
+    }
+    run(world, 120);
+    REQUIRE(world.fallen().size() == 3);
+    // Two walkers, 2 and 4 m east. placePedestrian() moves them at once.
+    world.placePedestrian(active[3], {kOpenSpot.x + 2.0F, 40.0F});
+    world.placePedestrian(active[4], {kOpenSpot.x + 4.0F, 40.0F});
+
+    const auto stains = [](const std::vector<PedestrianPose>& poses) {
+        return std::ranges::count_if(
+            poses, [](const PedestrianPose& pose) { return pose.stain.width > 0.0F; });
+    };
+    const GroundBox view = viewAround(kOpenSpot, 12.0F);
+    const std::vector<PedestrianPose> all = pedestriansInView(world, 1.0F, view);
+    CHECK(all.size() == 5);
+    CHECK(stains(all) == 3);
+    CHECK(buildStains(all).triangleCount() == 3 * kPatchTriangles);
+
+    // Room for 3: the dead at 1 and 3 m, and the walker at 2 m. The walkers
+    // come first.
+    const std::vector<PedestrianPose> kept = pedestriansInView(world, 1.0F, view, 3);
+    REQUIRE(kept.size() == 3);
+    CHECK(samePlace(kept[0].position, {kOpenSpot.x + 2.0F, 40.0F}));
+    CHECK(samePlace(kept[1].position, {kOpenSpot.x + 1.0F, 40.0F}));
+    CHECK(samePlace(kept[2].position, {kOpenSpot.x + 3.0F, 40.0F}));
+    CHECK(kept[0].stain.width == 0.0F);
+    CHECK(stains(kept) == 2);
+
+    // Far out, nobody is drawn, dead or alive.
+    CHECK(pedestriansInView(world, 1.0F, viewAround(kOpenSpot, 160.0F)).empty());
+    // The pool and the dead together can be more than the cap.
+    CHECK(kMaxPedestrians + kMaxFallen > kMaxDrawnPedestrians);
+    CHECK(kMaxDrawnPedestrians == 60);
+}
+
+TEST_CASE("a stain takes the side with no wall") {
+    PedestrianPose pose; // the feet at the origin, lying west along y = 0
+    pose.down = 1.0F;
+    const CollisionMap open = mapWithBox({50.0F, 50.0F}, {60.0F, 60.0F});
+    for (const std::uint32_t look : {0U, 1U}) {
+        CAPTURE(look);
+        pose.look = look;
+        const Stain free = placeStain(pose, 0.3F, &open);
+        CHECK(free.width == 0.3F);
+        CHECK(std::abs(free.center.y) == doctest::Approx(kStainAside));
+        CHECK(samePlace(free.center, placeStain(pose, 0.3F, nullptr).center));
+        // A wall on that side: the stain goes to the other one, even while it
+        // is still too small to reach the wall.
+        const float sign = free.center.y > 0.0F ? 1.0F : -1.0F;
+        const float near = sign * 0.6F;
+        const float far = sign * 0.9F;
+        const CollisionMap walled =
+            mapWithBox({-10.0F, std::min(near, far)}, {10.0F, std::max(near, far)});
+        const Stain moved = placeStain(pose, 0.01F, &walled);
+        CHECK(moved.center.y == doctest::Approx(-free.center.y));
+        CHECK(moved.center.x == doctest::Approx(free.center.x));
+    }
+    // The two looks take different sides.
+    pose.look = 0;
+    const float first = placeStain(pose, 0.3F, nullptr).center.y;
+    pose.look = 1;
+    CHECK(placeStain(pose, 0.3F, nullptr).center.y == doctest::Approx(-first));
 }

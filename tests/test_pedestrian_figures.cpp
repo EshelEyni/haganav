@@ -1,6 +1,8 @@
+#include "core/art/patch_mesh.hpp"
 #include "core/art/person_mesh.hpp"
 #include "core/color.hpp"
 #include "core/map/city_mesh.hpp"
+#include "core/map/street_details.hpp"
 #include "core/people/pedestrian_figures.hpp"
 #include "core/people/pedestrian_size.hpp"
 #include "core/player_scale.hpp"
@@ -276,4 +278,30 @@ TEST_CASE("buildPedestrianFigures can refill one mesh without new memory") {
     CHECK(mesh.positions.empty());
     CHECK(mesh.colors.empty());
     CHECK(mesh.uvs.empty());
+}
+
+TEST_CASE("only a pose with a stain gets one, flat on the ground") {
+    std::vector<PedestrianPose> poses(3);
+    poses[0].down = 1.0F; // knocked down, but not dead
+    poses[1].down = 1.0F;
+    poses[1].look = 7;
+    poses[1].stain = {.center = {4.0F, -3.0F}, .width = kStainWidth};
+    CHECK(buildStains(std::span(poses).first(1)).positions.empty());
+
+    const MeshData stains = buildStains(poses);
+    CHECK(stains.triangleCount() == kPatchTriangles);
+    // It lies over every flat layer of the ground, and is seen from above.
+    CHECK(kStainHeight > kPaintLayerHeight);
+    for (std::size_t i = 0; i < stains.positions.size(); ++i) {
+        const Vec3 p = stains.positions[i];
+        CHECK(p.y == kStainHeight);
+        CHECK(std::hypot(p.x - 4.0F, -p.z + 3.0F) <= (kStainWidth / 2.0F) + 1e-4F);
+        CHECK(stains.colors[i] == kStainColor);
+    }
+
+    // The shape comes from the person's look, so it stays the same from frame
+    // to frame, and two people do not get the same one.
+    CHECK(sameMesh(stains, buildStains(poses)));
+    poses[1].look = 8;
+    CHECK_FALSE(sameMesh(stains, buildStains(poses)));
 }

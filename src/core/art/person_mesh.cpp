@@ -25,6 +25,15 @@ constexpr float kArmSwing = 0.33F;
 // The hinges the limbs swing from: the hips and the shoulders.
 constexpr float kHipHeight = 0.9F;       // meters
 constexpr float kShoulderHeight = 1.38F; // meters
+constexpr float kShoulderLeft = 0.25F;   // meters from the middle to each arm
+
+// How the arms hold the gun, in radians. Each arm swings up in front, and
+// then turns inward, so the hand meets the gun in the middle. The right hand
+// is lower and closer, at the grip. The left one is out at the front.
+constexpr float kRightArmRaise = 1.05F;
+constexpr float kLeftArmRaise = 1.3F;
+constexpr float kRightArmInward = 0.4F;
+constexpr float kLeftArmInward = 0.35F;
 
 // A side face is up to this much darker than a face that looks straight up.
 // The camera looks down, so it mostly sees tops. The darker sides only show
@@ -149,6 +158,21 @@ void swing(std::span<Face> limb, float hingeUp, float angle) {
     }
 }
 
+// Turns the faces around the upright line through `middle` (x is forward, y
+// is left). A positive angle turns them toward the person's left.
+void turn(std::span<Face> faces, Vec2 middle, float angle) {
+    const float c = std::cos(angle);
+    const float s = std::sin(angle);
+    for (Face& face : faces) {
+        for (BodyPoint& p : face.corners) {
+            const float forward = p.forward - middle.x;
+            const float left = p.left - middle.y;
+            p = {middle.x + (forward * c) - (left * s), middle.y + (forward * s) + (left * c),
+                 p.up};
+        }
+    }
+}
+
 // The lowest height of any point in the faces.
 float lowestOf(std::span<const Face> faces) {
     float lowest = std::numeric_limits<float>::infinity();
@@ -253,11 +277,34 @@ void addLeg(Faces& faces, float side, float angle, const PersonColors& colors) {
 // Adds one arm, from the shoulder down: a short sleeve, then the bare
 // forearm and hand.
 void addArm(Faces& faces, float side, float angle, const PersonColors& colors) {
-    const float left = 0.25F * side;
+    const float left = kShoulderLeft * side;
     const std::size_t first = faces.size();
     addColumn(faces, box({0.0F, left}, 0.05F, 0.045F), 1.12F, 1.44F, colors.shirt);
     addColumn(faces, box({0.0F, left}, 0.04F, 0.038F), 0.78F, 1.12F, colors.skin);
     swing(std::span(faces).subspan(first), kShoulderHeight, angle);
+}
+
+// Adds one arm that reaches out to the gun: swung up by `raise`, and turned
+// toward the middle by `inward`.
+void addGunArm(Faces& faces, float side, float raise, float inward, const PersonColors& colors) {
+    const std::size_t first = faces.size();
+    addArm(faces, side, raise, colors);
+    turn(std::span(faces).subspan(first), {0.0F, kShoulderLeft * side}, -side * inward);
+}
+
+// Adds the gun. It lies along the middle, from the chest forward, at chest
+// height. It is five plain boxes and no copy of a real gun: the magazine
+// stands in front of the grip, and a thin stock reaches back to the chest.
+void addGun(Faces& faces) {
+    const auto part = [&faces](float back, float front, float halfWidth, float bottom, float top) {
+        addColumn(faces, box({(back + front) / 2.0F, 0.0F}, (front - back) / 2.0F, halfWidth),
+                  bottom, top, kGunColor);
+    };
+    part(0.18F, 0.36F, 0.03F, 1.23F, 1.3F);      // the stock
+    part(0.36F, 0.62F, 0.05F, 1.21F, 1.32F);     // the body
+    part(0.62F, kGunReach, 0.03F, 1.24F, 1.29F); // the barrel
+    part(0.42F, 0.47F, 0.025F, 1.09F, 1.21F);    // the grip
+    part(0.54F, 0.59F, 0.025F, 1.0F, 1.21F);     // the magazine
 }
 
 // Adds the body, the neck and the head. They do not swing.
@@ -280,8 +327,9 @@ void addTrunk(Faces& faces, const PersonColors& colors) {
 }
 
 // Builds the faces of a person, tipped back by `tipBack`. See
-// buildTippedPersonMesh().
-Faces buildFaces(float walkPhase, float stride, const PersonColors& colors, float tipBack) {
+// buildPersonMesh() and buildTippedPersonMesh().
+Faces buildFaces(float walkPhase, float stride, const PersonColors& colors, float tipBack,
+                 Hands hands = Hands::Empty) {
     // The legs swing opposite each other, and each arm swings opposite the
     // leg on its own side. A sine wave makes the swing smooth: it is 0 at
     // phase 0 and 0.5, where the legs pass each other.
@@ -290,7 +338,7 @@ Faces buildFaces(float walkPhase, float stride, const PersonColors& colors, floa
     const float armAngle = kArmSwing * wave;
 
     Faces faces;
-    faces.reserve(kPersonTriangles);
+    faces.reserve(kPersonTriangles + (hands == Hands::Gun ? kGunTriangles : 0));
     addLeg(faces, 1.0F, legAngle, colors);
     const std::size_t leftLegEnd = faces.size();
     addLeg(faces, -1.0F, -legAngle, colors);
@@ -302,8 +350,14 @@ Faces buildFaces(float walkPhase, float stride, const PersonColors& colors, floa
     const float drop =
         std::min(lowestOf(legs.first(leftLegEnd)), lowestOf(legs.subspan(leftLegEnd)));
     addTrunk(faces, colors);
-    addArm(faces, 1.0F, -armAngle, colors);
-    addArm(faces, -1.0F, armAngle, colors);
+    if (hands == Hands::Gun) {
+        addGunArm(faces, 1.0F, kLeftArmRaise, kLeftArmInward, colors);
+        addGunArm(faces, -1.0F, kRightArmRaise, kRightArmInward, colors);
+        addGun(faces);
+    } else {
+        addArm(faces, 1.0F, -armAngle, colors);
+        addArm(faces, -1.0F, armAngle, colors);
+    }
     raise(faces, -drop);
 
     if (tipBack != 0.0F) {
@@ -320,8 +374,10 @@ Faces buildFaces(float walkPhase, float stride, const PersonColors& colors, floa
 
 } // namespace
 
-MeshData buildPersonMesh(float walkPhase, float stride, const PersonColors& colors) {
-    return buildTippedPersonMesh(walkPhase, stride, colors, 0.0F);
+MeshData buildPersonMesh(float walkPhase, float stride, const PersonColors& colors, Hands hands) {
+    MeshData mesh;
+    addFaces(mesh, buildFaces(walkPhase, stride, colors, 0.0F, hands), toRender);
+    return mesh;
 }
 
 MeshData buildTippedPersonMesh(float walkPhase, float stride, const PersonColors& colors,

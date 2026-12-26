@@ -12,6 +12,7 @@
 #include "core/math.hpp"
 
 #include <cstddef>
+#include <cstdint>
 
 namespace haganav::core {
 
@@ -26,6 +27,22 @@ inline constexpr float kPersonShoulderWidth = 0.6F;
 // eight-sided parts of the trunk and the head. A renderer can size its GPU
 // buffer with it.
 inline constexpr std::size_t kPersonTriangles = (8 * 12) + (5 * 28);
+
+// What a person holds.
+enum class Hands : std::uint8_t {
+    Empty,
+    Gun, // the submachine gun, held out in front with both hands
+};
+
+// The gun: 12 triangles for each of its 5 boxes. A person with a gun has
+// this many more than kPersonTriangles.
+inline constexpr std::size_t kGunTriangles = std::size_t{5} * 12;
+
+// How far in front of the person's middle the gun ends, in meters.
+inline constexpr float kGunReach = 0.8F;
+
+// Dark metal: #2b2e36.
+inline constexpr Rgba kGunColor{0x2b, 0x2e, 0x36, 255};
 
 // The colors of one person.
 struct PersonColors {
@@ -54,7 +71,11 @@ inline constexpr PersonColors kPlayerColors{
 // placeMesh() then puts it in the world. Every triangle is counter-clockwise
 // seen from outside, so the GPU draws its outer side. A stride of 0 gives
 // the neutral pose: standing straight, arms down.
-[[nodiscard]] MeshData buildPersonMesh(float walkPhase, float stride, const PersonColors& colors);
+//
+// With a gun, both arms point forward and hold it. They do not swing, but the
+// legs walk as before. The gun's triangles come last in the mesh.
+[[nodiscard]] MeshData buildPersonMesh(float walkPhase, float stride, const PersonColors& colors,
+                                       Hands hands = Hands::Empty);
 
 // The same person, tipped backward by `tipBack` radians. It turns around
 // the line across the feet: the line that runs left to right through the

@@ -1,5 +1,6 @@
 #include "game/window_app.hpp"
 
+#include "core/art/shot_mesh.hpp"
 #include "core/camera_rig.hpp"
 #include "core/car_figures.hpp"
 #include "core/fixed_timestep.hpp"
@@ -8,6 +9,7 @@
 #include "core/hud/title_lines.hpp"
 #include "core/input.hpp"
 #include "core/map/city_mesh.hpp"
+#include "core/map/wall_colors.hpp"
 #include "core/people/pedestrian_figures.hpp"
 #include "core/people/pedestrians_in_view.hpp"
 #include "core/player.hpp"
@@ -306,6 +308,9 @@ int runWindowed(core::World& world, const core::CityMap* map, const core::CityPr
         }
         cityHud.emplace(*map, font ? &*font : nullptr);
     }
+    // The dust of a shot has the color of the wall it hit.
+    const core::WallColors wallColors =
+        map != nullptr ? core::WallColors(*map, props) : core::WallColors{};
     core::FixedTimestep timestep;
     // Keeps the parked cars' meshes from one frame to the next.
     core::CarFigureBuilder carFigures;
@@ -346,7 +351,11 @@ int runWindowed(core::World& world, const core::CityMap* map, const core::CityPr
         const core::MeshData figure = core::buildPlayerFigure(world, alpha);
         const core::GroundBox view = groundInView(camera);
         const core::CarFigures& cars = carFigures.build(world, alpha, view);
-        core::buildPedestrianFigures(core::pedestriansInView(world, alpha, view), pedestrians);
+        // The walkers and the dead people.
+        const std::vector<core::PedestrianPose> people =
+            core::pedestriansInView(world, alpha, view);
+        core::buildPedestrianFigures(people, pedestrians);
+        const core::MeshData shots = core::buildShotMesh(world.shots(), wallColors);
 
         BeginDrawing();
         ClearBackground(kSky);
@@ -357,13 +366,16 @@ int runWindowed(core::World& world, const core::CityMap* map, const core::CityPr
             // The player and the pedestrians cast no shadow.
             // A tree canopy hides a pedestrian, as it hides a parked car.
             // Only the player and the player's car get a faint copy.
-            city->draw(camera, cars.shadows);
+            // The stains lie on the ground, so they go under the shadows.
+            city->draw(camera, cars.shadows, core::buildStains(people));
             BeginMode3D(camera);
             drawTriangles(cars.parked);
             pedestrianBuffer.draw(pedestrians);
             drawTriangles(cars.playerCar);
             drawHiddenPlayer(figure);
             drawTriangles(figure);
+            // See-through, so after all that is solid.
+            drawTriangles(shots);
             // Last, as it wipes the depth buffer. Where the car is in plain
             // view, the copy lands on the very same faces in the same colors,
             // so it changes nothing there.
@@ -377,6 +389,7 @@ int runWindowed(core::World& world, const core::CityMap* map, const core::CityPr
             pedestrianBuffer.draw(pedestrians); // empty: the test scene has none
             drawTriangles(cars.playerCar);
             drawTriangles(figure);
+            drawTriangles(shots);
             EndMode3D();
         }
         // Grade the world image. Everything drawn after this stays crisp.

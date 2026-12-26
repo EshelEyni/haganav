@@ -5,7 +5,8 @@
 //
 // A pedestrian is the same low-poly person as the player, in muted clothes,
 // and drawn smaller. A car can knock one down. Then it lies flat on its
-// back for a moment and gets up again, unhurt.
+// back for a moment and gets up again, unhurt. A dead person lies the same
+// way, on a small dark stain, and does not get up.
 //
 // Like the player, a pedestrian casts no sun shadow. A tree canopy hides a
 // pedestrian, as it hides a parked car. So there is no faint copy either.
@@ -13,6 +14,7 @@
 // This is pure logic with no raylib. The raylib layer only sends the mesh
 // to the GPU.
 
+#include "core/art/patch_mesh.hpp"
 #include "core/art/person_mesh.hpp"
 #include "core/color.hpp"
 #include "core/map/city_mesh.hpp"
@@ -65,6 +67,19 @@ inline constexpr Rgba kPedestrianShoeColor{0x2a, 0x2a, 0x2e, 255};
 // The trousers never match the shirt.
 [[nodiscard]] PersonColors pedestrianColors(std::uint32_t look);
 
+// The stain under a dead person. It is only drawn: the simulation does not
+// know it.
+inline constexpr Rgba kStainColor{0x3b, 0x25, 0x22, 255};
+inline constexpr float kStainWidth = 0.6F; // meters, once it is fully grown
+// Just above the road paint, the top one of the flat layers on the ground
+// (kPaintLayerHeight in core/map/street_details.hpp).
+inline constexpr float kStainHeight = 0.21F; // meters
+
+struct Stain {
+    Vec2 center;
+    float width = 0.0F; // meters. 0 is no stain.
+};
+
 // Everything needed to draw one pedestrian in one frame.
 struct PedestrianPose {
     Vec2 position;       // where the feet stand, in meters (x east, y north)
@@ -75,6 +90,7 @@ struct PedestrianPose {
     // `facing`. While `down` is above 0, the person keeps the neutral pose.
     float down = 0.0F;
     std::uint32_t look = 0; // picks the colors, see pedestrianColors()
+    Stain stain;            // only a dead person has one
 };
 
 // One pedestrian's mesh in render space, kPedestrianFigureScale times the
@@ -89,5 +105,10 @@ struct PedestrianPose {
 // keep the memory they already hold. So a renderer that keeps one mesh from
 // frame to frame does not ask for new memory once it has enough.
 void buildPedestrianFigures(std::span<const PedestrianPose> poses, MeshData& mesh);
+
+// The stains of the dead people in `poses`, in one mesh in render space. They
+// lie flat on the ground. Each one has its own uneven edge, picked by the
+// person's look. The mesh is empty when nobody in `poses` is dead.
+[[nodiscard]] MeshData buildStains(std::span<const PedestrianPose> poses);
 
 } // namespace haganav::core

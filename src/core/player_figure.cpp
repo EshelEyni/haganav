@@ -13,8 +13,9 @@ MeshData buildPlayerFigure(const World& world, float alpha) {
     // The short way round, so the figure never spins at the -pi/pi seam.
     const float facing = lerpFacing(world.previousPlayerFacing(), world.playerFacing(), alpha);
     const WalkState walk = lerpWalk(world.previousPlayerWalk(), world.playerWalk(), alpha);
-    return placeMesh(buildPersonMesh(walk.phase, walk.stride, kPlayerColors), position, facing,
-                     kPlayerFigureScale);
+    const Hands hands = world.weapon().hasGun ? Hands::Gun : Hands::Empty;
+    return placeMesh(buildPersonMesh(walk.phase, walk.stride, kPlayerColors, hands), position,
+                     facing, kPlayerFigureScale);
 }
 
 } // namespace haganav::core
