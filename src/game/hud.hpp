@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/hud/clinic_notice.hpp"
 #include "core/hud/minimap.hpp"
 #include "core/hud/status_panel.hpp"
 #include "core/map/city_map.hpp"
@@ -50,6 +51,10 @@ public:
     // Draws the cash, the status panel and the line at a weapon spot.
     // `cursor` is where the aim mark goes, if `status` asks for one.
     void drawStatus(const core::PlayerStatus& status, std::optional<Vector2> cursor) const;
+
+    // Draws the notice of the clinic screen, just above the middle of the
+    // window. The player is in the middle, so the notice does not hide them.
+    void drawClinicNotice(const core::ClinicNotice& notice) const;
 
 private:
     void drawPlate(core::Vec2 player, float scale) const;

@@ -47,18 +47,18 @@ GroundBox pedestrianFigureBounds(Vec2 feet) {
             {feet.x + kPedestrianFigureReach, feet.y + kPedestrianFigureReach}};
 }
 
-TurnedBox fallStrip(Vec2 feet, float facing, float down) {
+TurnedBox fallStrip(Vec2 feet, float facing, float down, float scale) {
     // The figure turns around the line across its feet. So the top of the
     // head swings along a circle, and lands sin(angle) of its height behind
     // the feet.
-    const float reach = kLyingLength * std::sin(clampDown(down) * kPi / 2.0F);
+    const float reach = kPersonHeight * scale * std::sin(clampDown(down) * kPi / 2.0F);
     const Vec2 back{-std::cos(facing), -std::sin(facing)};
     return {.center = {feet.x + (back.x * reach / 2.0F), feet.y + (back.y * reach / 2.0F)},
-            .halfSize = {reach / 2.0F, kLyingHalfWidth},
+            .halfSize = {reach / 2.0F, kPersonBodyHalfWidth * scale},
             .heading = facing};
 }
 
-PedestrianPose keepFallClear(const PedestrianPose& pose, const CollisionMap& solids) {
+PedestrianPose keepFallClear(const PedestrianPose& pose, const CollisionMap& solids, float scale) {
     const float down = clampDown(pose.down);
     if (down == 0.0F) {
         return pose; // a standing person needs no room behind them
@@ -67,7 +67,7 @@ PedestrianPose keepFallClear(const PedestrianPose& pose, const CollisionMap& sol
     // The way is picked for the person lying flat, not for how far they
     // have fallen so far. So it stays the same through the whole fall.
     for (const float turn : kFallTurns) {
-        if (!solids.overlapsBox(fallStrip(pose.position, pose.facing + turn, 1.0F))) {
+        if (!solids.overlapsBox(fallStrip(pose.position, pose.facing + turn, 1.0F, scale))) {
             clear.facing = pose.facing + (down * turn);
             return clear;
         }
@@ -81,7 +81,7 @@ PedestrianPose keepFallClear(const PedestrianPose& pose, const CollisionMap& sol
     float tooFar = 1.0F;
     for (int i = 0; i < kFitHalvings; ++i) {
         const float middle = (fits + tooFar) / 2.0F;
-        if (solids.overlapsBox(fallStrip(pose.position, pose.facing, middle))) {
+        if (solids.overlapsBox(fallStrip(pose.position, pose.facing, middle, scale))) {
             tooFar = middle;
         } else {
             fits = middle;

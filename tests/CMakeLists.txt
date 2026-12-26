@@ -16,6 +16,7 @@ add_executable(haganav_tests
     test_city_mesh.cpp
     test_city_props.cpp
     test_clinic.cpp
+    test_clinic_notice.cpp
     test_collision_map.cpp
     test_color_grade.cpp
     test_drawn_height.cpp

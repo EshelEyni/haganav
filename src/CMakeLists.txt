@@ -25,6 +25,7 @@ add_library(haganav_core STATIC
     core/frame_stats.cpp
     core/headless.cpp
     core/input.cpp
+    core/hud/clinic_notice.cpp
     core/hud/minimap.cpp
     core/hud/status_panel.cpp
     core/hud/title_lines.cpp

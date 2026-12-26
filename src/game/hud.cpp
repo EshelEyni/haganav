@@ -48,6 +48,7 @@ constexpr Color kHealthTop{0x8f, 0xc4, 0x6a, 255};
 constexpr Color kHealthBottom{0x4a, 0x8a, 0x3c, 255};
 constexpr Color kEmptyTop{0x2b, 0x2e, 0x3a, 255};
 constexpr Color kEmptyBottom{0x22, 0x24, 0x2e, 255};
+constexpr Color kNoticeText{255, 255, 255, 255};
 constexpr Color kAimMark{0xc8, 0x64, 0x1c, 255};
 
 // The street-name plate (top left).
@@ -99,6 +100,13 @@ constexpr float kSpotFontSize = 16.0F;
 constexpr float kSpotLineHeight = 28.0F;
 constexpr float kSpotLineRise = 27.0F; // from the window's bottom edge, above the map credit
 constexpr float kSpotLinePadding = 14.0F;
+
+// The notice of the clinic screen.
+constexpr float kNoticeTitleSize = 24.0F;
+constexpr float kNoticeCostSize = 18.0F;
+constexpr float kNoticePadding = 18.0F;
+constexpr float kNoticeLineGap = 8.0F; // between the two lines
+constexpr float kNoticeRise = 50.0F;   // from the window's middle up to the panel
 
 // The aim mark at the cursor.
 constexpr float kAimRadius = 9.0F;
@@ -490,6 +498,36 @@ void Hud::drawSpotLine(const std::string& line, float scale) const {
     drawBoldText(font, line,
                  Vector2{box.x + (kSpotLinePadding * scale), box.y + ((height - extent.y) / 2.0F)},
                  size, kLabelText);
+}
+
+void Hud::drawClinicNotice(const core::ClinicNotice& notice) const {
+    if (font_ == nullptr || !font_->valid()) {
+        return;
+    }
+    const Font& font = font_->font();
+    const float scale = hudScale();
+    const float padding = kNoticePadding * scale;
+    const auto measure = [&font, scale](const std::string& text, float size) {
+        return MeasureTextEx(font, text.c_str(), size * scale, kTextSpacing);
+    };
+    const Vector2 title = measure(notice.title, kNoticeTitleSize);
+    // With no cost there is no second line, and the panel is lower.
+    const Vector2 cost = notice.cost ? measure(*notice.cost, kNoticeCostSize) : Vector2{};
+    const float gap = notice.cost ? kNoticeLineGap * scale : 0.0F;
+
+    const float width = std::max(title.x, cost.x) + (2.0F * padding);
+    const float height = title.y + gap + cost.y + (2.0F * padding);
+    const float middle = static_cast<float>(GetScreenWidth()) / 2.0F;
+    const float bottom = (static_cast<float>(GetScreenHeight()) / 2.0F) - (kNoticeRise * scale);
+    const Rectangle box{middle - (width / 2.0F), bottom - height, width, height};
+    drawPanel(box, scale);
+    drawBoldText(font, notice.title, Vector2{middle - (title.x / 2.0F), box.y + padding},
+                 kNoticeTitleSize * scale, kNoticeText);
+    if (notice.cost) {
+        drawBoldText(font, *notice.cost,
+                     Vector2{middle - (cost.x / 2.0F), box.y + padding + title.y + gap},
+                     kNoticeCostSize * scale, kCash);
+    }
 }
 
 void Hud::drawPlate(core::Vec2 player, float scale) const {

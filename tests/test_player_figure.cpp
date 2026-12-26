@@ -1,8 +1,11 @@
 #include "core/art/person_mesh.hpp"
 #include "core/car.hpp"
+#include "core/collision_map.hpp"
 #include "core/combat/weapon.hpp"
 #include "core/input.hpp"
+#include "core/map/city_map.hpp"
 #include "core/map/city_mesh.hpp"
+#include "core/people/pedestrians_in_view.hpp"
 #include "core/player.hpp"
 #include "core/player_figure.hpp"
 #include "core/player_scale.hpp"
@@ -13,6 +16,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <vector>
 
 using namespace haganav::core;
 
@@ -170,5 +174,154 @@ TEST_CASE("the player holds the gun only while they have one") {
         CHECK(after.positions[i].x == before.positions[i].x);
         CHECK(after.positions[i].y == before.positions[i].y);
         CHECK(after.positions[i].z == before.positions[i].z);
+    }
+}
+
+namespace {
+
+// The height of the highest point of a mesh, in meters.
+float topOf(const MeshData& mesh) {
+    float top = 0.0F;
+    for (const Vec3 p : mesh.positions) {
+        top = std::fmax(top, p.y);
+    }
+    return top;
+}
+
+constexpr float kStandingTop = kPersonHeight * kPlayerFigureScale;
+
+// How far the player's figure reaches from the feet: behind them, and in front
+// of them.
+struct Reach {
+    float back = 0.0F;
+    float front = 0.0F;
+};
+
+Reach reachOf(const MeshData& mesh, const World& world) {
+    const Vec2 at = world.playerPosition();
+    const Vec2 ahead{std::cos(world.playerFacing()), std::sin(world.playerFacing())};
+    Reach reach;
+    for (const Vec3 p : mesh.positions) {
+        const float forward = ((p.x - at.x) * ahead.x) + ((-p.z - at.y) * ahead.y);
+        reach.front = std::fmax(reach.front, forward);
+        reach.back = std::fmax(reach.back, -forward);
+    }
+    return reach;
+}
+
+// A town with one house, 20 m by 10 m, whose south wall lies along y = 0.
+CityMap townWithOneHouse() {
+    CityMap map;
+    map.attribution = "Map data (c) OpenStreetMap contributors, ODbL";
+    map.city.boundsMin = {-50.0F, -50.0F};
+    map.city.boundsMax = {50.0F, 50.0F};
+    MapBuilding house;
+    house.height = 6.0F;
+    house.footprint = {{-10.0F, 0.0F}, {10.0F, 0.0F}, {10.0F, 10.0F}, {-10.0F, 10.0F}};
+    map.buildings.push_back(house);
+    return map;
+}
+
+} // namespace
+
+TEST_CASE("the figure falls flat on its back when the player's health runs out") {
+    World world;
+    world.setPlayerHealth({.points = 0.0F});
+    world.update({});
+    REQUIRE(world.playerDown());
+    // In this step the player still stands. The fall takes 0.25 s.
+    CHECK(topOf(buildPlayerFigure(world, 1.0F)) == doctest::Approx(kStandingTop));
+    for (int i = 0; i < 8; ++i) {
+        world.update({});
+    }
+    const float halfway = topOf(buildPlayerFigure(world, 1.0F));
+    CHECK(halfway < 0.9F * kStandingTop);
+    CHECK(halfway > 0.4F * kStandingTop);
+    for (int i = 0; i < 7; ++i) {
+        world.update({});
+    }
+
+    // Flat until the clinic, with the head behind the feet.
+    while (world.playerDown()) {
+        const MeshData lying = buildPlayerFigure(world, 1.0F);
+        REQUIRE(lying.triangleCount() == kPersonTriangles); // no stain and no gun
+        REQUIRE(topOf(lying) < 0.4F * kStandingTop);
+        const Reach reach = reachOf(lying, world);
+        REQUIRE(reach.back == doctest::Approx(kStandingTop).epsilon(0.01));
+        REQUIRE(reach.front < 0.5F);
+        world.update({});
+    }
+    REQUIRE(world.clinicVisits() == 1);
+    CHECK(topOf(buildPlayerFigure(world, 1.0F)) == doctest::Approx(kStandingTop));
+}
+
+TEST_CASE("a player who runs and falls lies still, with the limbs at rest") {
+    World world;
+    InputState east;
+    east.move = {1.0F, 0.0F};
+    east.run = true;
+    for (int i = 0; i < 20; ++i) {
+        world.update(east);
+    }
+    REQUIRE(world.playerWalk().stride > 0.0F);
+    world.setPlayerDownSteps(kPlayerDownSteps / 2);
+    // Both feet point up, side by side. So the two shoes are the same height.
+    const MeshData lying = buildPlayerFigure(world, 1.0F);
+    float left = 0.0F;
+    float right = 0.0F;
+    const Vec2 at = world.playerPosition();
+    for (std::size_t i = 0; i < lying.positions.size(); ++i) {
+        if (lying.colors[i].r == lying.colors[i].g) { // only the shoes, see above
+            float& side = -lying.positions[i].z > at.y ? left : right;
+            side = std::fmax(side, lying.positions[i].y);
+        }
+    }
+    CHECK(left > 0.0F);
+    CHECK(left == doctest::Approx(right));
+}
+
+TEST_CASE("a lying player does not hold the gun out in front") {
+    World world;
+    world.giveWeapon(kAmmoPack);
+    world.setPlayerDownSteps(kPlayerDownSteps - 1);
+    CHECK(buildPlayerFigure(world, 1.0F).triangleCount() == kPersonTriangles);
+    world.setPlayerDownSteps({});
+    CHECK(buildPlayerFigure(world, 1.0F).triangleCount() == kPersonTriangles + kGunTriangles);
+}
+
+TEST_CASE("a player whose health runs out in a car stays out of sight") {
+    World world;
+    const Vec2 car = world.carPosition(0);
+    world.placePlayer({car.x + kCarHalfSize.y + 1.0F, car.y});
+    InputState pressE;
+    pressE.enterExit = true;
+    world.update(pressE);
+    REQUIRE(world.playerCar().has_value());
+    world.setPlayerDownSteps(kPlayerDownSteps / 2);
+    CHECK(buildPlayerFigure(world, 1.0F).positions.empty());
+}
+
+TEST_CASE("a player who falls next to a house does not lie inside it") {
+    World world(townWithOneHouse());
+    // The player walks away from the wall behind them. So the head would fall
+    // into the house. A lying player is 3.4 m long.
+    world.placePlayer({0.0F, -4.0F});
+    InputState south;
+    south.move = {0.0F, -1.0F};
+    for (int i = 0; i < 20; ++i) {
+        world.update(south);
+    }
+    REQUIRE(std::sin(world.playerFacing()) < -0.99F);
+    // 2.8 m from the wall. A pedestrian (2.3 m long) would still fit here.
+    world.placePlayer({0.0F, -2.8F});
+    const Vec2 feet = world.playerPosition();
+    REQUIRE(world.solids());
+    REQUIRE_FALSE(world.solids()->overlapsBox(fallStrip(feet, world.playerFacing(), 1.0F)));
+
+    world.setPlayerDownSteps(kPlayerDownSteps / 2);
+    const MeshData lying = buildPlayerFigure(world, 1.0F);
+    CHECK(topOf(lying) < 0.4F * kStandingTop); // it turned, and still lies flat
+    for (const Vec3 p : lying.positions) {
+        REQUIRE(-p.z < 0.0F); // south of the wall
     }
 }

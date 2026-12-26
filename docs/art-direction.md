@@ -156,6 +156,9 @@ The player is a simple person made in code from low-poly shapes. No sprite, art 
 - Tree canopies hide what is under them (#77). But the player must stay easy to find.
   So a faint copy of the player, at half opacity, is drawn first, over everything. Then the player is drawn normally.
   The normal player covers the copy wherever the player is in plain view. So the copy only shows under a canopy.
+- A player at 0 health lies flat for 3 s, like a knocked-down person (M6). There is no stain, because the player does not die.
+  The gun is not drawn then. Near a wall the figure turns to stay clear of it, as a pedestrian does.
+  Then the player wakes up at a [clinic](#clinics).
 
 ## People on the street
 
@@ -311,6 +314,13 @@ A player whose health runs out wakes up at a clinic. The user chose both rules (
 - The minimap marks a clinic with a white dot and the letter **מ**, for **מרפאה** ("clinic").
 - A hospital in the map file gets the same marker, because it helps the player in the same way. (Rosh HaAyin has none.)
 - Never use a red cross or a red Star of David, on the minimap or anywhere else. Both signs are protected by law.
+- **The clinic screen** covers the move to the clinic, so the view does not seem to jump.
+  - The whole window goes dark in the last 0.5 s before the move, and clears in the 1 s after it. The dark is `#141018`.
+    It covers the HUD too, because the minimap and the street name also change. Only the map credit stays on top.
+  - A notice shows for 4 s from the move: **התעוררת במרפאה** ("you woke up at the clinic").
+    Under it is the cost, for example **שילמת 40 ₪** ("you paid"). If the clinic took nothing, there is no second line.
+  - It sits on a panel just above the middle of the window. The player is in the middle, so the notice does not hide them.
+  - The issue (#353) set the times and the words. The colors and the exact place are defaults. The user can change them.
 
 ## Color grade
 
@@ -350,6 +360,7 @@ The street-name labels over the map are drawn after the grade too, so they stay 
 | Bottom center, above the credit | One line at a weapon spot: what `B` buys and the price | M6 |
 | Top right | Cash in shekels | M6 |
 | Bottom left | One status panel, from top to bottom: chase lights (**מרדף**, five siren lights), the health bar (**חיים**, as in the mockup), the ammo count (**תחמושת**, only while the player has a gun) | M6 (health and ammo), M7 (chase lights) |
+| Just above the middle | The notice after the player wakes up at a [clinic](#clinics), for 4 s | M6 |
 | At the mouse cursor | The aim mark, only while the player holds a gun on foot | M6 |
 
 The status panel in M6:
@@ -403,6 +414,7 @@ Sizes are in pixels on a 1280 × 800 window. Scale them with the window height.
 | Labels (chase, health, ammo, armor) and the ammo count | `#e8e8ee` (bold, 13 px) |
 | Cash | `#e3b94a`, with a 6 px outline of `#141018` (heavy, 44 px). The letters cover half of the outline, so 3 px show. |
 | Line at a weapon spot | `#e8e8ee` (bold, 16 px), on a panel |
+| Clinic notice | `#ffffff` (bold, 24 px), and the cost in `#e3b94a` (bold, 18 px), on a panel |
 | Chase lights | socket `rgba(18, 20, 30, 0.75)`. Lit blue: dome `#79a6ff`, glow `#3b7bff`. Lit red: dome `#ff6b6b`, glow `#ff3b3b`. Unlit dome `#3a3d4a`. |
 | Health bar | 12 segments, top-to-bottom gradient `#8fc46a` → `#4a8a3c` |
 | Armor bar (not in M6) | 12 segments, gradient `#8fb4d6` → `#3d6390` |
