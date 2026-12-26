@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <ostream> // CAPTURE() prints a string_view, and MSVC needs this for it
 #include <string>
 #include <string_view>
 
