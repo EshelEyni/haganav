@@ -202,18 +202,20 @@ No model, sprite, name or look comes from another game. No car shows a real bran
   The user chose a bold orange stripe over the roof and hood (#150).
   The width is a design detail, not the user's choice: about 0.6 m, a third of the car's width.
   The stripe goes away when the player gets out. So only the car the player drives ever shows the accent.
+- **AI cars** (M5) look just like parked cars: the same shapes, the same size and the same 10 colors.
+  They never show the stripe.
 - Shadows: every car casts a sun shadow into the one shadow mask, by the rule in [Light and shadow](#light-and-shadow).
-  The player's car casts one too. Only the player on foot has no shadow.
-- Draw order: the city and its shadow mask first, then the parked cars, then the pedestrians, then the player's car,
+  The player's car casts one too. Only people on foot have no shadow: the player and the pedestrians.
+- Draw order: the city and its shadow mask first, then the parked cars and the AI cars, then the pedestrians, then the player's car,
   then the player, then the faint copy of the player's car.
   Cars and pedestrians are drawn after the mask is blended, like the player. So no shadow falls on them.
 - Under a tree canopy, the player's car shows as a faint copy at half opacity, like the player on foot.
   The copy is drawn last, with its own depth. So its hidden inner faces, such as the cabin floor, never show through.
   Where the car is in plain view, the copy lands on the same faces in the same colors, so it changes nothing there.
-  Parked cars get no copy. They follow the canopy rule (#77), so a canopy hides them.
+  Parked cars and AI cars get no copy. They follow the canopy rule (#77), so a canopy hides them.
 - Only the cars in view are drawn: at most 300, the ones closest to the middle of the view.
 - Far out, when the view is taller than 300 m, a car is under about 12 pixels long.
-  Then each parked car is drawn as two plain blocks: the body, and the cabin with its dark windows and roof.
+  Then each parked car and each AI car is drawn as two plain blocks: the body, and the cabin with its dark windows and roof.
   Its wheels and lamps would be smaller than a pixel anyway. The player's car always keeps its full shape and stripe.
 - Parked cars stand in the road along the curb. Israel drives on the right,
   so a parked car's nose points the way traffic moves on its side of the road.
