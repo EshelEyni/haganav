@@ -3,6 +3,7 @@
 // The brain of one pedestrian. They walk the sidewalks, wait and cross at
 // crossings, and step out of the way of a car or the player. When a car
 // knocks them down, they lie still for a moment, get up unhurt and walk on.
+// When they hear a shot, they run away from it for a while.
 //
 // The caller passes in the surroundings, and stepWalker() returns a
 // velocity. The world (#194) turns that velocity into a Box2D body. So this
@@ -89,6 +90,26 @@ inline constexpr float kMinDodgeSeconds = 0.4F;
 // player who stands still is not a threat.
 inline constexpr float kMinThreatSpeed = 0.5F; // meters per second
 
+// --- Running away ---------------------------------------------------------------
+
+// A person who hears a shot runs away from it for this long. Each new shot
+// starts the time again.
+inline constexpr float kFleeSeconds = 8.0F;
+
+// How fast they run, on sidewalks and on crossings. It is well below
+// kPedestrianRunSpeed, so they can still catch up with their place while
+// they round a corner.
+inline constexpr float kFleeSpeed = 3.6F; // meters per second
+
+// To see where a way leads, a person looks this far along it, past the next
+// nodes too. They do not look at the far end of a link: a long street can lead
+// right past the danger and still end far behind it.
+inline constexpr float kFleeLookAhead = 10.0F; // meters
+
+// Shots this close to each other count as one danger. So a gun that fires
+// from one spot makes a person turn round once at most, not at every shot.
+inline constexpr float kSameDangerDistance = 3.0F; // meters
+
 // --- Stuck --------------------------------------------------------------------
 
 // A person who wants to walk on, but stays within kStuckDistance of one spot
@@ -141,6 +162,11 @@ struct Walker {
     // stayed near it since (see kStuckSeconds).
     Vec2 stuckAt;
     float stuckTimer = 0.0F; // seconds
+    // The danger the person runs from, and how many seconds they still run.
+    // 0 means nothing scares them. This is no state of its own: a scared
+    // person still walks, waits and crosses, only faster and somewhere else.
+    Vec2 danger;
+    float fleeTimer = 0.0F;
 };
 
 // A moving car, or the player.
@@ -155,6 +181,8 @@ struct WalkerSurroundings {
     std::span<const Threat> threats;
     bool crossingClear = true; // #198 fills this in
     bool knocked = false;      // #198 fills this in
+    // Where a shot was heard in this step. #343 fills this in.
+    std::optional<Vec2> danger = std::nullopt;
 };
 
 // The walk speed of the person with this seed: kPedestrianMinWalkSpeed plus
@@ -205,6 +233,15 @@ inline constexpr std::uint32_t kSpeedSeedMix = 0x9E3779B9U;
 // - In Walk, Cross and Return: a person who is stuck (see kStuckSeconds)
 //   turns back and walks their link the other way. One in Return walks on
 //   at once, from the side of the line where they stand.
+// - A `danger` scares the person for kFleeSeconds. Down, GetUp, Dodge and
+//   Return come first and work as above. In the other states:
+//   - They turn round if the way back leads away from the danger better.
+//   - They move at kFleeSpeed, on a crossing too.
+//   - At a node they take the link that leads farthest from the danger,
+//     with no random number. If no link leads away, as at a dead end, they
+//     stay there.
+//   - They still wait at a crossing that is not clear. But if a sidewalk or
+//     a corner there leads away, they take that one instead.
 //
 // The facing turns toward the velocity, and the walk cycle moves with the
 // distance walked (kPedestrianGait). The velocity is never faster than
