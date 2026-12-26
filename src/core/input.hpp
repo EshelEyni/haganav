@@ -2,6 +2,8 @@
 
 #include "core/math.hpp"
 
+#include <optional>
+
 namespace haganav::core {
 
 // The driving controls for one simulation step. Core reads them while the
@@ -36,6 +38,41 @@ struct InputState {
     DriveInput drive;
     // True for one step when the get in / get out key (E) is pressed.
     bool enterExit = false;
+    // True while the player wants to shoot: the left mouse button or F is down.
+    bool fire = false;
+    // The ground point the player shoots at. Only the mouse sets it. With no
+    // aim point, the gun fires the way the player faces.
+    std::optional<Vec2> aimPoint;
+    // True for one step when the buy key (B) is pressed. It is not E, because
+    // a car may stand next to a weapon spot.
+    bool buy = false;
+};
+
+// How high above the ground the player aims, in meters: about chest height.
+// The camera looks down from one point, so near the edge of the view a
+// person's chest is drawn farther out than their feet. Aiming at the ground
+// under the cursor would miss that person by up to about 1 m, in a corner.
+inline constexpr float kAimHeight = 1.0F;
+
+// Carries the input from drawn frames to simulation steps. The two do not run
+// at the same rate. On a fast screen some frames run no step at all, and after
+// a slow frame several steps run at once. So:
+// - A press in a frame with no step waits for the next step. It is not lost.
+// - A press acts in one step only, even when several steps run at once.
+// - A held control (a direction, a pedal, fire) acts in every step.
+// Use it like this: call addFrame() once per frame, then takeStep() once per step.
+class InputBuffer {
+public:
+    // Adds the controls of one drawn frame. The one-step fields (zoom,
+    // toggleFreeCamera, enterExit, buy) hold only what is new in this frame.
+    void addFrame(const InputState& frame);
+
+    // The input for the next step.
+    [[nodiscard]] InputState takeStep();
+
+private:
+    InputState held_;                   // the newest frame, without its one-step fields
+    std::optional<InputState> waiting_; // what no step has used yet
 };
 
 // Caps the length of a move vector at 1.

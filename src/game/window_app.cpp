@@ -4,6 +4,7 @@
 #include "core/car_figures.hpp"
 #include "core/fixed_timestep.hpp"
 #include "core/frame_stats.hpp"
+#include "core/hud/minimap.hpp"
 #include "core/hud/title_lines.hpp"
 #include "core/input.hpp"
 #include "core/map/city_mesh.hpp"
@@ -119,9 +120,40 @@ public:
     WindowGuard& operator=(WindowGuard&&) = delete;
 };
 
-// Reads the keyboard into an InputState. -1, 0, or +1 on each move axis.
-// The raw keys go to core as they are. Core decides how to use them.
-core::InputState readKeyboard() {
+// The camera for one drawn frame, `alpha` of the way from the previous
+// simulation step to the current one.
+Camera3D makeCamera(const core::World& world, float alpha) {
+    const core::Vec2 focus = core::lerp(world.previousCameraFocus(), world.cameraFocus(), alpha);
+    const float distance =
+        core::lerp(world.previousCameraDistance(), world.cameraDistance(), alpha);
+    const core::CameraPose pose =
+        core::computeCameraPose(focus, distance, core::kCameraPitchDegrees);
+
+    Camera3D camera{};
+    camera.position = toRaylib(pose.position);
+    camera.target = toRaylib(pose.target);
+    // The camera looks straight down, so (0, 1, 0) would point along the
+    // view. The pose gives an up vector that puts north at the top.
+    camera.up = toRaylib(pose.up);
+    camera.fovy = core::kCameraFovyDegrees;
+    camera.projection = CAMERA_PERSPECTIVE;
+    return camera;
+}
+
+// The ground point the mouse aims at: the one right under the spot at chest
+// height that the cursor covers.
+std::optional<core::Vec2> aimUnderCursor(const Camera3D& camera) {
+    const Ray ray = GetScreenToWorldRay(GetMousePosition(), camera);
+    return core::rayGroundHit({ray.position.x, ray.position.y, ray.position.z},
+                              {ray.direction.x, ray.direction.y, ray.direction.z},
+                              core::kAimHeight);
+}
+
+// Reads the keyboard and the mouse of one drawn frame into an InputState.
+// -1, 0, or +1 on each move axis. The raw keys go to core as they are. Core
+// decides how to use them. `camera` is the one the player saw when they moved
+// the mouse: the camera of the frame on screen.
+core::InputState readControls(const Camera3D& camera) {
     core::InputState input;
     const auto axis = [](int negA, int negB, int posA, int posB) {
         float value = 0.0F;
@@ -148,6 +180,22 @@ core::InputState readKeyboard() {
     // the free camera it gives the car no drive input at all. So on foot and
     // in the free camera, Space does nothing.
     input.drive.handbrake = IsKeyDown(KEY_SPACE) ? 1.0F : 0.0F;
+
+    // F fires with no aim point, for players on a trackpad. If both are down,
+    // the mouse wins, because it brings its aim point.
+    const bool mouseFire = IsMouseButtonDown(MOUSE_BUTTON_LEFT);
+    input.fire = mouseFire || IsKeyDown(KEY_F);
+    if (mouseFire) {
+        input.aimPoint = aimUnderCursor(camera);
+    }
+
+    // These act once. core::InputBuffer keeps them until the next step.
+    input.zoom = GetMouseWheelMove();
+    // F3 is the debug view key. It switches the free camera, and the debug
+    // text follows the free camera (see showDebugText()).
+    input.toggleFreeCamera = IsKeyPressed(KEY_F3);
+    input.enterExit = IsKeyPressed(KEY_E);
+    input.buy = IsKeyPressed(KEY_B);
     return input;
 }
 
@@ -266,12 +314,8 @@ int runWindowed(core::World& world, const core::CityMap* map, const core::CityPr
     core::MeshData pedestrians;
     // Their GPU buffer, with room for the most pedestrians ever drawn.
     StreamingMesh pedestrianBuffer(3 * core::kPersonTriangles * core::kMaxDrawnPedestrians);
-    float pendingZoom = 0.0F;
-    // An F3 press waits here for the next sim step, like the wheel. A frame
-    // may run no step at all, and then the press would be lost.
-    bool pendingFreeCameraToggle = false;
-    // An E press (get in or out of a car) waits the same way.
-    bool pendingEnterExit = false;
+    // A frame may run no sim step at all. A press waits here for the next one.
+    core::InputBuffer inputBuffer;
 
     // --screenshot: let the first frames settle, then save one frame and quit.
     // --bench times its frames after those warmup frames, so the shot waits.
@@ -282,53 +326,22 @@ int runWindowed(core::World& world, const core::CityMap* map, const core::CityPr
     double lastFrameEnd = 0.0; // seconds, from raylib's clock
 
     while (!WindowShouldClose()) {
-        // 1. Input: sample once per rendered frame.
-        core::InputState input = readKeyboard();
-        pendingZoom += GetMouseWheelMove();
+        // 1. Input: sample once per rendered frame. No step has run since the
+        // last frame was drawn, so this makes the same camera again.
+        inputBuffer.addFrame(readControls(makeCamera(world, static_cast<float>(timestep.alpha()))));
         if (IsKeyPressed(KEY_F2)) {
             grade.toggle();
-        }
-        // F3 is the debug view key. It switches the free camera, and the
-        // debug text follows the free camera (see showDebugText()).
-        if (IsKeyPressed(KEY_F3)) {
-            pendingFreeCameraToggle = !pendingFreeCameraToggle; // two quick presses cancel out
-        }
-        if (IsKeyPressed(KEY_E)) {
-            // Not a toggle like F3: E is a request, not a state. Two quick
-            // presses still ask for one get in (or one get out).
-            pendingEnterExit = true;
         }
 
         // 2. Simulation: zero or more fixed 60 Hz steps.
         const int steps = timestep.advance(static_cast<double>(GetFrameTime()));
         for (int i = 0; i < steps; ++i) {
-            // The wheel, F3 and E are applied once, in the first step.
-            input.zoom = pendingZoom;
-            input.toggleFreeCamera = pendingFreeCameraToggle;
-            input.enterExit = pendingEnterExit;
-            pendingZoom = 0.0F;
-            pendingFreeCameraToggle = false;
-            pendingEnterExit = false;
-            world.update(input);
+            world.update(inputBuffer.takeStep());
         }
 
         // 3. Render: interpolate between the last two sim states.
         const auto alpha = static_cast<float>(timestep.alpha());
-        const core::Vec2 focus =
-            core::lerp(world.previousCameraFocus(), world.cameraFocus(), alpha);
-        const float distance =
-            core::lerp(world.previousCameraDistance(), world.cameraDistance(), alpha);
-        const core::CameraPose pose =
-            core::computeCameraPose(focus, distance, core::kCameraPitchDegrees);
-
-        Camera3D camera{};
-        camera.position = toRaylib(pose.position);
-        camera.target = toRaylib(pose.target);
-        // The camera looks straight down, so (0, 1, 0) would point along the
-        // view. The pose gives an up vector that puts north at the top.
-        camera.up = toRaylib(pose.up);
-        camera.fovy = core::kCameraFovyDegrees;
-        camera.projection = CAMERA_PERSPECTIVE;
+        const Camera3D camera = makeCamera(world, alpha);
 
         const core::MeshData figure = core::buildPlayerFigure(world, alpha);
         const core::GroundBox view = groundInView(camera);
@@ -369,6 +382,8 @@ int runWindowed(core::World& world, const core::CityMap* map, const core::CityPr
         // Grade the world image. Everything drawn after this stays crisp.
         grade.apply();
         if (streetNames) {
+            const float distance =
+                core::lerp(world.previousCameraDistance(), world.cameraDistance(), alpha);
             streetNames->draw(camera, distance);
         }
         if (cityHud) {

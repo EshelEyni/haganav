@@ -157,6 +157,30 @@ TEST_CASE("a ray that points down hits the ground; others miss") {
     CHECK_FALSE(rayGroundHit({0, -1, 0}, {0, -1, 0})); // starts below ground
 }
 
+TEST_CASE("a ray through a point 1 m up gives the ground point right under it") {
+    // The camera at its closest zoom, over a spot far from the map's origin.
+    const Vec3 camera = groundToRender({1200, -800}, 45.0F);
+    // A chest near the corner of the view, 38 m east and 22 m north of the camera.
+    const Vec2 person{1238, -778};
+    const Vec3 chest = groundToRender(person, 1.0F);
+    const Vec3 toChest{chest.x - camera.x, chest.y - camera.y, chest.z - camera.z};
+
+    const std::optional<Vec2> aim = rayGroundHit(camera, toChest, 1.0F);
+    REQUIRE(aim);
+    CHECK(aim->x == doctest::Approx(person.x).epsilon(1e-6));
+    CHECK(aim->y == doctest::Approx(person.y).epsilon(1e-6));
+
+    // The same ray goes on past the chest. It meets the ground about 1 m
+    // farther out, so aiming at the ground would miss the person.
+    const std::optional<Vec2> ground = rayGroundHit(camera, toChest);
+    REQUIRE(ground);
+    CHECK(std::hypot(ground->x - person.x, ground->y - person.y) ==
+          doctest::Approx(1.0).epsilon(0.01));
+
+    CHECK_FALSE(rayGroundHit({0, 0.5F, 0}, {0, -1, 0}, 1.0F)); // starts below that height
+    CHECK_FALSE(rayGroundHit({0, 10, 0}, {0, 1, 0}, 20.0F));   // points up
+}
+
 TEST_CASE("the minimap arrow points the way the player faces") {
     constexpr float kPi = std::numbers::pi_v<float>;
     // Screen y grows down, so north is -y on the minimap.
