@@ -100,7 +100,8 @@ void Pedestrians::beforeStep(PhysicsWorld& physics, SpawnView view, const Blocke
         spawn(physics, ring_.inner, ring_.outer, blocked, kMaxSpawnsPerStep);
     } else {
         // The first step: fill the whole pool, from close by. Nothing has
-        // been drawn yet, so nobody sees them appear. A try can miss, for
+        // been drawn yet, so nobody sees them appear. The step after refill()
+        // does the same. A try can miss, for
         // example on a spot too close to a car, so allow a few extra tries.
         spawn(physics, kFirstFillInner, ring_.outer, blocked, kFirstFillTries);
         filled_ = true;

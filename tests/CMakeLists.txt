@@ -15,6 +15,7 @@ add_executable(haganav_tests
     test_city_map.cpp
     test_city_mesh.cpp
     test_city_props.cpp
+    test_clinic.cpp
     test_collision_map.cpp
     test_color_grade.cpp
     test_drawn_height.cpp
@@ -161,6 +162,13 @@ if(TARGET haganav)
     add_test(NAME weapon_spots_in_the_city
         COMMAND haganav_tests --no-skip "--test-case=weapon spots of the whole city")
     set_tests_properties(weapon_spots_in_the_city PROPERTIES
+        LABELS slow
+        PASS_REGULAR_EXPRESSION "test cases: +1 \\| +1 passed \\| +0 failed")
+
+    # The clinics of the real city (#349), in the same way.
+    add_test(NAME clinics_in_the_city
+        COMMAND haganav_tests --no-skip "--test-case=clinics of the whole city")
+    set_tests_properties(clinics_in_the_city PROPERTIES
         LABELS slow
         PASS_REGULAR_EXPRESSION "test cases: +1 \\| +1 passed \\| +0 failed")
 endif()

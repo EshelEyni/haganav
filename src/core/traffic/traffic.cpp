@@ -318,7 +318,8 @@ void Traffic::beforeStep(PhysicsWorld& physics, Cars& cars, SpawnView view,
         spawn(physics, cars, around, touchesSolid, ring_.inner, 1);
     } else {
         // The first step: fill the whole pool, from close by. Nothing has
-        // been drawn yet, so nobody sees the cars appear.
+        // been drawn yet, so nobody sees the cars appear. The step after
+        // refill() does the same.
         spawn(physics, cars, around, touchesSolid, kTrafficFirstFillInner, kTrafficFirstFillTries);
         filled_ = true;
     }

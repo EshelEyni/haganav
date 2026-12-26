@@ -58,6 +58,9 @@ struct HeadlessReport {
     int cash = 0;
     // The player's health at the end, 0 to 100 (see World::playerHealth()).
     float playerHealth = 0.0F;
+    // How many times the player's health ran out and they woke up at a clinic
+    // (see World::clinicVisits()).
+    std::uint64_t clinicVisits = 0;
     Vec2 finalCameraFocus;
     Vec2 finalPlayerPosition;
     std::optional<Vec2> finalCratePosition; // empty in city mode
