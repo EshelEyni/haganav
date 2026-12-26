@@ -164,10 +164,10 @@ void threatsNear(std::span<const ThreatSource> sources, Vec2 position, std::vect
     }
 }
 
-std::optional<float> hitSpeed(const CarView& car, Vec2 person, Vec2 personVelocity) {
+std::optional<float> hitSpeed(const CarView& car, Vec2 person, Vec2 personVelocity, float radius) {
     // circleTouchesBox() calls a broken value touching. Then no way out of
     // the car can be found below, and the speed is 0: no knock.
-    if (!circleTouchesBox(person, kPedestrianRadius + kKnockTouchMargin, car.box)) {
+    if (!circleTouchesBox(person, radius + kKnockTouchMargin, car.box)) {
         return std::nullopt;
     }
     // The way from the car to the person: from the car's nearest point. If
@@ -194,17 +194,18 @@ std::optional<float> hitSpeed(const CarView& car, Vec2 person, Vec2 personVeloci
     return carToward - personAway;
 }
 
-std::optional<CarHit> hardestHit(std::span<const CarView> cars, Vec2 person, Vec2 personVelocity) {
+std::optional<CarHit> hardestHit(std::span<const CarView> cars, Vec2 person, Vec2 personVelocity,
+                                 float radius) {
     std::optional<CarHit> hardest;
     for (const CarView& car : cars) {
         // A cheap test first: a car whose center is farther away than its
         // corners, plus the touch circle, cannot touch the person.
-        const float reach = lengthOf(car.box.halfSize) + kPedestrianRadius + kKnockTouchMargin;
+        const float reach = lengthOf(car.box.halfSize) + radius + kKnockTouchMargin;
         const Vec2 apart = sub(car.box.center, person);
         if (dot(apart, apart) > reach * reach) {
             continue;
         }
-        const std::optional<float> speed = hitSpeed(car, person, personVelocity);
+        const std::optional<float> speed = hitSpeed(car, person, personVelocity, radius);
         // The speed to beat: the hardest hit so far, or kKnockSpeed. A NaN
         // speed beats nothing, so it is never a hit.
         if (speed && *speed > (hardest ? hardest->speed : kKnockSpeed)) {

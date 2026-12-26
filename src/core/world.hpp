@@ -99,6 +99,13 @@ inline constexpr float kShotSolidTolerance = 0.1F;
 static_assert(kShotSolidTolerance < kWallThickness,
               "a shot through a garden wall must break the rule");
 
+// How long the player lies on the ground once their health runs out: 3 s.
+inline constexpr int kPlayerDownSteps = 3 * kSimHz;
+
+// After a car hurt the player on foot, no car hurts them again for 1 s. One
+// hit often touches the player in several steps, and it must count once.
+inline constexpr int kPlayerHitCooldownSteps = kSimHz;
+
 // What a shot hit.
 enum class ShotTarget : std::uint8_t {
     Nothing, // it flew its whole range
@@ -155,6 +162,8 @@ public:
     // and rises as it speeds up (see "The driving camera" in camera_rig.hpp).
     // In free camera the move input pans the camera. The player gets no move
     // and no drive input then, and E, B and the gun do nothing.
+    // While the player lies down (see playerDown()), only the camera's
+    // controls work.
     void update(const InputState& input);
 
     [[nodiscard]] std::uint64_t tick() const { return tick_; }
@@ -426,6 +435,25 @@ public:
     // kPushMemorySteps steps. checkInvariants() allows this extra speed.
     [[nodiscard]] float playerPushAllowance() const { return pushMemory_.speed; }
 
+    // The player's health (see health.hpp). A car that hits the player on
+    // foot faster than kKnockSpeed takes carHitDamage(), and a hard crash in a
+    // car takes crashDamage(). Nothing else hurts the player. After
+    // kHealWaitSteps with no harm it grows back slowly.
+    [[nodiscard]] const Health& playerHealth() const { return playerHealth_; }
+    // True while the player lies on the ground, because no health is left. It
+    // lasts kPlayerDownSteps steps. Then the player stands up in the same
+    // place, with full health. On foot their body stays in the world, so cars
+    // still stop for it and still push it. In a car, both pedals are down. So
+    // the car stops, and the player is still in it afterwards.
+    [[nodiscard]] bool playerDown() const { return playerDownSteps_.has_value(); }
+    // For how many steps the player has been down. std::nullopt while they are up.
+    [[nodiscard]] std::optional<int> playerDownSteps() const { return playerDownSteps_; }
+    // Replaces the player's health, or the time they have been down. The game
+    // never does this. With 0 points, the player falls at the end of the next
+    // step. Tests use them.
+    void setPlayerHealth(const Health& health) { playerHealth_ = health; }
+    void setPlayerDownSteps(std::optional<int> steps) { playerDownSteps_ = steps; }
+
     // The player's gun (see weapon.hpp). The player starts without one.
     // On foot, with the gun in hand and `fire` on, the player turns to the
     // aim point and shoots. With no aim point, or one inside the player's own
@@ -511,6 +539,14 @@ private:
     // Adds the money's invariants to `broken` (see checkInvariants()).
     void checkCash(std::vector<std::string>& broken) const;
 
+    // Adds the invariants of the player's health to `broken` (see
+    // checkInvariants()).
+    void checkPlayerHealth(std::vector<std::string>& broken) const;
+
+    // True if the keys move the player or the car. In free camera they move
+    // the camera instead, and a player who lies down can do nothing.
+    [[nodiscard]] bool playerHasControl() const { return !freeCamera_ && !playerDown(); }
+
     // Add the player's invariants to `broken`, on foot or in car `car`.
     void checkPlayerOnFoot(std::vector<std::string>& broken) const;
     void checkPlayerInCar(std::size_t car, std::vector<std::string>& broken) const;
@@ -544,7 +580,8 @@ private:
     // 2. Box2D moves them all at once.
     // 3. After it, each one reads where it went. The pedestrians check if
     //    a car knocked one of them down or killed one. A dead person stays
-    //    until removeDead(), so the traffic still sees them.
+    //    until removeDead(), so the traffic still sees them. At the end,
+    //    hurtPlayer() looks at what hit the player.
     void stepMovers(Vec2 walk, bool run, DriveInput drive);
 
     // Right after the physics step: stops each car at the pedestrians and at
@@ -601,6 +638,27 @@ private:
     // A person in the way gets hurt, and everyone near hears the shot.
     void fireShot(Vec2 direction);
 
+    // One step of the player's health, once everything has moved: it heals,
+    // the cars hurt it, and the player falls or stands up again.
+    // `cars` are the cars that moved in this step, as the pedestrians see
+    // them. `velocityBefore` is how fast the player went before the hit. On
+    // foot, it is the velocity from the last step. In a car, it is the car's
+    // velocity just before the physics step, when the pedals, the tires and
+    // the drag have done their part. So whatever Box2D changed after that is
+    // the crash.
+    //
+    // The crash is the length of that change, not how much the speed fell
+    // (#348). Both were measured with real cars. A car that hits a wall
+    // straight at 30 m/s slides off sideways at 2.2 m/s: the speed falls by
+    // 27.8, but the velocity changes by 30.1. At 45 degrees the car keeps
+    // 11.3 m/s along the wall, so the speed falls by 18.7 and the velocity
+    // changes by 27.2. A car that grazes the wall at 75 degrees changes by
+    // only 4.1, which is free. A crash is over in one step. In 19,000 random
+    // crashes, fewer than 2 in 100 had a second hard hit, such as the rear
+    // that swings into the wall. That one counts on its own.
+    // This also hurts a driver whose car is rammed from behind and gets faster.
+    void hurtPlayer(std::span<const CarView> cars, Vec2 velocityBefore);
+
     // After the last thing in a step that can hurt anyone: each person with
     // no health left leaves the street, lies in fallen_ instead, and drops
     // cash. The dead and the cash from before get one step older. It must
@@ -634,6 +692,9 @@ private:
     // per second. It is the result of approachVelocity(), before physics.
     float playerControlSpeed_ = 0.0F;
     PushMemory pushMemory_;
+    Health playerHealth_;
+    std::optional<int> playerDownSteps_; // see playerDownSteps()
+    int playerHitCooldown_ = 0;          // steps until a car can hurt the player on foot again
     Weapon weapon_;
     Mulberry32 weaponRandom_{kWeaponSeed};
     // The direction to the last aim point, and for how many more steps the

@@ -40,6 +40,7 @@ add_executable(haganav_tests
     test_plants.cpp
     test_player.cpp
     test_player_figure.cpp
+    test_player_health.cpp
     test_road_cover.cpp
     test_rooftop_props.cpp
     test_seek_route.cpp

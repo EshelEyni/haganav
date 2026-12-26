@@ -355,15 +355,18 @@ void World::update(const InputState& input) {
     cameraBaseDistance_ = applyZoom(cameraBaseDistance_, input.zoom);
 
     // In free camera the keys move the camera, so the player gets no move,
-    // no drive input and no E.
-    if (input.enterExit && !freeCamera_) {
+    // no drive input and no E. A player who lies down gets none of them either.
+    if (input.enterExit && playerHasControl()) {
         if (playerCar_) {
             getOut(*playerCar_);
         } else {
             getIn();
         }
     }
-    if (freeCamera_) {
+    if (playerDown()) {
+        // Both pedals: the car brakes to a stop, and it does not reverse.
+        stepMovers({}, false, {.throttle = 1.0F, .brake = 1.0F});
+    } else if (freeCamera_) {
         stepMovers({}, false, {});
     } else {
         stepMovers(input.move, input.run, input.drive);
@@ -371,7 +374,7 @@ void World::update(const InputState& input) {
     turnAndFire(input);
     removeDead();
     pickUpCash();
-    if (input.buy && !freeCamera_) {
+    if (input.buy && playerHasControl()) {
         buyAtSpot();
     }
 
@@ -407,6 +410,10 @@ void World::stepMovers(Vec2 walk, bool run, DriveInput drive) {
     // The list of every car with a driver in this step: the player's car,
     // and each AI car.
     std::vector<Cars::Driver> drivers;
+    // How fast the player goes before anything can hit them (see hurtPlayer()).
+    // On foot, read it before the controls change it. A player whom a car
+    // pushes along then moves at the car's speed, so the push is not a new hit.
+    Vec2 velocityBefore = physics_.velocity(player_);
     if (playerCar_) {
         drivers.push_back({.car = *playerCar_, .input = drive});
     } else {
@@ -415,14 +422,14 @@ void World::stepMovers(Vec2 walk, bool run, DriveInput drive) {
     driveTraffic(drivers);
     // Nobody drives the other cars, so each awake one gets its parking brake.
     cars_.beforeStep(physics_, kStep, drivers);
-    // The cars that move in this step, with the velocities they just got.
-    // A sleeping car stands still, so the pedestrians need only these. The
-    // test scene has no pedestrians, so it skips the work.
-    std::vector<std::size_t> moving;
-    if (pedestrians_) {
-        const std::span<const std::size_t> awake = cars_.awakeCars();
-        moving.assign(awake.begin(), awake.end());
+    if (playerCar_) {
+        velocityBefore = cars_.velocity(physics_, *playerCar_);
     }
+    // The cars that move in this step, with the velocities they just got.
+    // A sleeping car stands still, so the pedestrians and the player on foot
+    // need only these. It is a copy, because afterStep() changes the list.
+    const std::span<const std::size_t> awake = cars_.awakeCars();
+    const std::vector<std::size_t> moving(awake.begin(), awake.end());
     std::vector<CarView> carViews = viewCars(moving);
     movePedestrians(carViews);
     // A body may push the player at any moment in the step. So look for
@@ -442,12 +449,12 @@ void World::stepMovers(Vec2 walk, bool run, DriveInput drive) {
     // would look at the people after the car was moved out of the wall.
     cars_.afterStep(physics_);
     stopCarsAtPeople();
+    // Where each car went, but with the velocity it had in the step. It hit
+    // anyone at that speed. Box2D may have slowed it in the hit.
+    for (std::size_t k = 0; k < moving.size(); ++k) {
+        carViews[k].box = {cars_.position(moving[k]), kCarHalfSize, cars_.heading(moving[k])};
+    }
     if (pedestrians_) {
-        // Where each car went, but with the velocity it had in the step. It
-        // hit anyone at that speed. Box2D may have slowed it in the hit.
-        for (std::size_t k = 0; k < moving.size(); ++k) {
-            carViews[k].box = {cars_.position(moving[k]), kCarHalfSize, cars_.heading(moving[k])};
-        }
         pedestrians_->afterStep(physics_, carViews, kStep);
         // Who the moving player's car touches now. Other cars may sink into
         // them for a short while (see kPlayerHitExcuseSteps).
@@ -467,6 +474,7 @@ void World::stepMovers(Vec2 walk, bool run, DriveInput drive) {
     } else {
         walkPlayer(pushBefore);
     }
+    hurtPlayer(carViews, velocityBefore);
 }
 
 void World::stopCarsAtPeople() {
@@ -1020,6 +1028,7 @@ std::vector<std::string> World::checkInvariants() const {
         broken.emplace_back(*problem);
     }
     checkCash(broken);
+    checkPlayerHealth(broken);
     // Test scene: every building plus four walls plus the crate.
     // City: one static body holds every solid shape, and one body for each
     // pedestrian slot.

@@ -56,6 +56,8 @@ struct HeadlessReport {
     std::uint64_t killsByAiCars = 0;
     // The player's cash at the end, in shekels (see World::cash()).
     int cash = 0;
+    // The player's health at the end, 0 to 100 (see World::playerHealth()).
+    float playerHealth = 0.0F;
     Vec2 finalCameraFocus;
     Vec2 finalPlayerPosition;
     std::optional<Vec2> finalCratePosition; // empty in city mode

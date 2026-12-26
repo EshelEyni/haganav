@@ -44,8 +44,8 @@ float carHitDamage(float speed) {
     return damageAbove(speed, kKnockSpeed, kCarHitDamagePerSpeed);
 }
 
-float crashDamage(float speedLost) {
-    return damageAbove(speedLost, kCrashFreeSpeed, kCrashDamagePerSpeed);
+float crashDamage(float velocityChange) {
+    return damageAbove(velocityChange, kCrashFreeSpeed, kCrashDamagePerSpeed);
 }
 
 } // namespace haganav::core
