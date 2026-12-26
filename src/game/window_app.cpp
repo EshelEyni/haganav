@@ -76,6 +76,17 @@ void drawTitleLines(const core::TitleLines& lines, bool besidePlate) {
     drawLine(lines.hint, top + kLineStep);
 }
 
+// The debug view is one mode: the free camera and the debug text (the title
+// line, the controls hint and the frame counter) go on and off together. So
+// the text has no on/off flag of its own. It asks the world about the free
+// camera, and the two can never disagree.
+// A screenshot never shows the text, not even with --look-at, which uses the
+// free camera. The tick and the frame rate change from run to run, so they
+// would make two shots of the same place differ.
+bool showDebugText(const core::World& world, bool screenshotMode) {
+    return world.freeCamera() && !screenshotMode;
+}
+
 // RAII guard for the raylib window. The constructor opens it and the
 // destructor closes it, so every way out of runWindowed() closes the window.
 class WindowGuard {
@@ -277,7 +288,8 @@ int runWindowed(core::World& world, const core::CityMap* map, const core::CityPr
         if (IsKeyPressed(KEY_F2)) {
             grade.toggle();
         }
-        // F3 is the debug view key. For now it switches the free camera.
+        // F3 is the debug view key. It switches the free camera, and the
+        // debug text follows the free camera (see showDebugText()).
         if (IsKeyPressed(KEY_F3)) {
             pendingFreeCameraToggle = !pendingFreeCameraToggle; // two quick presses cancel out
         }
@@ -368,12 +380,14 @@ int runWindowed(core::World& world, const core::CityMap* map, const core::CityPr
             cityHud->draw(camera, player, facing);
         }
 
-        const std::string place = map != nullptr ? map->city.name : std::string("test scene");
-        drawTitleLines(core::makeTitleLines(place, world.tick()), cityHud.has_value());
         if (map != nullptr) {
             drawAttribution(map->attribution, font ? &*font : nullptr);
         }
-        DrawFPS(GetScreenWidth() - 100, 12);
+        if (showDebugText(world, screenshotMode)) {
+            const std::string place = map != nullptr ? map->city.name : std::string("test scene");
+            drawTitleLines(core::makeTitleLines(place, world.tick()), cityHud.has_value());
+            DrawFPS(GetScreenWidth() - 100, 12);
+        }
 
         ++framesDrawn;
         if (screenshotMode && framesDrawn == shotFrame) {

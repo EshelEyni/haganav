@@ -171,6 +171,11 @@ public:
     // its id. Tests use it to check a body, or to break a car on purpose.
     [[nodiscard]] b2BodyId body(std::size_t i) const { return cars_.at(i).body; }
 
+    // The other way round: the index of the car with this body, active or
+    // not. std::nullopt for any other body (a person, a wall), and for a body
+    // of another physics world. A shot asks it what it hit.
+    [[nodiscard]] std::optional<std::size_t> indexOf(b2BodyId body) const;
+
     // An active car's body must be on, and an inactive car's body must be
     // off. Returns the broken rule for car `i`, or std::nullopt if its body
     // agrees. World::checkInvariants() reports it.
@@ -369,9 +374,6 @@ private:
         // it is skipped.
         bool driven = false;
     };
-
-    // The car with this body, or nullopt for another body (the player).
-    [[nodiscard]] std::optional<std::size_t> indexOf(b2BodyId body) const;
 
     // Reads a new car's place from its body and adds the car to the list.
     // add() and addTrafficPool() both end with it.
