@@ -367,6 +367,7 @@ void World::update(const InputState& input) {
     }
     turnAndFire(input);
     removeDead();
+    pickUpCash();
 
     // The driven car's velocity after the step. On foot and in free camera
     // it counts as zero. The camera then aims right at the player, and the
@@ -1009,6 +1010,7 @@ std::vector<std::string> World::checkInvariants() const {
             fallenProblem(fallen_.all(), areaMin_, areaMax_)) {
         broken.emplace_back(*problem);
     }
+    checkCash(broken);
     // Test scene: every building plus four walls plus the crate.
     // City: one static body holds every solid shape, and one body for each
     // pedestrian slot.

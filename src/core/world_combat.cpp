@@ -1,9 +1,10 @@
-// The part of World that deals with the gun and the people it hits. A class
-// may spread its functions over several .cpp files. The header still lists
-// them all, and the linker puts them together. world.cpp was long enough
-// already.
+// The part of World that deals with the gun, the people it hits and the cash
+// they drop. A class may spread its functions over several .cpp files. The
+// header still lists them all, and the linker puts them together. world.cpp
+// was long enough already.
 
 #include "core/collision_map.hpp"
+#include "core/combat/cash.hpp"
 #include "core/combat/fallen.hpp"
 #include "core/combat/health.hpp"
 #include "core/combat/weapon.hpp"
@@ -167,9 +168,10 @@ void World::fireShot(Vec2 direction) {
 }
 
 void World::removeDead() {
-    // First the ones who lay there before. So a new one always lies there for
-    // at least one step.
+    // First the ones who lay there before, and the cash from before. So the
+    // new ones do not lose the first step of their time.
     fallen_.step(cameraFocus_, viewRadius(cameraDistance_) + kFallenViewMargin);
+    cashDrops_.step();
     if (!pedestrians_) {
         return; // the test scene has no pedestrians
     }
@@ -181,7 +183,14 @@ void World::removeDead() {
                      .facing = pedestrians_->facing(i),
                      .look = pedestrians_->look(i),
                      .age = stepsFallen(pedestrians_->down(i))});
+        cashDrops_.add(pedestrians_->position(i), dropAmount(cashRandom_));
         pedestrians_->kill(physics_, i);
+    }
+}
+
+void World::pickUpCash() {
+    if (!playerCar_) {
+        pickUp(wallet_, cashDrops_.takeNear(playerPosition_, kCashReach));
     }
 }
 
@@ -227,6 +236,19 @@ void World::checkGun(std::vector<std::string>& broken) const {
     });
     if (anyThrough) {
         broken.emplace_back("a shot goes through a solid");
+    }
+}
+
+void World::checkCash(std::vector<std::string>& broken) const {
+    if (!addsUp(wallet_)) {
+        broken.emplace_back("the cash does not add up");
+    }
+    // People stand clear of walls, so the place where one died is free, and
+    // the player can walk there. The radius 0 asks only about the center.
+    const bool inSolid = std::ranges::any_of(
+        cashDrops(), [&](const CashDrop& drop) { return touchesSolid(drop.position, 0.0F); });
+    if (inSolid || !dropsInArea(cashDrops(), areaMin_, areaMax_)) {
+        broken.emplace_back("dropped cash is out of reach");
     }
 }
 
