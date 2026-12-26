@@ -35,6 +35,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace haganav::game {
@@ -64,9 +65,9 @@ Vector3 toRaylib(core::Vec3 v) {
     return Vector3{v.x, v.y, v.z};
 }
 
-// Draws the debug text: the frame counter, the title line and the controls hint.
-// In a city the street plate holds the top-left corner, so both lines hug
-// the right edge, under the frame counter. They are two short lines because
+// Draws the debug text: the frame counter, the title line and the controls hints.
+// In a city the street plate holds the top-left corner, so all the lines hug
+// the right edge, under the frame counter. They are short lines because
 // one long line reached back under the plate (issue #126).
 // The cash is in the top-right corner. It stays there in the debug view, and
 // all the debug text goes below it.
@@ -76,16 +77,24 @@ void drawDebugText(const core::TitleLines& lines, bool withHud) {
     constexpr int kLineStep = 24; // from one line's top to the next one's
     constexpr int kFpsStep = 28;  // from the frame counter's top to the title's
 
-    const auto drawLine = [withHud](const std::string& text, int y) {
+    int y = kMargin; // the top of the next line
+    // raylib wants a C string, which ends with a zero byte. A string_view does
+    // not promise that byte, so the text becomes a std::string first.
+    const auto drawLine = [withHud, &y](const std::string& text) {
         const int x =
             withHud ? GetScreenWidth() - MeasureText(text.c_str(), kFontSize) - kMargin : kMargin;
         DrawText(text.c_str(), x, y, kFontSize, kHudText);
+        y += kLineStep;
     };
     const int fpsTop = withHud ? static_cast<int>(core::kCashBottom * hudScale()) : kMargin;
     DrawFPS(GetScreenWidth() - 100, fpsTop);
-    const int top = withHud ? fpsTop + kFpsStep : kMargin;
-    drawLine(lines.title, top);
-    drawLine(lines.hint, top + kLineStep);
+    if (withHud) {
+        y = fpsTop + kFpsStep;
+    }
+    drawLine(lines.title);
+    for (const std::string_view hint : lines.hints) {
+        drawLine(std::string(hint));
+    }
 }
 
 // Covers the whole window with the dark of the clinic screen, `amount` of the
@@ -97,7 +106,7 @@ void drawDarkness(float amount) {
 }
 
 // The debug view is one mode: the free camera and the debug text (the title
-// line, the controls hint and the frame counter) go on and off together. So
+// line, the controls hints and the frame counter) go on and off together. So
 // the text has no on/off flag of its own. It asks the world about the free
 // camera, and the two can never disagree.
 // A screenshot never shows the text, not even with --look-at, which uses the

@@ -1,4 +1,5 @@
 #include "core/camera_rig.hpp"
+#include "core/combat/weapon.hpp"
 #include "core/options.hpp"
 
 #include <doctest/doctest.h>
@@ -215,5 +216,8 @@ TEST_CASE("--armed is parsed and is in the help text") {
     const auto result = parse({"--armed", "--test-scene"});
     REQUIRE(result.options);
     CHECK(result.options->armed);
-    CHECK(haganav::core::usageText().find("--armed") != std::string_view::npos);
+    // If the ammo cap changes, this line reminds us to fix the help text.
+    const std::string_view help = haganav::core::usageText();
+    CHECK(help.find("--armed") != std::string_view::npos);
+    CHECK(help.find(std::format("({} shots)", haganav::core::kMaxAmmo)) != std::string_view::npos);
 }

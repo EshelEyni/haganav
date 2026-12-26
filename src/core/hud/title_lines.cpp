@@ -10,9 +10,10 @@ namespace haganav::core {
 TitleLines makeTitleLines(std::string_view place, std::uint64_t tick) {
     return TitleLines{
         .title = std::format("Haganav - {}   tick {}", place, tick),
-        // New controls go here. Keep the line under kTitleLineMaxChars, or
-        // start a third line, so it never runs under the plate.
-        .hint = "WASD walk, Shift run, E get in/out, Space handbrake, wheel zoom, F2 tint, F3 cam",
+        // New controls go here. Keep each line under kTitleLineMaxChars, or
+        // add another line, so none ever runs under the plate.
+        .hints = {"WASD or arrows walk and drive, Shift run, E get in/out, Space handbrake",
+                  "Click or F fire, B buy, wheel zoom, F2 color grade, F3 debug view, Esc quit"},
     };
 }
 

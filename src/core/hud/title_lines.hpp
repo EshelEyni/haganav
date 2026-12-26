@@ -1,10 +1,11 @@
 #pragma once
 
-// The plain text in the window's corner: a title line and a controls hint.
+// The plain text in the window's corner: a title line and the controls hints.
 // The game shows it only in the debug view (F3).
-// They used to be one long line. At 1280 x 800 that line reached back under
-// the street-name plate (issue #126). Two short lines stay clear of it.
+// It used to be one long line. At 1280 x 800 that line reached back under
+// the street-name plate (issue #126). Short lines stay clear of it.
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -13,8 +14,8 @@
 namespace haganav::core {
 
 struct TitleLines {
-    std::string title; // the game, the place and the sim tick
-    std::string hint;  // the keys the player can press
+    std::string title;                     // the game, the place and the sim tick
+    std::array<std::string_view, 2> hints; // the keys the player can press, line by line
 };
 
 // The longest line, in characters, that still fits beside the plate.
