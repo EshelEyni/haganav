@@ -547,3 +547,71 @@ TEST_CASE("at a corner tighter than its wheel can make, the car slows down and k
     CHECK(worstErrorAfter < 0.3F);
     checkDrivingRules(car);
 }
+
+TEST_CASE("secondsAlongPath counts with the engine, the speed caps and the brake") {
+    std::vector<PathPoint> street = startPath({0.0F, 0.0F}, kCitySpeed);
+    lineTo(street, {60.0F, 0.0F}, kCitySpeed);
+    const std::vector<float> stations = pathStations(street);
+    const PathRange stretch{.from = 10.0F, .to = 40.0F};
+
+    // At the cap already: 30 m at 13.9 m/s.
+    const float cruising = secondsAlongPath(street, stations, stretch, kCitySpeed);
+    CHECK(cruising == doctest::Approx(30.0F / kCitySpeed).epsilon(0.01));
+    // From a stop it takes longer, but far less than at a crawl.
+    const float fromStop = secondsAlongPath(street, stations, stretch, 0.0F);
+    CHECK(fromStop > cruising + 0.4F);
+    CHECK(fromStop < 3.5F);
+
+    // A ring with a cap of 5 m/s holds the car to that speed.
+    std::vector<PathPoint> ring = startPath({0.0F, 0.0F}, 5.0F);
+    lineTo(ring, {60.0F, 0.0F}, 5.0F);
+    CHECK(secondsAlongPath(ring, pathStations(ring), stretch, 5.0F) ==
+          doctest::Approx(6.0F).epsilon(0.01));
+    // A car that comes to it too fast brakes first. So it is there sooner
+    // than one that drives at the cap, but it does not slow down at once.
+    const float tooFast = secondsAlongPath(ring, pathStations(ring), stretch, kCitySpeed);
+    CHECK(tooFast < 4.5F);
+    CHECK(tooFast > cruising);
+
+    // A lower cap at the end of the stretch slows the car down before it.
+    std::vector<PathPoint> toRing = startPath({0.0F, 0.0F}, kCitySpeed);
+    lineTo(toRing, {40.0F, 0.0F}, kCitySpeed);
+    lineTo(toRing, {60.0F, 0.0F}, 5.0F);
+    CHECK(secondsAlongPath(toRing, pathStations(toRing), stretch, kCitySpeed) > cruising + 0.4F);
+}
+
+TEST_CASE("a car that drives its path is never much sooner than secondsAlongPath says") {
+    // A straight street, then a slow part. The car starts from a stop.
+    std::vector<PathPoint> path = startPath({0.0F, 0.0F}, kCitySpeed);
+    lineTo(path, {30.0F, 0.0F}, kCitySpeed);
+    lineTo(path, {60.0F, 0.0F}, 5.0F);
+    const float guess =
+        secondsAlongPath(path, pathStations(path), {.from = 0.0F, .to = 45.0F}, 0.0F);
+    AiCar car({0.0F, 0.0F}, 0.0F, 0.0F);
+    int steps = 0;
+    while (car.position.x < 45.0F && steps < stepsFor(30.0F)) {
+        car.step(path);
+        ++steps;
+    }
+    const float real = static_cast<float>(steps) * kStep;
+    CAPTURE(guess);
+    CAPTURE(real);
+    CHECK(real > guess - 0.2F);
+    CHECK(real < guess + 2.0F);
+}
+
+TEST_CASE("secondsAlongPath gives 0 for an empty stretch, and NaN for bad input") {
+    std::vector<PathPoint> path = startPath({0.0F, 0.0F}, kCitySpeed);
+    lineTo(path, {20.0F, 0.0F}, kCitySpeed);
+    const std::vector<float> stations = pathStations(path);
+    CHECK(secondsAlongPath(path, stations, {.from = 5.0F, .to = 5.0F}, 3.0F) == 0.0F);
+    CHECK(secondsAlongPath(path, stations, {.from = 5.0F, .to = 2.0F}, 3.0F) == 0.0F);
+    // Only the 20 m of the path count.
+    CHECK(secondsAlongPath(path, stations, {.from = -1e30F, .to = 1e30F}, 3.0F) ==
+          secondsAlongPath(path, stations, {.from = 0.0F, .to = 20.0F}, 3.0F));
+    CHECK(secondsAlongPath(path, stations, {.from = 1e30F, .to = 2e30F}, 3.0F) == 0.0F);
+    CHECK(std::isnan(secondsAlongPath({}, {}, {.from = 0.0F, .to = 5.0F}, 3.0F)));
+    CHECK(std::isnan(secondsAlongPath(path, {}, {.from = 0.0F, .to = 5.0F}, 3.0F)));
+    CHECK(std::isnan(secondsAlongPath(path, stations, {}, 3.0F)));
+    CHECK(std::isnan(secondsAlongPath(path, stations, {.from = 0.0F, .to = 5.0F}, kNaN)));
+}
