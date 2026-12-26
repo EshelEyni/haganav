@@ -38,8 +38,10 @@ inline constexpr float kMaxPedestrianViewHeight = 300.0F;
 // from the feet back to the top of the head, and it is as wide as the body
 // without the arms: 0.41 m in the person mesh. The arms may still reach a
 // few centimeters into a wall, as a standing figure's do.
-inline constexpr float kLyingLength = kPersonHeight * kPedestrianFigureScale;     // about 2.3 m
-inline constexpr float kLyingHalfWidth = (0.41F / 2.0F) * kPedestrianFigureScale; // about 0.27 m
+inline constexpr float kPersonBodyHalfWidth = 0.41F / 2.0F;                   // in the person mesh
+inline constexpr float kLyingLength = kPersonHeight * kPedestrianFigureScale; // about 2.3 m
+inline constexpr float kLyingHalfWidth =
+    kPersonBodyHalfWidth * kPedestrianFigureScale; // about 0.27 m
 
 // A drawn person fits in a square this far around its feet, in meters:
 // standing, falling or lying, at any facing.
@@ -51,8 +53,10 @@ inline constexpr float kPedestrianFigureReach = 2.5F;
 // The strip of ground under a person at `feet`, turned to `facing`, who has
 // fallen `down` of the way (0 standing, 1 lying flat). The figure tips
 // backward, so the strip runs back from the feet, away from `facing`. Its
-// length grows with the fall, up to kLyingLength.
-[[nodiscard]] TurnedBox fallStrip(Vec2 feet, float facing, float down);
+// length grows with the fall, up to kLyingLength. That is for a pedestrian.
+// Pass another `scale` for a figure that is drawn at another size.
+[[nodiscard]] TurnedBox fallStrip(Vec2 feet, float facing, float down,
+                                  float scale = kPedestrianFigureScale);
 
 // A person knocked down next to a wall would lie with the head inside the
 // building. This changes the pose so the figure stays clear of `solids`:
@@ -61,8 +65,10 @@ inline constexpr float kPedestrianFigureReach = 2.5F;
 //   strip is clear wins. The figure turns that way as it falls, and turns
 //   back as it gets up, in step with `down`.
 // - If no way is clear, the person only tips as far as fits.
-// A standing person (down 0) comes back unchanged.
-[[nodiscard]] PedestrianPose keepFallClear(const PedestrianPose& pose, const CollisionMap& solids);
+// A standing person (down 0) comes back unchanged. `scale` is the size of the
+// figure, as in fallStrip(). The player is bigger, so they need more room.
+[[nodiscard]] PedestrianPose keepFallClear(const PedestrianPose& pose, const CollisionMap& solids,
+                                           float scale = kPedestrianFigureScale);
 
 // How long the stain under a dead person grows, in seconds. It starts when
 // the person lies flat. So it never shows under someone who still stands.

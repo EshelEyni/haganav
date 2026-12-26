@@ -233,8 +233,8 @@ void World::wakeAtClinic() {
     // speed of the player's car.
     placeCamera(playerPosition_, cameraBaseDistance_);
     // The people and the AI cars live around the camera, so the streets here
-    // are empty. Fill them at once. The clinic screen (#353) will be dark in
-    // this step, so nobody will see the people appear.
+    // are empty. Fill them at once. The view is dark in this step (see
+    // clinicDarkness()), so nobody sees the people appear.
     if (pedestrians_) {
         pedestrians_->refill();
     }

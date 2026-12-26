@@ -21,6 +21,12 @@ namespace haganav::core {
 // simulation step to the current one (0 to 1, from FixedTimestep::alpha()).
 // The player holds the gun, if they have one. While the player drives, the
 // mesh is empty: the player sits inside the car.
+//
+// While World::playerDown() is on, the player falls flat on their back, as a
+// person whom a car knocks down does. The gun is not drawn then: a lying
+// person does not hold it out in front. There is no stain, because the player
+// does not die. Next to a wall the figure turns, so it stays out of the wall
+// (see keepFallClear()).
 [[nodiscard]] MeshData buildPlayerFigure(const World& world, float alpha);
 
 } // namespace haganav::core

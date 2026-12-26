@@ -6,6 +6,7 @@
 #include "core/car_figures.hpp"
 #include "core/fixed_timestep.hpp"
 #include "core/frame_stats.hpp"
+#include "core/hud/clinic_notice.hpp"
 #include "core/hud/minimap.hpp"
 #include "core/hud/status_panel.hpp"
 #include "core/hud/title_lines.hpp"
@@ -47,6 +48,7 @@ constexpr Color kWall{120, 104, 86, 255};
 constexpr Color kCrate{232, 120, 52, 255};
 constexpr Color kOutline{40, 36, 44, 255};
 constexpr Color kHudText{240, 232, 214, 255};
+constexpr Color kDark{0x14, 0x10, 0x18, 255}; // the dark view at the clinic
 constexpr std::array<Color, 4> kBuildingPalette{{
     {94, 140, 136, 255},  // weathered teal
     {196, 120, 92, 255},  // terracotta
@@ -84,6 +86,14 @@ void drawDebugText(const core::TitleLines& lines, bool withHud) {
     const int top = withHud ? fpsTop + kFpsStep : kMargin;
     drawLine(lines.title, top);
     drawLine(lines.hint, top + kLineStep);
+}
+
+// Covers the whole window with the dark of the clinic screen, `amount` of the
+// way: 0 leaves it clear, 1 hides all that was drawn before.
+void drawDarkness(float amount) {
+    if (amount > 0.0F) {
+        DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), ColorAlpha(kDark, amount));
+    }
 }
 
 // The debug view is one mode: the free camera and the debug text (the title
@@ -445,6 +455,14 @@ int runWindowed(core::World& world, const core::CityMap* map, const core::CityPr
             showArrowCursor(!(status.aimMark && cursor));
         }
 
+        // The dark covers the HUD too, because the minimap and the street name
+        // also jump to the clinic. The notice goes on top of it, and so does
+        // the map credit, which must always be visible.
+        drawDarkness(core::clinicDarkness(world));
+        const std::optional<core::ClinicNotice> notice = core::clinicNotice(world);
+        if (cityHud && notice) {
+            cityHud->drawClinicNotice(*notice);
+        }
         if (map != nullptr) {
             drawAttribution(map->attribution, font ? &*font : nullptr);
         }
