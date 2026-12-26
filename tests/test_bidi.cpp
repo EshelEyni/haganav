@@ -89,6 +89,13 @@ TEST_CASE("a sign that touches a number stays with it") {
     CHECK(toVisualOrder(std::u32string_view(U"Hi אב ₪1,500 גד")) == U"Hi דג ₪1,500 בא");
 }
 
+TEST_CASE("a dash between two signs does not join the numbers") {
+    // Read from the right: alef-bet, then 5%, then 10%. The dash touches the
+    // signs, not two digits, so 5% and 10% stay two separate numbers.
+    // This fails if the signs join their numbers before the separators do.
+    CHECK(toVisualOrder(std::u32string_view(U"אב 5%-10%")) == U"10%-5% בא");
+}
+
 TEST_CASE("a sign with a space before it follows the text around it") {
     // Read from the right: alef-bet, then 1,500, then the shekel sign.
     CHECK(toVisualOrder(std::u32string_view(U"אב 1,500 ₪")) == U"₪ 1,500 בא");

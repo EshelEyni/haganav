@@ -256,7 +256,9 @@ std::u32string toVisualOrder(std::u32string_view logical) {
     // is part of the number (Unicode rule W5). Without this, "50%" inside
     // Hebrew would draw as "%50". In "1,500 ₪" the space keeps the two
     // apart, so there the sign follows the text around it.
-    // This must come after step 1. Otherwise "1,500" would not be whole yet.
+    // This must come after step 1, which joins a separator only between two
+    // digits. If the signs counted as numbers already, the dash in "5%-10%"
+    // would join too, and the two numbers would trade places.
     std::size_t t = 0;
     while (t < n) {
         if (!isNumberTerminator(logical[t])) {
