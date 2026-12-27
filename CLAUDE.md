@@ -79,7 +79,7 @@ build/mac-debug/haganav --headless --frames 600
 
 Each test file is its own CTest entry, on every system. So `--parallel 4` runs four files at once.
 Without it, `mac-debug` takes about 6 minutes, and `mac-release` about 30 s.
-To run one file, name it: `ctest --preset mac-debug -R test_cash`.
+To run one file, name it: `ctest --preset mac-debug -R 'test_cash$'`. Without the `$`, it also runs `test_cash_spot`.
 Three slow files are split into parts, by the `parts_of_` lists in `tests/CMakeLists.txt`.
 Tests with the label `slow` read the whole city. The `debug` and `mac-debug` presets skip them.
 
@@ -95,7 +95,7 @@ Game controls (keep this list in step with `src/game/window_app.cpp` and the REA
 - In a car, hold `Space` for the handbrake. In a fast turn the rear slides out, and the car drifts. Let go, and the tires grip again.
 - On foot with the gun, the left mouse button shoots at the cursor, and `F` shoots the way the player faces. Hold either one to keep firing.
   A quick click still counts for up to 0.5 s (`kClickMemorySteps`), while the player turns or the gun waits for its next shot.
-  An aim ring replaces the arrow cursor while the player holds the gun on foot.
+  In a city, an aim ring replaces the arrow cursor while the player holds the gun on foot.
 - On foot, `B` buys the gun or ammo at a weapon spot (within 1 m).
 - To pick up cash, walk over it. It needs no key.
 - The mouse wheel zooms.
@@ -201,6 +201,7 @@ A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` ru
 - In a city, AI cars and pedestrians live in a ring around the camera focus (`spawn_ring.hpp`).
   At most `kMaxTrafficCars` (40) and `kMaxPedestrians` (60) are active. They appear out of view, and they leave far away.
   Only the first step, and the step in which the player wakes up at a clinic, also fill the streets in view (`refill()`).
+  In the free camera, the wake-up fills nothing, because the camera stays where it is.
   The seeds are fixed (`kTrafficSeed`, `kPedestrianSeed`). The gun, the cash and the weapon spots have their own seeds
   (`kWeaponSeed`, `kCashSeed`, `kWeaponSpotSeed`). So a shot or a drop takes no random number from the people or the traffic.
   A run still changes once somebody runs away or dies.
@@ -281,7 +282,7 @@ A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` ru
   - Stop, 3 s: both pedals, and E. The game lets the player out once the car is slower than `kMaxExitSpeed` (2 m/s).
   - Shoot, 6 s: stand still, fire for 1 s, rest for 0.5 s, four times. Aim at the closest person within `kScriptAimReach` (35 m)
     with a free line. With nobody there, fire the way the player faces. A player still in the car does the same as in "Stop".
-    The script cannot get a gun. So when this part starts, `runHeadless()` gives the gun and 60 shots to a player with fewer than 60 shots.
+    The script never buys a gun. So when this part starts, `runHeadless()` gives the gun and 60 shots to a player with fewer than 60 shots.
   The script only reads the world (is the player in a car, where are the cars and the people, what is in the way). So it stays deterministic.
   CI runs 3600 frames (60 s), so every CI run does one full cycle.
   After every step, headless mode checks the player on foot:
@@ -358,7 +359,7 @@ A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` ru
     Box2D stops the shot, but the `CollisionMap` measures it. So two separate systems must agree.
   - The cash is never below 0. It is the start cash, plus what was picked up, minus what was spent and what the clinic took
     ("the cash does not add up").
-  - At most 30 drops of cash lie on the ground, and none has its center inside a solid ("dropped cash is out of reach").
+  - At most 30 drops of cash lie on the ground, and none has its center inside a solid or outside the play area ("dropped cash is out of reach").
   - The player's health is from 0 to 100 ("player health is out of range"),
     and the player lies down for at most 3 s ("the player lies down too long").
   - In the step of the move to a clinic, the player is clear of solids, cars and people ("player woke up in a solid").
@@ -519,4 +520,5 @@ Every rendering change follows `docs/art-direction.md`.
 - Steps: download OSM data from Overpass → project lat/lon to local meters → write a game map file to `data/`.
 - The map file holds: roads with width by highway type, building footprints with estimated heights, land use, a road graph for AI traffic and police, Hebrew street names, and the clinics and hospitals (`places`).
 - `python -m mapgen --city rosh-haayin --places-only` (run it in `tools/`) updates only the clinics and hospitals of an existing map file. The roads and buildings stay as they are.
+  It uses the download in `tools/.cache/` again if there is one. Add `--refresh` to get new data.
 - Cache raw downloads in `tools/.cache/` (git-ignored). Be polite to Overpass: one request per city, with a timeout.
