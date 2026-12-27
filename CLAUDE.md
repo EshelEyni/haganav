@@ -37,7 +37,7 @@ Every agent in this repo follows this file. Read it fully before you start work.
 
 | Folder | What goes there |
 | --- | --- |
-| `src/core/` | Pure game logic. **No raylib.** Box2D is allowed. Everything here is unit-testable. `traffic/` holds the AI cars, and `people/` the pedestrians. |
+| `src/core/` | Pure game logic. **No raylib.** Box2D is allowed. Everything here is unit-testable. `traffic/` holds the AI cars, `people/` the pedestrians, and `combat/` the rules for the gun, health, cash, weapon spots and clinics. The code of `World` that uses those rules is in `world_combat.cpp`. |
 | `src/game/` | The raylib layer: window, input, drawing. Keep it thin. |
 | `src/main.cpp` | Entry point. Parses options, then runs windowed or headless. |
 | `tests/` | doctest unit tests for `src/core/`. |
@@ -73,9 +73,15 @@ On macOS, use the `mac-` presets in any shell (see README.md for the setup):
 ```
 cmake --preset mac-debug
 cmake --build --preset mac-debug
-ctest --preset mac-debug         # about 5 minutes; mac-release takes about 30 s
+ctest --preset mac-debug --parallel 4   # about 100 s; mac-release takes about 10 s
 build/mac-debug/haganav --headless --frames 600
 ```
+
+Each test file is its own CTest entry, on every system. So `--parallel 4` runs four files at once.
+Without it, `mac-debug` takes about 6 minutes, and `mac-release` about 30 s.
+To run one file, name it: `ctest --preset mac-debug -R test_cash`.
+Three slow files are split into parts, by the `parts_of_` lists in `tests/CMakeLists.txt`.
+Tests with the label `slow` read the whole city. The `debug` and `mac-debug` presets skip them.
 
 The same run ends a little differently on Windows and on a Mac. The likely cause is rounding in their math libraries.
 A debug and a release build on a Mac also differ. So compare "before" and "after" runs only on one machine and one preset.
@@ -87,9 +93,15 @@ Game controls (keep this list in step with `src/game/window_app.cpp` and the REA
 - `E` gets into a car next to the player, but never into a car that an AI drives. In a car, `E` gets out, but only below 2 m/s.
 - In a car, `W` or `Up` is the gas. `S` or `Down` brakes, and then reverses. `A`/`D` or `Left`/`Right` steer.
 - In a car, hold `Space` for the handbrake. In a fast turn the rear slides out, and the car drifts. Let go, and the tires grip again.
+- On foot with the gun, the left mouse button shoots at the cursor, and `F` shoots the way the player faces. Hold either one to keep firing.
+  A quick click still counts for up to 0.5 s (`kClickMemorySteps`), while the player turns or the gun waits for its next shot.
+  An aim ring replaces the arrow cursor while the player holds the gun on foot.
+- On foot, `B` buys the gun or ammo at a weapon spot (within 1 m).
+- To pick up cash, walk over it. It needs no key.
 - The mouse wheel zooms.
 - `F2` turns the color grade on or off.
-- `F3` turns the free camera on or off. In the free camera, `WASD` and the arrows pan the camera, and the player stands still. `E` does nothing, and a car gets no gas, steering or handbrake.
+- `F3` turns the debug view on or off. That is the free camera and the debug text together: the frame rate, the tick count and a list of keys.
+  In the free camera, `WASD` and the arrows pan the camera, and the player stands still. `E`, `B` and the gun do nothing, and a car gets no gas, steering or handbrake.
 - `Esc` quits.
 
 Agents place the player, take screenshots, and measure frame times with these options:
@@ -97,7 +109,9 @@ Agents place the player, take screenshots, and measure frame times with these op
 - `--player-at X,Y` starts the player at a ground point, in map meters (x east, y north).
   If that spot is inside a solid, the player starts at the closest free spot, and the game prints a note.
   Without it, a city starts the player on a sidewalk near its center.
+- `--armed` starts the player with the gun and full ammo (300 shots). Without it, the player must buy the gun.
 - `--screenshot PATH` opens a hidden, unfocused window, saves one frame as a PNG, and quits.
+  It never shows the debug text or the aim ring, not even with `--look-at`.
 - `--look-at X,Y` starts in the free camera, over a ground point in map meters. The camera does not follow the player then.
 - `--camera-height H` starts the camera H meters up. The zoom limits (45 to 1500 m) clamp it.
 - `--bench N` needs `--screenshot`. It turns vsync off and times N frames before the shot.
@@ -135,7 +149,7 @@ python tools/check_format.py --fix    # fix formatting
 python tools/run_clang_tidy.py --build-dir build/debug   # clang-tidy on src/ (CI runs this)
 ```
 
-On a Mac, run them with `.venv/bin/python` and `--build-dir build/mac-debug`. clang-tidy reports 21 problems
+On a Mac, run them with `.venv/bin/python` and `--build-dir build/mac-debug`. clang-tidy reports 20 problems
 there that CI does not, because it reads Apple's standard library. Do not add new ones.
 
 A Claude Code hook (`.claude/settings.json`) runs clang-format on every C/C++ file an agent edits.
@@ -186,7 +200,10 @@ A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` ru
 - The renderer may interpolate between the previous and current sim state.
 - In a city, AI cars and pedestrians live in a ring around the camera focus (`spawn_ring.hpp`).
   At most `kMaxTrafficCars` (40) and `kMaxPedestrians` (60) are active. They appear out of view, and they leave far away.
-  Only the first step also fills the streets in view. The seeds are fixed (`kTrafficSeed`, `kPedestrianSeed`).
+  Only the first step, and the step in which the player wakes up at a clinic, also fill the streets in view (`refill()`).
+  The seeds are fixed (`kTrafficSeed`, `kPedestrianSeed`). The gun, the cash and the weapon spots have their own seeds
+  (`kWeaponSeed`, `kCashSeed`, `kWeaponSpotSeed`). So a shot or a drop takes no random number from the people or the traffic.
+  A run still changes once somebody runs away or dies.
 - AI cars follow lanes through the road graph (`src/core/traffic/`):
   - Each car stops short of whatever is ahead of it (`gap.hpp`).
     A car that stood 15 s behind something that does not move leaves once it is out of view. So does a stranded car.
@@ -200,7 +217,8 @@ A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` ru
     A car does not wait for a committed car whose queue waits for it, if it can leave that car behind for good (#310).
     Otherwise both may stand for good. That is better than a crash. See "Queues" in `junctions.hpp`.
   - Cars take turns in the same way where two of them have no room to pass:
-    - a bend of a narrow street: a run of corners that turns more than about 15 degrees (`kBendZoneDegrees`, #255, #274).
+    - a bend of a narrow street: one corner of more than 15 degrees (`kBendZoneDegrees`), or a run of corners (#255, #274).
+      For a run, 2 degrees are taken off for each meter of its length (`kBendEasyTurn`). So a run of 10 m must turn more than 35 degrees.
       At a node, only a bend that a car can turn through both ways counts.
     - a tight stretch, where two lanes lie closer than `kTightLaneGap` (2.2 m, #275).
     - two streets that cross on a bridge (#318). The map is flat, so those cars would meet.
@@ -213,13 +231,45 @@ A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` ru
     A detour through a zone waits for its turn there (#246). A car that waits for that turn, or stands on its detour,
     for 10 s (`kDetourGiveUpSteps`) gives it up (#242). If it was on its way, it is stranded until it finds a new way.
   - Two AI cars that block each other for good untie the knot: one of them backs up (`kKnotWaitSteps` in `traffic.hpp`).
+  - Parked cars move the lanes of their street. So after a change to the map, to the parking rules or to `kCapSalt` in `parked_cars.cpp`,
+    run `haganav_tests --no-skip` with `--test-case="*through a parked car*"` and with `--test-case="AI cars drive the whole city*"`.
 - Pedestrians walk the sidewalks (`src/core/people/`). They wait at a crossing until no car is on it and none comes within 4 s.
-  They dodge fast cars and the running player. A car that hits a person faster than `kKnockSpeed` (3 m/s) knocks them down.
-  They lie for 3 s and get up unhurt. The player on foot never knocks anyone down,
-  and never gets out of a car on top of a person.
+  They dodge fast cars and the running player. A car that hits a person faster than `kCarKillSpeed` (10 m/s) kills them, whoever drives it.
+  AI cars may kill people too. That is no fault, and no check reports it.
+  From `kKnockSpeed` (3 m/s) to 10 m/s, the car knocks them down. They lie for 3 s and get up unhurt. A slower car only pushes.
+  The player on foot never knocks anyone down, and never gets out of a car on top of a person.
+- The gun (`src/core/combat/weapon.hpp`) fires 10 shots a second. A shot is a ray of 40 m (`kSmgRange`) from the player's center, not a flying bullet.
+  Buildings, garden walls, trunks, poles, the city edge, cars and people stop it. It does nothing to a car.
+  - The player turns to the aim first. A shot leaves only when they face it to within 0.2 radians (`kFireFacingSlack`).
+    There are no shots in a car or in the free camera.
+  - A person has 100 health, and a bullet takes 34 (`kBulletDamage`). So three bullets kill.
+  - People within 30 m of the shooter, or within 10 m of the hit, run away along the sidewalks for 8 s (`kFleeSeconds`).
+- A person with no health left dies at the end of the step (`World::removeDead()`):
+  - Their slot is free again, and the ring fills it out of view. That happens after the traffic ran its rules.
+    So an AI car still gets its excuse for a person whom the player's car threw into it, also if that person dies.
+  - The dead person has no body in the physics world. Nothing bumps into them, and cars drive over the spot.
+    They lie for 20 s, or until out of view. At most 20 lie there (`kMaxFallen`).
+  - They drop ₪10 to ₪40, whoever killed them. The cash lies for 60 s, at most 30 drops at once (`kMaxCashDrops`).
+    It lies 0.8 m from the feet (`kCashAside`), away from the body and never behind a wall. With no free spot, it lies at the feet.
+    The player on foot picks it up within 1 m (`kCashReach`).
+- The player starts with ₪200 (`kStartCash`). At a weapon spot, the gun with 60 shots costs ₪100, and 60 more shots cost ₪40.
+  The gun holds at most 300 shots (`kMaxAmmo`), and only a whole pack is sold.
+  There is about one spot for each 400 m square with sidewalks, and one is 10 to 30 m from the default start.
+  Two spots are never closer than 200 m. A spot is not solid. The test scene has none.
+- The player has 100 health. Only cars hurt the player:
+  - On foot, a car that hits the player takes 5 points for each m/s above 3 m/s, at most once a second.
+  - In a car, a crash takes 3 points for each m/s above 8 m/s (`crashDamage()`). A crash is measured by how much the car's velocity vector
+    changes in one physics step. The pedals, the tires and the drag have done their part before that. So the brake never hurts.
+  - After 10 s with no harm, 2 points a second come back.
+- At 0 health the player lies down for 3 s (`kPlayerDownSteps`). Only the camera's controls work then. In a car, both pedals are down, so it stops.
+  - Then, at the start of the next `update()`, the player wakes up at the closest clinic or hospital of the map (`World::wakeAtClinic()`).
+    They have full health, no gun, and 20% less cash (rounded up). A car they sat in stays where it is.
+    If the map has none, they wake up at the default start.
+  - The view goes dark in the last 0.5 s before the move, and clears in the 1 s after it. A notice shows for 4 s.
+    All of this counts simulation steps (`src/core/hud/clinic_notice.hpp`).
 - Headless mode (`--headless --frames N`) runs N sim steps with no window. It must not call raylib.
   It checks world invariants and exits non-zero if any break.
-  The player follows a fixed script, `scriptedInput(frame, world)`. One cycle (`kScriptCycleFrames`) is 41 s:
+  The player follows a fixed script, `scriptedInput(frame, world)`. One cycle (`kScriptCycleFrames`) is 47 s:
   - On foot, 22 s: walk a square, run a square, then run out one way and back.
     The run out often hits a wall. Each cycle runs out a different way.
   - Seek, 6 s: run to a parked car by the shortest free way, around solids and AI cars that stand still (`nextSeekPoint()`).
@@ -229,7 +279,10 @@ A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` ru
     handbrake pulled (the car drifts), the brake (it stops, then reverses), and the gas with a hard left turn.
     The car often hits a wall. A player still on foot keeps seeking.
   - Stop, 3 s: both pedals, and E. The game lets the player out once the car is slower than `kMaxExitSpeed` (2 m/s).
-  The script only reads the world (is the player in a car, where are the cars, what is in the way). So it stays deterministic.
+  - Shoot, 6 s: stand still, fire for 1 s, rest for 0.5 s, four times. Aim at the closest person within `kScriptAimReach` (35 m)
+    with a free line. With nobody there, fire the way the player faces. A player still in the car does the same as in "Stop".
+    The script cannot get a gun. So when this part starts, `runHeadless()` gives the gun and 60 shots to a player with fewer than 60 shots.
+  The script only reads the world (is the player in a car, where are the cars and the people, what is in the way). So it stays deterministic.
   CI runs 3600 frames (60 s), so every CI run does one full cycle.
   After every step, headless mode checks the player on foot:
   - It is never inside a solid. The player may sink up to `kSolidOverlapTolerance` (5 cm) into a wall. Box2D sweeps the walking or running player along its path (`kPlayerSafetyFactor`), so it really stops about 5 mm in. Anything deeper fails.
@@ -262,6 +315,7 @@ A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` ru
     a car that ended more than `kPersonRestDepth` (2 cm) inside a person back along its path.
     The player's car can push a person deep into another car. So for `kPlayerHitExcuseSteps` (0.5 s) after the moving
     player's car touches a pedestrian, only the player's car counts for them.
+    This check has a blind spot: it cannot see a hit that kills, because the person is gone before the check. Slower hits are still checked.
   In a city, headless mode also checks the AI cars:
   - At most `kMaxTrafficCars` are active.
   - None is more than `kTrafficDespawnSlack` (30 m) past the despawn distance ("AI car N is past the despawn ring").
@@ -282,7 +336,7 @@ A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` ru
       So does a car that nobody drives (`kPlayerPushExcuseSteps`, #258). A touch from any other pedestrian excuses nothing.
     - An excused AI car passes its excuse to every AI car it touches, but only the time it has left (#253).
       So every excuse in a pile-up ends at most 3 s after the player's last touch.
-    - A touch that an excuse covers keeps that excuse while both cars stand still (#256). Its time runs down only while
+    - But a touch that an excuse covers keeps that excuse while both cars stand still (#256). Its time runs down only while
       one of the two cars moves. So a car that drives on and keeps pressing still crashes, even a slow one.
       A car that presses but cannot move the other car at all is not reported while the touch lasts.
     - A hit excuses a car, or passes an excuse on, even if Box2D parts the two again inside the same step (#283). A near miss does not.
@@ -294,16 +348,34 @@ A harmless "'vswhere.exe' is not recognized" line appears when `vcvars64.bat` ru
   - A person who walks, waits or crosses stays within `kSidewalkReach` (0.8 m) of the sidewalk lines and crossings
     ("pedestrian N left the sidewalk"). A person who was pushed in the last 2 s (`kPushedMemorySteps`) is excused.
   - None is more than `kDespawnSlack` (10 m) past the despawn distance ("pedestrian N is past the despawn ring").
-  From the default start, a run of a full cycle must touch a wall on foot and drive a car.
-  Otherwise it fails with "the player never touched a solid in a full script cycle"
-  or "the player never drove in a full script cycle". In a city, it must also see an AI car and a pedestrian,
-  or it fails with "no traffic in a full script cycle" or "no pedestrians in a full script cycle".
+  - An active person has health above 0 and at most 100 ("pedestrian N is dead but still walks").
+  - At most 20 dead people lie on the street, all inside the play area
+    ("too many fallen people", "a fallen person is outside the area or not finite").
+  In a city and in the test scene, it checks the gun, the cash and the player's health:
+  - Two shots are at least 6 steps apart (`kShotSteps`) ("the gun fires too fast").
+  - Ammo is from 0 to 300, and there is none without a gun ("ammo is out of range").
+  - At most 10 cm of a shot's path lies inside a solid (`kShotSolidTolerance`) ("a shot goes through a solid").
+    Box2D stops the shot, but the `CollisionMap` measures it. So two separate systems must agree.
+  - The cash is never below 0. It is the start cash, plus what was picked up, minus what was spent and what the clinic took
+    ("the cash does not add up").
+  - At most 30 drops of cash lie on the ground, and none has its center inside a solid ("dropped cash is out of reach").
+  - The player's health is from 0 to 100 ("player health is out of range"),
+    and the player lies down for at most 3 s ("the player lies down too long").
+  - In the step of the move to a clinic, the player is clear of solids, cars and people ("player woke up in a solid").
+  From the default start, a run of a full cycle must touch a wall on foot, drive a car and fire the gun. Otherwise it fails with
+  "the player never touched a solid in a full script cycle", "the player never drove in a full script cycle"
+  or "the player never fired in a full script cycle".
+  In a city with sidewalks it must also see a pedestrian, and in a city with lanes for AI cars it must see an AI car.
+  Otherwise it fails with "no pedestrians in a full script cycle" or "no traffic in a full script cycle".
   With `--player-at`, `main()` prints a note instead.
 - Headless mode prints one line: `HEADLESS_RESULT`, then JSON. The JSON holds `ok`, the frame counts,
   `wall_contact_frames` (steps on foot that touch a solid), `drive_frames` (steps in a car),
   `pedestrians` and `traffic_cars` (active at the end) with their `peak_` counts,
-  `knockdowns` (times a car knocked a person down), `traffic_contacts` (steps that end with two AI cars touching, excused or not),
+  `knockdowns` (times a car knocked a person down, without the deaths), `traffic_contacts` (steps that end with two AI cars touching, excused or not),
   `junction_timeouts` (times the 8 s junction rule let a car in),
+  `shots_fired`, `people_hit` (shots that hit a person), `kills` (everyone who died, by a shot or by a car),
+  `kills_by_ai_cars` (it also counts an AI car that somebody shoved into a person. No check fails on it, but a jump is a sign that the traffic broke),
+  `cash` and `player_health` (at the end), `clinic_visits` (times the player woke up at a clinic),
   the final `"camera":[x,y]` and `"player":[x,y]`, the test-scene `"crate"` (or `null`), and the `violations`.
 
 ### Tests
@@ -431,7 +503,10 @@ If the reviewer requests changes, the implementer fixes them and asks for a new 
   Cars hit buildings, garden walls, other cars and the player. Trunks and poles do not stop a car: it drives through
   trees, palms and street lamps. No cash and no police risk yet.
 - **M5. Traffic and pedestrians** — AI cars on the road graph, people on sidewalks.
-- **M6. Weapons, health and cash** — cash in shekels shows in the HUD. It moved here from M4.
+- **M6. Weapons, health and cash** — the user decided on 2026-12-26 (#334): people can die, and a small dark stain lies under a dead person.
+  There is one weapon, a submachine gun. The player buys the gun and its ammo for shekels at marked spots. People who die drop cash.
+  Every car kills above 10 m/s, and cars can hurt the player. With no health left, the player wakes up at a clinic.
+  Cash in shekels shows in the HUD. It moved here from M4. There are no police yet.
 - **M7. Wanted level and police chase**.
 - **M8. Polish** — sound, day and night, and the rarer traffic bugs that M5 left open.
 
@@ -442,5 +517,6 @@ Every rendering change follows `docs/art-direction.md`.
 - Lives in `tools/`. Written in Python 3.12.
 - Must be **city-agnostic**. A city is a config entry (name, bounding box or OSM relation), not code.
 - Steps: download OSM data from Overpass → project lat/lon to local meters → write a game map file to `data/`.
-- The map file holds: roads with width by highway type, building footprints with estimated heights, land use, a road graph for AI traffic and police, and Hebrew street names.
+- The map file holds: roads with width by highway type, building footprints with estimated heights, land use, a road graph for AI traffic and police, Hebrew street names, and the clinics and hospitals (`places`).
+- `python -m mapgen --city rosh-haayin --places-only` (run it in `tools/`) updates only the clinics and hospitals of an existing map file. The roads and buildings stay as they are.
 - Cache raw downloads in `tools/.cache/` (git-ignored). Be polite to Overpass: one request per city, with a timeout.
