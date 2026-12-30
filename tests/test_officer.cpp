@@ -1,3 +1,4 @@
+#include "core/car.hpp"
 #include "core/cars.hpp"
 #include "core/collision_map.hpp"
 #include "core/map/garden_wall.hpp"
@@ -13,6 +14,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <limits>
@@ -47,6 +49,7 @@ CollisionMap openGround() {
 // stands 10 m east of them, in view. Nothing moves unless a test moves it.
 struct Scene {
     CollisionMap solids = openGround();
+    std::vector<TurnedBox> cars; // the ones that stand still
     Trail trail;
     Officer officer = officerAtDoor({0.0F, 0.0F}, 0.0F, 0);
     OfficerView view{.position = {0.0F, 0.0F},
@@ -57,7 +60,7 @@ struct Scene {
     Vec2 step(int steps = 1) {
         Vec2 velocity;
         for (int i = 0; i < steps; ++i) {
-            velocity = stepOfficer(officer, view, trail, solids);
+            velocity = stepOfficer(officer, view, trail, solids, cars);
         }
         return velocity;
     }
@@ -118,7 +121,7 @@ ChaseResult chaseAroundCorners(float playerSpeed) {
                                .door = way[0],
                                .orders = {.level = 1, .phase = ChasePhase::Chase, .place = player},
                                .seesPlayer = canSee(solids, from, player, kOfficerGiveUpDistance)};
-        physics.setVelocity(body, stepOfficer(officer, view, trail, solids));
+        physics.setVelocity(body, stepOfficer(officer, view, trail, solids, {}));
         physics.step(kStep);
         const Vec2 now = physics.position(body);
         result.places.push_back(now);
@@ -132,8 +135,9 @@ ChaseResult chaseAroundCorners(float playerSpeed) {
 
 // The player runs around the free end of a garden wall, `aside` from the middle
 // of the wall. Once the player is 3 m on, an officer runs after them. Once the
-// officer is next to the player, the chase is over. Returns true if the officer gets back to the
-// door. `start` moves the start, so the crumbs lie at other places around the end.
+// officer is next to the player, the chase is over. Returns true if the officer
+// gets back to the door. `start` moves the start, so the crumbs lie at other
+// places around the end.
 bool comesHomeAroundWallEnd(float aside, float start) {
     CollisionMap solids = openGround();
     solids.addPolygon(wallOutline({.a = {0.0F, 0.0F}, .b = {0.0F, 30.0F}, .height = 1.0F}));
@@ -171,7 +175,7 @@ bool comesHomeAroundWallEnd(float aside, float start) {
                                           .phase = over ? ChasePhase::None : ChasePhase::Chase,
                                           .place = player},
                                .seesPlayer = canSee(solids, from, player, kOfficerGiveUpDistance)};
-        physics.setVelocity(body, stepOfficer(officer, view, trail, solids));
+        physics.setVelocity(body, stepOfficer(officer, view, trail, solids, {}));
         if (officer.state == OfficerState::InCar) {
             return over;
         }
@@ -180,7 +184,340 @@ bool comesHomeAroundWallEnd(float aside, float start) {
     return false;
 }
 
+TurnedBox carAt(Vec2 center, float heading = 0.0F) {
+    return {.center = center, .halfSize = kCarHalfSize, .heading = heading};
+}
+
+struct RunAroundCars {
+    bool caught = false;
+    bool home = false;        // back at the door after that
+    float seconds = 0.0F;     // until they were next to the player
+    float west = 0.0F;        // the smallest x of the officer until then
+    float east = 0.0F;        // the largest
+    std::vector<Vec2> places; // one for each step
+};
+
+// An officer gets out at `door`, and runs to a player on foot at `player`. `sway`
+// makes the player step from side to side by that much. The cars are solid, and
+// the officer is a real body. When the officer is next to the player, the chase
+// is over, and they go back to the door.
+RunAroundCars runAroundCars(const std::vector<TurnedBox>& cars, Vec2 door, Vec2 player,
+                            float sway = 0.0F) {
+    const CollisionMap solids = openGround();
+    PhysicsWorld physics;
+    for (const TurnedBox& car : cars) {
+        REQUIRE(physics.addPolygonShape(physics.addStaticBody(), boxCorners(car)));
+    }
+    const b2BodyId body = physics.addDynamicCircle(door, kPedestrianRadius);
+    REQUIRE(physics.setSafetyFactor(body, kPlayerSafetyFactor));
+
+    Officer officer = officerAtDoor(door, 0.0F, 0);
+    Trail trail;
+    RunAroundCars result{.west = door.x, .east = door.x};
+    for (int i = 0; i < 20 * 60 && !officer.gaveUp && !officer.mustLoseSight; ++i) {
+        const Vec2 from = physics.position(body);
+        const Vec2 place{player.x + (sway * std::sin(static_cast<float>(i) * 0.1F)), player.y};
+        trail.add(place);
+        if (!result.caught) {
+            result.caught = canSee(solids, from, place, kOfficerStopDistance);
+            result.seconds = static_cast<float>(i) * kStep;
+            result.west = std::min(result.west, from.x);
+            result.east = std::max(result.east, from.x);
+        }
+        const OfficerView view{
+            .position = from,
+            .door = door,
+            .orders = {.level = 1,
+                       .phase = result.caught ? ChasePhase::None : ChasePhase::Chase,
+                       .place = place},
+            .seesPlayer = !result.caught};
+        physics.setVelocity(body, stepOfficer(officer, view, trail, solids, cars));
+        if (officer.state == OfficerState::InCar) {
+            result.home = true;
+            return result;
+        }
+        physics.step(kStep);
+        result.places.push_back(physics.position(body));
+    }
+    return result;
+}
+
+// Something that an officer cannot get around.
+struct DeadEnd {
+    CollisionMap solids = openGround();
+    std::vector<TurnedBox> cars;
+    Vec2 goal; // behind it
+};
+
+// 21 parked cars with gaps of half a meter. That is too narrow, and the row is
+// longer than an officer looks.
+DeadEnd rowWithoutWayAround() {
+    DeadEnd scene{.goal = {0.0F, 1.5F}};
+    for (int i = -10; i <= 10; ++i) {
+        scene.cars.push_back(carAt({4.9F * static_cast<float>(i), 0.0F}));
+    }
+    return scene;
+}
+
+// How long an officer runs from `start` until they give up, in seconds. The
+// officer is a real body, so they slide along the obstacle. In Return, they lost
+// their crumbs, and the goal is their door. std::nullopt after 20 s.
+std::optional<float> secondsUntilGivingUp(const DeadEnd& scene, Vec2 start, OfficerState state) {
+    PhysicsWorld physics;
+    addCityColliders(physics, scene.solids);
+    for (const TurnedBox& car : scene.cars) {
+        REQUIRE(physics.addPolygonShape(physics.addStaticBody(), boxCorners(car)));
+    }
+    const b2BodyId body = physics.addDynamicCircle(start, kPedestrianRadius);
+    REQUIRE(physics.setSafetyFactor(body, kPlayerSafetyFactor));
+
+    const bool chases = state == OfficerState::Chase;
+    Officer officer = officerAtDoor(start, 0.0F, 0);
+    officer.state = state;
+    officer.wayBack.clear();
+    Trail trail;
+    trail.add(scene.goal);
+    for (int i = 0; i < 20 * 60; ++i) {
+        const OfficerView view{.position = physics.position(body),
+                               .door = chases ? start : scene.goal,
+                               .orders = {.level = 1,
+                                          .phase = chases ? ChasePhase::Chase : ChasePhase::None,
+                                          .place = scene.goal},
+                               .seesPlayer = chases};
+        physics.setVelocity(body, stepOfficer(officer, view, trail, scene.solids, scene.cars));
+        if (chases ? officer.mustLoseSight : officer.gaveUp) {
+            return static_cast<float>(i) * kStep;
+        }
+        physics.step(kStep);
+    }
+    return std::nullopt;
+}
+
 } // namespace
+
+TEST_CASE("an officer runs around a standing car to the player, and back") {
+    // The player stands 0.5 m behind the side of a parked car. These are the
+    // three starts from #448: 12 m away, straight ahead and at two angles.
+    for (const float degrees : {0.0F, 15.0F, 30.0F}) {
+        CAPTURE(degrees);
+        const float angle = degrees * std::numbers::pi_v<float> / 180.0F;
+        const Vec2 player{0.0F, kCarHalfSize.y + 0.5F};
+        const Vec2 door{player.x - (12.0F * std::sin(angle)), player.y - (12.0F * std::cos(angle))};
+        const RunAroundCars run = runAroundCars({carAt({0.0F, 0.0F})}, door, player);
+        CHECK(run.caught);
+        CHECK(run.seconds < 2.5F);
+        CHECK(run.home);
+    }
+}
+
+TEST_CASE("an officer runs around their own car") {
+    // They stand at the left door, and the player on the other side of the car.
+    const float side = kCarHalfSize.y + 0.55F;
+    for (const float x : {-2.0F, -0.5F, 0.0F, 0.5F, 2.0F}) {
+        for (const float away : {0.0F, 2.0F, 5.0F}) {
+            CAPTURE(x);
+            CAPTURE(away);
+            const RunAroundCars run =
+                runAroundCars({carAt({0.0F, 0.0F})}, {0.0F, side}, {x, -side - away});
+            CHECK(run.caught);
+            CHECK(run.seconds < 2.0F);
+            CHECK(run.home);
+        }
+    }
+}
+
+TEST_CASE("an officer runs around a row of parked cars") {
+    // Five cars in a row from west to east. The player is behind the second one.
+    float gap = 0.0F;
+    bool through = false;
+    SUBCASE("through a gap that is wide enough") {
+        gap = 1.6F;
+        through = true;
+    }
+    SUBCASE("around the end if the gaps are too narrow") {
+        gap = 0.55F;
+    }
+    std::vector<TurnedBox> cars;
+    for (int i = 0; i < 5; ++i) {
+        cars.push_back(carAt({static_cast<float>(i) * ((2.0F * kCarHalfSize.x) + gap), 0.0F}));
+    }
+    const float x = (2.0F * kCarHalfSize.x) + gap;
+    const RunAroundCars run = runAroundCars(cars, {x, -8.0F}, {x, kCarHalfSize.y + 0.5F});
+    CHECK(run.caught);
+    CHECK(run.home);
+    CHECK((run.west > -kCarHalfSize.x) == through);
+}
+
+TEST_CASE("an officer does not switch between the two ends of a car") {
+    // The player stands behind the middle of the car, and steps from side to
+    // side. So the shorter way changes all the time.
+    for (const float sway : {0.1F, 0.5F, 0.9F}) {
+        CAPTURE(sway);
+        const RunAroundCars run =
+            runAroundCars({carAt({0.0F, 0.0F})}, {0.0F, -6.0F}, {0.0F, 1.4F}, sway);
+        CHECK(run.caught);
+        CHECK(run.seconds < 2.0F);
+        // They went to one end only.
+        CHECK((run.west > -0.5F || run.east < 0.5F));
+    }
+}
+
+TEST_CASE("an officer remembers which end of a car they run to") {
+    Scene scene;
+    scene.cars = {carAt({5.0F, 0.0F}, std::numbers::pi_v<float> / 2.0F)};
+    scene.view.orders.place = {6.4F, 0.3F};
+    CHECK(scene.step(kOfficerLookSteps).y > 0.0F); // the north end is closer
+    scene.view.orders.place.y = -0.3F;             // now the south end is, by a little
+    CHECK(scene.step(2 * kOfficerLookSteps).y > 0.0F);
+
+    // Past the car, the way is free, and they forget that end.
+    scene.view.position = {5.0F, 5.0F};
+    scene.view.orders.place = {10.0F, 5.0F};
+    scene.step();
+    CHECK_FALSE(scene.officer.carTurn.has_value());
+}
+
+TEST_CASE("an officer who reached the corner of a car goes on at once") {
+    Scene scene;
+    scene.cars = {carAt({0.0F, 0.0F})};
+    scene.view.orders.place = {-1.4F, 1.5F};
+    scene.officer.carTurn =
+        Vec2{-kCarHalfSize.x - kCarTurnDistance, -kCarHalfSize.y - kCarTurnDistance};
+    scene.officer.knowsWay = true;
+    scene.officer.lookIn = kOfficerLookSteps; // their own look is far away
+    // They are 4 cm from the corner. From just here, the way on is not free: it
+    // comes 1 cm too close to the car.
+    scene.view.position = {scene.officer.carTurn->x + 0.04F, scene.officer.carTurn->y};
+    const Vec2 velocity = scene.step();
+    CHECK(velocity.y > 0.9F * kOfficerRunSpeed); // north, along the end of the car
+}
+
+TEST_CASE("the same run around cars gives the same steps") {
+    const std::vector<TurnedBox> cars{carAt({0.0F, 0.0F}), carAt({5.0F, -1.0F}, 1.0F)};
+    const RunAroundCars first = runAroundCars(cars, {1.0F, -7.0F}, {1.0F, 1.4F}, 0.5F);
+    const RunAroundCars second = runAroundCars(cars, {1.0F, -7.0F}, {1.0F, 1.4F}, 0.5F);
+    CHECK(first.home);
+    REQUIRE(first.places.size() == second.places.size());
+    for (std::size_t i = 0; i < first.places.size(); ++i) {
+        REQUIRE(first.places[i].x == second.places[i].x);
+        REQUIRE(first.places[i].y == second.places[i].y);
+    }
+}
+
+TEST_CASE("an officer runs up to the side of the car that the player sits in") {
+    Scene scene;
+    scene.cars = {carAt({10.0F, 0.0F}, std::numbers::pi_v<float> / 2.0F)};
+    scene.view.orders.car = 7U; // the player stands still in it, at (10, 0)
+    scene.run(60);
+    CHECK(scene.view.position.x > 7.0F);
+    CHECK(std::abs(scene.view.position.y) < 0.1F);
+}
+
+TEST_CASE("an officer searches behind a standing car") {
+    Scene scene;
+    scene.cars = {carAt({5.0F, 0.0F}, std::numbers::pi_v<float> / 2.0F)};
+    scene.view.orders.phase = ChasePhase::Search;
+    scene.view.orders.place = {6.4F, 0.0F};
+    // There is no body here. So nothing but the officer keeps them off the car.
+    for (int i = 0; i < 2 * 60; ++i) {
+        scene.run(1);
+        REQUIRE(distanceToBox(scene.view.position, scene.cars.front()) > 0.2F);
+    }
+    CHECK(scene.officer.searchSteps > 0);
+}
+
+TEST_CASE("a car on a crumb does not stop an officer") {
+    Scene scene;
+    SUBCASE("on the way to the player") {
+        // A wall hides the player. The trail leads around its south end.
+        scene.solids.addPolygon(
+            wallOutline({.a = {6.0F, -3.0F}, .b = {6.0F, 30.0F}, .height = 1.0F}));
+        for (const Vec2 crumb : {Vec2{4.0F, -4.0F}, Vec2{6.0F, -4.0F}, Vec2{8.0F, -4.0F}}) {
+            scene.trail.add(crumb);
+        }
+        scene.cars = {carAt({4.0F, -4.0F}, std::numbers::pi_v<float> / 2.0F)};
+        scene.officer.crumb = 0U;
+        scene.officer.knowsWay = true;
+        scene.view.seesPlayer = false;
+        scene.step();
+        CHECK(scene.officer.crumb == 1U);
+    }
+    SUBCASE("on the way back") {
+        scene.officer.wayBack = {{0.0F, 0.0F}, {5.0F, 0.0F}};
+        scene.view.position = {10.0F, 0.0F};
+        scene.cars = {carAt({5.0F, 0.0F})};
+        scene.view.orders = {};
+        for (int i = 0; i < 2 * 60; ++i) {
+            scene.run(1);
+            REQUIRE(distanceToBox(scene.view.position, scene.cars.front()) > 0.2F);
+        }
+        CHECK(scene.officer.state == OfficerState::InCar);
+    }
+}
+
+TEST_CASE("two officers who meet head-on get past each other") {
+    // Each one runs back to a door behind the other.
+    PhysicsWorld physics;
+    const CollisionMap solids = openGround();
+    const Trail trail;
+    const std::array<Vec2, 2> starts{Vec2{0.0F, 0.0F}, Vec2{10.0F, 0.0F}};
+    std::array<Officer, 2> officers;
+    std::array<b2BodyId, 2> bodies{};
+    for (std::size_t i = 0; i < 2; ++i) {
+        officers.at(i) = officerAtDoor(starts.at(1 - i), 0.0F, i);
+        bodies.at(i) = physics.addDynamicCircle(starts.at(i), kPedestrianRadius);
+    }
+    for (int step = 0; step < 5 * 60; ++step) {
+        for (std::size_t i = 0; i < 2; ++i) {
+            const OfficerView view{.position = physics.position(bodies.at(i)),
+                                   .door = starts.at(1 - i)};
+            // On the first step, their way back starts where they stand.
+            physics.setVelocity(bodies.at(i), stepOfficer(officers.at(i), view, trail, solids, {}));
+        }
+        physics.step(kStep);
+    }
+    CHECK(officers[0].state == OfficerState::InCar);
+    CHECK(officers[1].state == OfficerState::InCar);
+}
+
+TEST_CASE("an officer looks for the way anew after the way back, and after a knock") {
+    Scene scene;
+    // A wall hides the player. The trail comes from the west, and leads around
+    // the wall's south end.
+    scene.solids.addPolygon(wallOutline({.a = {6.0F, -3.0F}, .b = {6.0F, 30.0F}, .height = 1.0F}));
+    for (const Vec2 crumb : {Vec2{-4.0F, -4.0F}, Vec2{-2.0F, -4.0F}, Vec2{0.0F, -4.0F},
+                             Vec2{2.0F, -4.0F}, Vec2{4.0F, -4.0F}, Vec2{6.0F, -4.0F}}) {
+        scene.trail.add(crumb);
+    }
+    scene.officer.crumb = 0U; // from long ago, and now far behind them
+    scene.officer.knowsWay = true;
+    SUBCASE("after the way back") {
+        scene.officer.state = OfficerState::Return;
+    }
+    SUBCASE("after a knock") {
+        scene.view.knocked = true;
+        scene.step();
+        scene.view.knocked = false;
+        scene.step(static_cast<int>(std::lround((kDownSeconds + kGetUpSeconds) * 60.0F)));
+    }
+    scene.step(kOfficerLookSteps);
+    REQUIRE(scene.officer.state == OfficerState::Chase);
+    REQUIRE(scene.officer.crumb.has_value());
+    CHECK(*scene.officer.crumb >= 4U);
+}
+
+TEST_CASE("an officer in a new state gets the full time before they count as stuck") {
+    Scene scene;
+    scene.view.position = {3.0F, 0.0F}; // the body never moves
+    scene.step(kOfficerStuckSteps - 10);
+    REQUIRE(scene.officer.state == OfficerState::Chase);
+    scene.view.orders = {}; // the chase is over
+    scene.step(kOfficerStuckSteps);
+    CHECK(scene.officer.state == OfficerState::Return);
+    CHECK_FALSE(scene.officer.gaveUp);
+    scene.step();
+    CHECK(scene.officer.gaveUp);
+}
 
 TEST_CASE("an officer catches a player who walks around two corners") {
     const ChaseResult result = chaseAroundCorners(kWalkSpeed);
@@ -530,6 +867,35 @@ TEST_CASE("an officer who gets nowhere goes back, and then stands still") {
     CHECK(speedOf(scene.step()) > 0.0F);
     CHECK(scene.officer.state == OfficerState::Chase);
     CHECK_FALSE(scene.officer.gaveUp);
+}
+
+TEST_CASE("an officer with no way through gives up, also if they slide along the obstacle") {
+    // They step aside to the right and to the left before they give up. The two
+    // steps together must not count as headway, or they would never stop.
+    DeadEnd scene;
+    OfficerState state = OfficerState::Chase;
+    SUBCASE("in a chase, behind a row of cars") {
+        scene = rowWithoutWayAround();
+    }
+    SUBCASE("on the way back, behind a row of cars") {
+        scene = rowWithoutWayAround();
+        state = OfficerState::Return;
+    }
+    SUBCASE("on the way back, behind a long garden wall") {
+        scene.goal = {0.0F, 1.0F};
+        scene.solids.addPolygon(
+            wallOutline({.a = {-60.0F, 0.0F}, .b = {60.0F, 0.0F}, .height = 1.0F}));
+        state = OfficerState::Return;
+    }
+    for (float x = -9.0F; x <= 9.0F; x += 1.5F) {
+        for (const float y : {-3.5F, -6.0F}) {
+            CAPTURE(x);
+            CAPTURE(y);
+            const std::optional<float> seconds = secondsUntilGivingUp(scene, {x, y}, state);
+            REQUIRE(seconds.has_value());
+            CHECK(*seconds < 10.0F);
+        }
+    }
 }
 
 TEST_CASE("an officer who knows no way counts as stuck") {
