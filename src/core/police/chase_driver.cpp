@@ -274,15 +274,40 @@ bool blockedBehind(const PilotView& view) {
            });
 }
 
-// True if the car waits right behind another car, close to the place where both
-// shall stop.
+// True if the car waits right behind another police car, close to the place where
+// both shall stop. Any other car, such as a parked one, is only in the way. The
+// driver must find a way around that one, or back up.
 bool inQueue(const PilotView& view) {
     if (!view.stopShortOf || lengthOf(sub(*view.stopShortOf, view.position)) > kQueueReach) {
         return false;
     }
     TurnedBox ahead = carBox(view.position, view.motion.heading);
     ahead.center = add(ahead.center, scaled(noseOf(view.motion.heading), kQueueGap));
-    return touchesCar(view, ahead);
+    return std::ranges::any_of(view.cars, [&ahead](const CarView& car) {
+        return car.driver == HarmedBy::PoliceCar && boxTouchesBox(ahead, car.box);
+    });
+}
+
+// True if the car gets no farther like this. `turn` is how far it must turn to
+// face its way.
+bool shouldBackUp(const ChasePilot& pilot, float speed, float turn) {
+    if (pilot.forwardSteps > 0) {
+        return false; // it only just backed up
+    }
+    const bool facesAway = std::abs(turn) > kFacingAway && std::abs(speed) < kFacingAwaySpeed;
+    return pilot.slowSteps >= kStuckSteps || facesAway;
+}
+
+void startBackingUp(ChasePilot& pilot, Vec2 position, float turn) {
+    ++pilot.tries;
+    pilot.lastTry = position;
+    pilot.backUpSteps = kBackUpSteps;
+    // The wheel goes the other way. In reverse, the nose then keeps turning the
+    // way it turned before. A driver who turns around in a narrow street does
+    // the same.
+    const bool wasTurning = std::abs(pilot.held.steer) > 0.5F;
+    const bool wasRight = wasTurning ? pilot.held.steer > 0.0F : turn <= 0.0F;
+    pilot.backUpSteer = wasRight ? -1.0F : 1.0F;
 }
 
 // A new decision. It sets pilot.held, or it starts to back up.
@@ -300,7 +325,7 @@ void decide(ChasePilot& pilot, const PilotView& view) {
     }
 
     if (inQueue(view)) {
-        pilot.slowSteps = 0; // it is not stuck: it would only push the car ahead
+        pilot.slowSteps = 0; // it is not stuck: it would only push the police car ahead
     }
     if (plan.course.cap < kHoldTargetSpeed) {
         pilot.slowSteps = 0; // it must stand, so it is not stuck
@@ -308,18 +333,8 @@ void decide(ChasePilot& pilot, const PilotView& view) {
             pilot.held = kHoldStop;
             return;
         }
-    } else if (pilot.forwardSteps == 0 &&
-               (pilot.slowSteps >= kStuckSteps ||
-                (std::abs(turn) > kFacingAway && std::abs(speed) < kFacingAwaySpeed))) {
-        ++pilot.tries;
-        pilot.lastTry = view.position;
-        pilot.backUpSteps = kBackUpSteps;
-        // The wheel goes the other way. In reverse, the nose then keeps turning
-        // the way it turned before. A driver who turns around in a narrow street
-        // does the same.
-        const bool wasTurning = std::abs(pilot.held.steer) > 0.5F;
-        const bool wasRight = wasTurning ? pilot.held.steer > 0.0F : turn <= 0.0F;
-        pilot.backUpSteer = wasRight ? -1.0F : 1.0F;
+    } else if (shouldBackUp(pilot, speed, turn)) {
+        startBackingUp(pilot, view.position, turn);
         return;
     }
 

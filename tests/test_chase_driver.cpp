@@ -272,6 +272,21 @@ TEST_CASE("a police car brakes for a person even when it is too late") {
     CHECK(drive.input.brake == 1.0F);
 }
 
+TEST_CASE("a police car expects a person to walk on") {
+    // Nobody is in front of the car yet. But the person gets there with the car.
+    TestDrive drive = streetDrive(4.0F);
+    drive.motion.velocity = {10.0F, 0.0F};
+    drive.people = {{.position = {12.0F, -3.0F}, .velocity = {0.0F, 3.0F}}};
+    drive.step();
+    CHECK(drive.input.brake > 0.0F);
+    // The same person stands still. Then the street is free.
+    TestDrive free = streetDrive(4.0F);
+    free.motion.velocity = {10.0F, 0.0F};
+    free.people = {{.position = {12.0F, -3.0F}}};
+    free.step();
+    CHECK(free.input.brake == 0.0F);
+}
+
 TEST_CASE("a person beside the car does not hold it") {
     TestDrive drive = streetDrive(9.0F);
     drive.people = {{.position = {0.0F, kCarHalfSize.y + 0.3F}}};
@@ -331,6 +346,7 @@ TEST_CASE("a second police car waits behind the one that stopped at the player")
     drive.people = {{.position = player}};
     drive.stopShortOf = player;
     drive.cars = {standingCar({40.0F - kStopShort, 0.0F})};
+    drive.cars[0].driver = HarmedBy::PoliceCar;
     drive.run(1200);
     CHECK_FALSE(drive.hitCar);
     CHECK(drive.backUps.empty()); // it is not stuck
@@ -342,7 +358,47 @@ TEST_CASE("a second police car waits behind the one that stopped at the player")
     CHECK(std::abs(drive.position.x - (40.0F - kStopShort)) < 1.0F);
 }
 
+TEST_CASE("close to the player, a police car does not wait behind a car that is not the police") {
+    // The player got out of their car, and stands 18 m ahead of the police car.
+    const Vec2 player{18.0F, 0.0F};
+    for (const HarmedBy driver : {HarmedBy::LooseCar, HarmedBy::AiCar}) {
+        CAPTURE(static_cast<int>(driver));
+        TestDrive drive = streetDrive(12.0F);
+        drive.way = wayOf({{-90.0F, 0.0F}, player});
+        drive.people = {{.position = player}};
+        drive.stopShortOf = player;
+        drive.cars = {standingCar({(2.0F * kCarHalfSize.x) + 1.0F, 0.0F})}; // 1 m ahead
+        drive.cars[0].driver = driver;
+        CHECK(drive.runTo(player, 8.0F, 20));
+        CHECK_FALSE(drive.hitCar);
+        CHECK_FALSE(drive.hitWall);
+    }
+}
+
+TEST_CASE("a car right next to another car still drives away") {
+    // It is closer than kCarRoom, so every short drive starts too close.
+    TestDrive drive = streetDrive(9.0F);
+    drive.cars = {standingCar({0.0F, (2.0F * kCarHalfSize.y) + 0.05F})};
+    CHECK(drive.runTo({40.0F, 0.0F}, 3.0F, 8));
+    CHECK(drive.backUps.empty());
+}
+
 // --- Stuck ------------------------------------------------------------------------
+
+TEST_CASE("a car that faces away from its way backs up at once") {
+    TestDrive drive = streetDrive(5.5F);
+    drive.motion.heading = kPi; // the way leads east
+    drive.step();
+    CHECK(drive.pilot.backUpSteps > 0); // not only after kStuckSteps
+    CHECK(drive.input.brake == 1.0F);   // the brake of a standing car is the reverse gear
+
+    // A little less than kFacingAway: it turns while it drives forward.
+    drive = streetDrive(20.0F);
+    drive.motion.heading = kFacingAway - 0.3F;
+    drive.run(30);
+    CHECK(drive.pilot.backUpSteps == 0);
+    CHECK(drive.speed() > 1.0F);
+}
 
 TEST_CASE("a stuck car does not back up again before it drove forward for 90 steps") {
     TestDrive drive;

@@ -94,9 +94,11 @@ inline constexpr float kPushSpeed = 4.0F;      // m/s
 // It is a new spot once the car is this far away from its last try.
 inline constexpr float kNewSpotDistance = 10.0F; // meters
 
-// A car this close to the place where it shall stop waits behind another car that
-// is at most kQueueGap ahead. Without this, the second police car at the player
-// thought that it was stuck, and it pushed the first one.
+// A car this close to the place where it shall stop waits behind another police
+// car that is at most kQueueGap ahead. Without this, the second police car at the
+// player thought that it was stuck, and it pushed the first one.
+// Only police cars count (CarView::driver). A parked car never drives on, so a car
+// that waited behind one stood there for good.
 inline constexpr float kQueueReach = 20.0F; // meters
 inline constexpr float kQueueGap = 2.0F;    // meters
 
@@ -140,10 +142,12 @@ struct PilotView {
     // The car stops kStopShort meters before this place: a player on foot, or the
     // last seen place. It also stops at the end of its way then, so it stands on the
     // street next to a player in a yard. It is not stuck then either.
+    // So the way must end close to this place. On a way that goes on past it, the
+    // car may drive around the place and leave it behind.
     std::optional<Vec2> stopShortOf;
 
     const CollisionMap* solids = nullptr; // nullptr: no walls at all
-    std::span<const CarView> cars;        // near by, without the car itself
+    std::span<const CarView> cars;        // near by, without the car itself. Set `driver`.
     std::span<const PilotPerson> people;  // near by, with the player on foot
 };
 
