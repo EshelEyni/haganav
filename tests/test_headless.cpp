@@ -136,7 +136,8 @@ TEST_CASE("the JSON summary has the key fields") {
     // Nor shots: the script fires only in the last part of the cycle.
     CHECK(json.find("\"shots_fired\":0,\"people_hit\":0,\"kills\":0,\"kills_by_ai_cars\":0,"
                     "\"kills_by_player\":0,\"cash\":200,\"player_health\":100.000,\"armor\":0.000,"
-                    "\"clinic_visits\":0,\"crimes\":0,\"crimes_seen\":0,\"crimes_reported\":0,"
+                    "\"clinic_visits\":0,\"arrests\":0,\"fines\":0,\"crimes\":0,"
+                    "\"crimes_seen\":0,\"crimes_reported\":0,"
                     "\"crimes_unseen\":0,\"calls_stopped\":0,\"wanted_level\":0,"
                     "\"peak_wanted_level\":0,\"chase_frames\":0,\"search_frames\":0,"
                     "\"chases_escaped\":0,") != std::string::npos);
@@ -325,6 +326,20 @@ TEST_CASE("the report holds the player's armor at the end") {
     CHECK(report.ok);
     CHECK(report.armor == 70.0F);
     CHECK(toJson(report).find("\"armor\":70.000,") != std::string::npos);
+}
+
+TEST_CASE("the report counts the arrests and the fines") {
+    World world;
+    world.startWanted(5);
+    world.arrestPlayer();
+    const HeadlessReport report = runHeadless(world, kArrestedSteps + 10);
+    CHECK(report.violations == std::vector<std::string>{});
+    CHECK(report.arrests == 1);
+    CHECK(report.fines == 40); // 20% of 200
+    CHECK(report.cash == 160);
+    CHECK(report.clinicVisits == 0);
+    CHECK(toJson(report).find("\"clinic_visits\":0,\"arrests\":1,\"fines\":40,") !=
+          std::string::npos);
 }
 
 TEST_CASE("a player who starts with 1 health visits the clinic, and the run is ok") {

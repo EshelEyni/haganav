@@ -1,6 +1,8 @@
 #include "core/combat/cash.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 
 namespace haganav::core {
 
@@ -34,6 +36,18 @@ int clinicFee(int cash) {
     return (cash / 5) + (cash % 5 != 0 ? 1 : 0);
 }
 
+int arrestFine(int cash, int level) {
+    if (cash <= 0) {
+        return 0;
+    }
+    // More than 100% would take money that is not there.
+    const std::int64_t percent =
+        std::clamp(std::int64_t{kFinePercentPerLevel} * level, std::int64_t{0}, std::int64_t{100});
+    // `cash * percent` can be too big for an int, so count with 64 bits. Adding
+    // 99 before the division makes it round up.
+    return static_cast<int>(((cash * percent) + 99) / 100);
+}
+
 void pickUp(Wallet& wallet, int amount) {
     if (amount > 0) {
         wallet.cash += amount;
@@ -57,8 +71,16 @@ int payClinic(Wallet& wallet) {
     return fee;
 }
 
+int payFine(Wallet& wallet, int level) {
+    const int fine = arrestFine(wallet.cash, level);
+    wallet.cash -= fine;
+    wallet.paidInFines += fine;
+    return fine;
+}
+
 bool addsUp(const Wallet& wallet) {
-    const int expected = wallet.startCash + wallet.pickedUp - wallet.spent - wallet.paidAtClinic;
+    const int expected = wallet.startCash + wallet.pickedUp - wallet.spent - wallet.paidAtClinic -
+                         wallet.paidInFines;
     return wallet.cash >= 0 && wallet.cash == expected;
 }
 

@@ -1,8 +1,8 @@
 // The part of World that deals with the gun, the people it hits, the cash
 // they drop, the spots where the player spends it, the player's health and
-// armor, and the clinic. A class may spread its functions over several .cpp
-// files. The header still lists them all, and the linker puts them together.
-// world.cpp was long enough already.
+// armor, and waking up at a clinic or a police station. A class may spread its
+// functions over several .cpp files. The header still lists them all, and the
+// linker puts them together. world.cpp was long enough already.
 
 #include "core/collision_map.hpp"
 #include "core/combat/armor.hpp"
@@ -183,22 +183,30 @@ void World::fireShot(Vec2 direction) {
 }
 
 void World::harmPlayer(float damage) {
-    if (playerDown()) {
+    if (playerOut_) {
         return;
     }
     harmThroughArmor(armor_, playerHealth_, damage);
     if (isOut(playerHealth_)) {
-        playerDownSteps_ = 0;
+        playerOut_ = PlayerOut{.goesTo = WakeKind::Clinic};
     }
+}
+
+void World::arrestPlayer() {
+    if (playerOut_) {
+        return; // a player who lies down goes to the clinic
+    }
+    playerOut_ = PlayerOut{.goesTo = WakeKind::Station};
+    orders_ = {}; // the chase is over at once, not only after the next step
 }
 
 void World::hurtPlayer(std::span<const CarView> cars, Vec2 velocityBefore) {
     if (playerHitCooldown_ > 0) {
         --playerHitCooldown_;
     }
-    if (playerDownSteps_) {
-        ++*playerDownSteps_; // update() ends it: see wakeAtClinic()
-        return;              // nothing is left to hurt
+    if (playerOut_) {
+        ++playerOut_->steps; // update() ends it: see wakeUp()
+        return;              // nothing hurts the player now, and nothing heals them
     }
     // Heal first, so harm in this very step starts the wait at 0.
     heal(playerHealth_);
@@ -216,36 +224,44 @@ void World::hurtPlayer(std::span<const CarView> cars, Vec2 velocityBefore) {
     harmPlayer(damage); // also with no damage: it notices when no health is left
 }
 
-Vec2 World::findWakeSpot() const {
-    const Vec2 clinic = closestClinicSpot(clinicSpots_, playerPosition_);
+Vec2 World::findWakeSpot(WakeKind kind) const {
+    const Vec2 place =
+        closestWakeSpot(kind == WakeKind::Clinic ? clinicSpots_ : stationSpots_, playerPosition_);
     // Something may stand on the spot, such as a car the player left there.
     // Look on this side of every wall first. A closed yard may lie behind a
     // wall, and the player could not get out of it.
-    const auto takenOrBehindWall = [this, clinic](Vec2 p) {
-        return (solids_ && solids_->lengthInside(clinic, p) > 0.0F) || spotTaken(p);
+    const auto takenOrBehindWall = [this, place](Vec2 p) {
+        return (solids_ && solids_->lengthInside(place, p) > 0.0F) || spotTaken(p);
     };
-    if (const std::optional<Vec2> spot = findFreeSpot(clinic, takenOrBehindWall)) {
+    if (const std::optional<Vec2> spot = findFreeSpot(place, takenOrBehindWall)) {
         return *spot;
     }
-    return findFreeSpot(clinic, [this](Vec2 p) { return spotTaken(p); }).value_or(clinic);
+    return findFreeSpot(place, [this](Vec2 p) { return spotTaken(p); }).value_or(place);
 }
 
-void World::wakeAtClinic() {
-    placePlayer(findWakeSpot());
-    lastClinicVisit_ = ClinicVisit{
+void World::wakeUp(WakeKind kind) {
+    const bool atClinic = kind == WakeKind::Clinic;
+    placePlayer(findWakeSpot(kind));
+    lastWakeVisit_ = WakeVisit{
+        .kind = kind,
         .at = playerPosition_,
-        .fee = payClinic(wallet_),
+        // The fine needs the wanted level, so this comes before clearWanted().
+        .fee = atClinic ? payClinic(wallet_) : payFine(wallet_, wanted_.level()),
         .tick = tick_,
         // Ask again, for the place where the player really is now. The player's
         // own radius is enough here, without the extra room.
         .clear = !touchesSolid(playerPosition_, kPlayerRadius) &&
                  !touchesCar(playerPosition_, kPlayerRadius) &&
                  !(pedestrians_ && pedestrians_->touches(playerPosition_, kPlayerRadius))};
-    ++clinicVisits_;
+    if (atClinic) {
+        ++clinicVisits_;
+        playerHealth_ = Health{};
+    } else {
+        ++arrests_; // no healing: else an arrest would be a cheap way to get it
+    }
     takeWeapon(weapon_);
-    playerHealth_ = Health{};
-    armor_ = Armor{}; // harm uses it up before the health, so this is only to be sure
-    playerDownSteps_.reset();
+    armor_ = Armor{};
+    playerOut_.reset();
     clearWanted();
     if (freeCamera_) {
         return; // the camera stays where it is, and so do the people around it
@@ -254,8 +270,9 @@ void World::wakeAtClinic() {
     // speed of the player's car.
     placeCamera(playerPosition_, cameraBaseDistance_);
     // The people and the AI cars live around the camera, so the streets here
-    // are empty. Fill them at once. The view is dark in this step (see
-    // clinicDarkness()), so nobody sees the people appear.
+    // are empty. Fill them at once. At a clinic, the view is dark in this step
+    // (see clinicDarkness()), so nobody sees the people appear. #432 does the
+    // same for a station.
     if (pedestrians_) {
         pedestrians_->refill();
     }
@@ -298,11 +315,11 @@ void World::removeDead() {
 }
 
 void World::pickUpCash() {
-    // A player who lies down takes nothing. So the clinic's fee is 20% of the
-    // cash they had when they fell.
+    // A player who is out takes nothing. So the clinic's fee, or the fine, is a
+    // part of the cash they had when they fell or were arrested.
     // The free camera does not matter here. The player stands still then, but
     // cash can still land at their feet, and picking it up needs no key.
-    if (!playerCar_ && !playerDown()) {
+    if (!playerCar_ && !playerOut_) {
         pickUp(wallet_, cashDrops_.takeNear(playerPosition_, kCashReach));
     }
 }
@@ -382,12 +399,13 @@ void World::checkPlayerHealth(std::vector<std::string>& broken) const {
     if (!armorOk) {
         broken.emplace_back("armor is out of range");
     }
-    if (playerDownSteps_ && *playerDownSteps_ > kPlayerDownSteps) {
-        broken.emplace_back("the player lies down too long");
+    if (playerOut_ && playerOut_->steps > maxStepsOut(playerOut_->goesTo)) {
+        broken.emplace_back(playerDown() ? "the player lies down too long"
+                                         : "under arrest too long");
     }
     // Only the step of the move counts. Later the player may walk anywhere.
     // The rule covers a car or a person on the spot too.
-    if (lastClinicVisit_ && lastClinicVisit_->tick + 1 == tick_ && !lastClinicVisit_->clear) {
+    if (lastWakeVisit_ && lastWakeVisit_->tick + 1 == tick_ && !lastWakeVisit_->clear) {
         broken.emplace_back("player woke up in a solid");
     }
 }

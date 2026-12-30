@@ -1,4 +1,5 @@
 #include "core/car.hpp"
+#include "core/combat/clinic.hpp"
 #include "core/combat/health.hpp"
 #include "core/combat/weapon.hpp"
 #include "core/fixed_timestep.hpp"
@@ -344,15 +345,31 @@ TEST_CASE("driving into a wall is no crime, also with another car on the street"
     CHECK(world.playerHealth().points < kMaxHealth - 50.0F);
 }
 
-TEST_CASE("a player who lies down commits no crime, whatever their car rolls into") {
+// Takes the player out of the game, in one of the two ways.
+void takeOut(World& world, WakeKind goesTo) {
+    if (goesTo == WakeKind::Station) {
+        world.arrestPlayer();
+    } else {
+        world.setPlayerHealth({.points = 0.0F});
+    }
+    CHECK(step(world).empty());
+    REQUIRE(world.playerOut());
+    REQUIRE(world.playerOut()->goesTo == goesTo);
+}
+
+TEST_CASE("a player who lies down or is under arrest commits no crime, whatever their car hits") {
+    WakeKind goesTo = WakeKind::Clinic;
+    SUBCASE("lying down") {
+    }
+    SUBCASE("under arrest") {
+        goesTo = WakeKind::Station;
+    }
     SUBCASE("a person") {
         for (const float speed : {9.0F, 20.0F}) {
             CAPTURE(speed);
             PersonScene scene(true);
             World& world = scene.world;
-            world.setPlayerHealth({.points = 0.0F});
-            CHECK(step(world).empty());
-            REQUIRE(world.playerDown());
+            takeOut(world, goesTo);
             scene.aimAtPerson(kMyCar, speed);
             CHECK(play(world, kSimHz / 2).empty());
             CHECK(world.killsByPlayer() + world.knockdowns() == 1);
@@ -361,9 +378,7 @@ TEST_CASE("a player who lies down commits no crime, whatever their car rolls int
     SUBCASE("a car") {
         World world;
         getIn(world, kMyCar);
-        world.setPlayerHealth({.points = 0.0F});
-        CHECK(step(world).empty());
-        REQUIRE(world.playerDown());
+        takeOut(world, goesTo);
         world.placeCar(kOtherCar, {0.0F, 0.0F}, 0.0F);
         world.placeCar(kMyCar, {-(2.0F * kCarHalfSize.x) - 0.1F, 0.0F}, 0.0F, {20.0F, 0.0F});
         CHECK(play(world, kSimHz / 2).empty());

@@ -344,6 +344,8 @@ HeadlessReport runHeadless(World& world, std::uint64_t frames, const ExtraCheck&
     report.playerHealth = world.playerHealth().points;
     report.armor = world.armor().points;
     report.clinicVisits = world.clinicVisits();
+    report.arrests = world.arrests();
+    report.fines = world.wallet().paidInFines;
     report.crimes = world.crimeLog().total();
     report.crimesSeen = world.crimeLog().count(CrimeFate::Seen);
     report.crimesReported = world.crimeLog().callsLanded();
@@ -377,7 +379,7 @@ std::string toJson(const HeadlessReport& report) {
         R"("traffic_contacts":{},"junction_timeouts":{},"shots_fired":{},)"
         R"("people_hit":{},"kills":{},"kills_by_ai_cars":{},"kills_by_player":{},)"
         R"("cash":{},"player_health":{},"armor":{},)"
-        R"("clinic_visits":{},"crimes":{},"crimes_seen":{},)"
+        R"("clinic_visits":{},"arrests":{},"fines":{},"crimes":{},"crimes_seen":{},)"
         R"("crimes_reported":{},"crimes_unseen":{},"calls_stopped":{},)"
         R"("wanted_level":{},"peak_wanted_level":{},"chase_frames":{},)"
         R"("search_frames":{},"chases_escaped":{},)"
@@ -387,12 +389,12 @@ std::string toJson(const HeadlessReport& report) {
         report.peakTrafficCars, report.knockdowns, report.trafficContacts, report.junctionTimeouts,
         report.shotsFired, report.peopleHit, report.kills, report.killsByAiCars,
         report.killsByPlayer, report.cash, jsonNumber(report.playerHealth),
-        jsonNumber(report.armor), report.clinicVisits, report.crimes, report.crimesSeen,
-        report.crimesReported, report.crimesUnseen, report.callsStopped, report.wantedLevel,
-        report.peakWantedLevel, report.chaseFrames, report.searchFrames, report.chasesEscaped,
-        jsonNumber(report.finalCameraFocus.x), jsonNumber(report.finalCameraFocus.y),
-        jsonNumber(report.finalPlayerPosition.x), jsonNumber(report.finalPlayerPosition.y), crate,
-        violations);
+        jsonNumber(report.armor), report.clinicVisits, report.arrests, report.fines, report.crimes,
+        report.crimesSeen, report.crimesReported, report.crimesUnseen, report.callsStopped,
+        report.wantedLevel, report.peakWantedLevel, report.chaseFrames, report.searchFrames,
+        report.chasesEscaped, jsonNumber(report.finalCameraFocus.x),
+        jsonNumber(report.finalCameraFocus.y), jsonNumber(report.finalPlayerPosition.x),
+        jsonNumber(report.finalPlayerPosition.y), crate, violations);
 }
 
 } // namespace haganav::core

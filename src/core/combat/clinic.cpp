@@ -38,7 +38,7 @@ std::vector<Vec2> findWakeSpots(const CityMap& map, const CollisionMap& solids, 
     return spots;
 }
 
-Vec2 closestClinicSpot(std::span<const Vec2> spots, Vec2 from) {
+Vec2 closestWakeSpot(std::span<const Vec2> spots, Vec2 from) {
     // The third argument is a projection. min_element compares what it gives
     // for each spot, but the answer is still the spot itself.
     const auto closest = std::ranges::min_element(

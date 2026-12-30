@@ -22,7 +22,7 @@
 namespace haganav::core {
 
 void World::noteCrime(CrimeKind kind) {
-    if (playerDown()) {
+    if (playerOut_) {
         return; // such as a car that still rolls into somebody
     }
     crimes_.push_back({.kind = kind, .at = playerPosition_, .car = playerCar_, .tick = tick_});
@@ -97,9 +97,9 @@ bool World::policeSee(Vec2 /*point*/, float /*cap*/) const {
 }
 
 void World::enforceLaw() {
-    if (playerDown()) {
-        // Old orders would let the police go on. The calls stop too, and the
-        // clinic will clear them.
+    if (playerOut_) {
+        // Old orders would let the police go on. The calls stop too, and
+        // wakeUp() will clear them.
         orders_ = {};
         // The player may have done something in the very step in which they
         // fell. Nobody reacts to it any more.
@@ -238,7 +238,7 @@ std::vector<Caller> World::callers() const {
 
 void World::checkCrimes(std::vector<std::string>& broken) const {
     // Pedestrians counts the deaths and turnAndFire() counts the shots. The
-    // log can be lower: nothing is noted while the player lies down.
+    // log can be lower: nothing is noted while the player is out.
     if (crimeLog_.count(CrimeKind::KillPerson) > killsByPlayer()) {
         broken.emplace_back("the player is blamed for a death they did not cause");
     }
@@ -260,7 +260,7 @@ void World::checkCrimes(std::vector<std::string>& broken) const {
 }
 
 void World::checkWanted(std::vector<std::string>& broken) const {
-    // While the player lies down, the calls stand still. So only the other
+    // While the player is out, the calls stand still. So only the other
     // parts of the rule hold then.
     const auto callOk = [this](const Call& call) {
         const bool callersOk = !call.callers.empty() && call.callers.size() <= kMaxCallers &&
@@ -270,11 +270,22 @@ void World::checkWanted(std::vector<std::string>& broken) const {
         const std::uint64_t lands = call.crime.tick + 1 + static_cast<std::uint64_t>(kReportSteps);
         const bool timeOk =
             call.stepsLeft > 0 && call.stepsLeft <= kReportSteps &&
-            (playerDown() || tick_ + static_cast<std::uint64_t>(call.stepsLeft) == lands);
+            (playerOut_ || tick_ + static_cast<std::uint64_t>(call.stepsLeft) == lands);
         return callersOk && timeOk && ruleOf(call.crime.kind).known == KnownBy::PoliceOrCaller;
     };
     if (calls_.all().size() > kMaxCalls || !std::ranges::all_of(calls_.all(), callOk)) {
         broken.emplace_back("a call is broken");
+    }
+    // Waking up ends the chase and the calls. A crime from the step of the move
+    // itself, or later, is a new one. So look only for older news.
+    if (lastWakeVisit_) {
+        const std::uint64_t moved = lastWakeVisit_->tick;
+        const bool oldChase = wanted_.phase != ChasePhase::None && wanted_.lastSeenTick < moved;
+        const bool oldCall = std::ranges::any_of(
+            calls_.all(), [moved](const Call& call) { return call.crime.tick < moved; });
+        if (oldChase || oldCall) {
+            broken.emplace_back("still wanted after waking up");
+        }
     }
 
     // The log adds up the points on its own.

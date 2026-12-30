@@ -3,6 +3,8 @@
 
 #include <doctest/doctest.h>
 
+#include <array>
+#include <cstddef>
 #include <limits>
 #include <map>
 
@@ -74,6 +76,47 @@ TEST_CASE("the clinic takes 20%, rounded up") {
     CHECK(clinicFee(std::numeric_limits<int>::max()) == 429496730); // no overflow
 }
 
+TEST_CASE("the fine is 4% for each wanted level, rounded up") {
+    constexpr int kMost = std::numeric_limits<int>::max();
+    struct Row {
+        int cash;
+        std::array<int, 6> fines; // at level 0, 1, 2, 3, 4 and 5
+    };
+    constexpr std::array<Row, 6> kRows{{
+        {.cash = -50, .fines = {0, 0, 0, 0, 0, 0}},
+        {.cash = 0, .fines = {0, 0, 0, 0, 0, 0}},
+        {.cash = 1, .fines = {0, 1, 1, 1, 1, 1}},
+        {.cash = 9, .fines = {0, 1, 1, 2, 2, 2}},
+        {.cash = 101, .fines = {0, 5, 9, 13, 17, 21}},
+        // 20 times this is far too big for an int.
+        {.cash = kMost, .fines = {0, 85899346, 171798692, 257698038, 343597384, 429496730}},
+    }};
+    for (const Row& row : kRows) {
+        for (std::size_t level = 0; level < row.fines.size(); ++level) {
+            CAPTURE(row.cash);
+            CAPTURE(level);
+            CHECK(arrestFine(row.cash, static_cast<int>(level)) == row.fines.at(level));
+            if (row.cash < 0) {
+                continue; // no wallet can hold this
+            }
+            Wallet wallet{.startCash = row.cash};
+            CHECK(payFine(wallet, static_cast<int>(level)) == row.fines.at(level));
+            CHECK(wallet.paidInFines == row.fines.at(level));
+            CHECK(wallet.cash == row.cash - row.fines.at(level));
+            CHECK(addsUp(wallet));
+        }
+        // An arrest at the highest level costs as much as the clinic.
+        CHECK(arrestFine(row.cash, 5) == clinicFee(row.cash));
+    }
+}
+
+TEST_CASE("a level that does not exist never takes more than the cash") {
+    constexpr int kMost = std::numeric_limits<int>::max();
+    CHECK(arrestFine(100, -1) == 0);
+    CHECK(arrestFine(100, 26) == 100); // 4 * 26 is more than 100%
+    CHECK(arrestFine(kMost, kMost) == kMost);
+}
+
 TEST_CASE("a player with 125 shekels can buy the gun again after the clinic") {
     Wallet wallet{.startCash = 125};
     CHECK(payClinic(wallet) == 25);
@@ -113,7 +156,7 @@ TEST_CASE("the wallet always adds up") {
     Wallet wallet;
     Mulberry32 random{3};
     for (int i = 0; i < 1000; ++i) {
-        switch (random.below(4)) {
+        switch (random.below(5)) {
         case 0:
             static_cast<void>(spend(wallet, kGunPrice));
             break;
@@ -122,6 +165,9 @@ TEST_CASE("the wallet always adds up") {
             break;
         case 2:
             payClinic(wallet);
+            break;
+        case 3:
+            payFine(wallet, 1 + static_cast<int>(random.below(5)));
             break;
         default:
             pickUp(wallet, dropAmount(random));
@@ -134,6 +180,7 @@ TEST_CASE("the wallet always adds up") {
     CHECK(wallet.pickedUp > 0);
     CHECK(wallet.spent > 0);
     CHECK(wallet.paidAtClinic > 0);
+    CHECK(wallet.paidInFines > 0);
 }
 
 TEST_CASE("a wallet that lost or gained money does not add up") {

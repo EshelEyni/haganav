@@ -204,6 +204,7 @@ World::World(const CityMap& map, const CityProps& props)
     addPlayer(start.value_or(center));
     weaponSpots_ = placeWeaponSpots(map, citySolids, playerPosition_, kWeaponSpotSeed);
     clinicSpots_ = findWakeSpots(map, citySolids, playerPosition_, WakeKind::Clinic);
+    stationSpots_ = findWakeSpots(map, citySolids, playerPosition_, WakeKind::Station);
 
     // The pedestrians come after them, so the bodies before them keep the ids
     // they had before pedestrians existed. Like the traffic pool, they wait
@@ -356,8 +357,8 @@ void World::addPlayer(Vec2 start) {
 }
 
 void World::update(const InputState& input) {
-    if (playerDownSteps_ && *playerDownSteps_ >= kPlayerDownSteps) {
-        wakeAtClinic(); // before all else, so the whole step sees the new place
+    if (playerOut_ && playerOut_->steps >= maxStepsOut(playerOut_->goesTo)) {
+        wakeUp(playerOut_->goesTo); // before all else, so the whole step sees the new place
     }
     previousCameraFocus_ = cameraFocus_;
     previousCameraDistance_ = cameraDistance_;
@@ -377,7 +378,7 @@ void World::update(const InputState& input) {
     // From here on, the player can do things that are a crime.
     crimes_.clear();
     // In free camera the keys move the camera, so the player gets no move,
-    // no drive input and no E. A player who lies down gets none of them either.
+    // no drive input and no E. A player who is out gets none of them either.
     if (input.enterExit && playerHasControl()) {
         if (playerCar_) {
             getOut(*playerCar_);
@@ -385,7 +386,7 @@ void World::update(const InputState& input) {
             getIn();
         }
     }
-    if (playerDown()) {
+    if (playerOut_) {
         // Both pedals: the car brakes to a stop, and it does not reverse.
         stepMovers({}, false, {.throttle = 1.0F, .brake = 1.0F});
     } else if (freeCamera_) {

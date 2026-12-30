@@ -2,6 +2,7 @@
 #include "core/collision_map.hpp"
 #include "core/combat/armor.hpp"
 #include "core/combat/cash.hpp"
+#include "core/combat/clinic.hpp"
 #include "core/combat/health.hpp"
 #include "core/combat/weapon.hpp"
 #include "core/fixed_timestep.hpp"
@@ -574,4 +575,17 @@ TEST_CASE("a player who lies down for more than 3 s is reported") {
     CHECK_FALSE(reports(world.checkInvariants(), rule));
     world.setPlayerDownSteps(kPlayerDownSteps + 1);
     CHECK(reports(world.checkInvariants(), rule));
+}
+
+TEST_CASE("a player who is under arrest for more than 2 s is reported") {
+    REQUIRE(kArrestedSteps == 120);
+    World world;
+    const std::string rule = "under arrest too long";
+    world.setPlayerOut(PlayerOut{.goesTo = WakeKind::Station, .steps = kArrestedSteps});
+    CHECK(world.checkInvariants().empty());
+    world.setPlayerOut(PlayerOut{.goesTo = WakeKind::Station, .steps = kArrestedSteps + 1});
+    CHECK(world.checkInvariants() == std::vector<std::string>{rule});
+    // Somebody who lies down may take longer.
+    world.setPlayerDownSteps(kArrestedSteps + 1);
+    CHECK(world.checkInvariants().empty());
 }

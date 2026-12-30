@@ -1,4 +1,5 @@
 #include "core/combat/cash.hpp"
+#include "core/combat/clinic.hpp"
 #include "core/hud/clinic_notice.hpp"
 #include "core/input.hpp"
 #include "core/math.hpp"
@@ -130,6 +131,21 @@ TEST_CASE("a clinic that took nothing gives no second line") {
     const ClinicNotice free = makeClinicNotice(0);
     CHECK(free.title == wokeUpTitle());
     CHECK_FALSE(free.cost);
+}
+
+TEST_CASE("an arrest shows neither the darkness nor the notice of the clinic") {
+    World world;
+    world.arrestPlayer();
+    for (int i = 0; i < kArrestedSteps + 1; ++i) {
+        CAPTURE(i);
+        CHECK(clinicDarkness(world) == 0.0F);
+        CHECK_FALSE(clinicNotice(world));
+        world.update({});
+    }
+    REQUIRE(world.arrests() == 1);
+    REQUIRE(world.lastWakeVisit()->kind == WakeKind::Station);
+    CHECK(clinicDarkness(world) == 0.0F);
+    CHECK_FALSE(clinicNotice(world));
 }
 
 TEST_CASE("the notice shows for 4 s from the step of the move") {

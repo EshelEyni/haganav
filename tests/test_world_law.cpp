@@ -336,6 +336,67 @@ TEST_CASE("the clinic ends the chase and the calls, and no orders are left meanw
     CHECK(world.wanted().level() == 0);
 }
 
+TEST_CASE("an arrest ends the chase and the calls too, and nothing goes on meanwhile") {
+    StreetScene scene(kOpenSpot, {kOpenSpot.x + 10.0F, kOpenSpot.y});
+    World& world = scene.world;
+    world.startWanted(3);
+    setPhase(world, ChasePhase::Chase);
+    scene.shoot();
+    REQUIRE(world.policeOrders().phase == ChasePhase::Chase);
+    REQUIRE(world.trail().newest().has_value());
+    REQUIRE(world.calls().all().size() == 1);
+
+    world.arrestPlayer();
+    CHECK(world.policeOrders().phase == ChasePhase::None); // at once
+    const int stepsLeft = world.calls().all().front().stepsLeft;
+    for (int i = 0; i < kArrestedSteps; ++i) {
+        step(world);
+        REQUIRE(world.playerArrested());
+        CHECK(world.policeOrders().phase == ChasePhase::None);
+        CHECK(world.wanted().level() == 3); // the fine needs it
+        CHECK(world.calls().all().front().stepsLeft == stepsLeft);
+    }
+    step(world);
+    CHECK(world.arrests() == 1);
+    CHECK(world.lastWakeVisit()->fee == 24); // 12% of 200
+    CHECK(world.wanted().phase == ChasePhase::None);
+    CHECK(world.wanted().level() == 0);
+    CHECK(world.calls().all().empty());
+    CHECK(world.calls().removed() == 1);
+    CHECK_FALSE(world.trail().newest().has_value());
+    CHECK(world.chasesEscaped() == 0); // that was no escape
+    step(world, 300);
+    CHECK(world.wanted().level() == 0);
+}
+
+TEST_CASE("a player who is still wanted after waking up is reported") {
+    const std::string rule = "still wanted after waking up";
+    const auto reported = [&rule](const World& world) {
+        const Messages broken = world.checkInvariants();
+        return std::ranges::find(broken, rule) != broken.end();
+    };
+    World world;
+    step(world, 10);
+    world.arrestPlayer();
+    step(world, kArrestedSteps + 1);
+    REQUIRE(world.lastWakeVisit());
+    const std::uint64_t moved = world.lastWakeVisit()->tick;
+    for (const bool old : {true, false}) {
+        CAPTURE(old);
+        // A crime in the step of the move is a new one, so it is allowed.
+        const std::uint64_t tick = old ? moved - 1 : moved;
+        world.setWanted({.points = 1, .phase = ChasePhase::Search, .lastSeenTick = tick});
+        CHECK(reported(world) == old);
+        world.setWanted({});
+        Calls calls;
+        calls.add({.kind = CrimeKind::HitCar, .tick = tick}, std::array{std::uint32_t{1}});
+        world.setCalls(calls);
+        CHECK(reported(world) == old);
+        world.setCalls({});
+    }
+    CHECK(world.checkInvariants().empty());
+}
+
 TEST_CASE("the counts of the calls go on after the clinic") {
     StreetScene scene(kOpenSpot, {kOpenSpot.x + 10.0F, kOpenSpot.y});
     World& world = scene.world;

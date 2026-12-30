@@ -112,10 +112,27 @@ static_assert(kShotSolidTolerance < kWallThickness,
 // How long the player lies on the ground once their health runs out: 3 s.
 inline constexpr int kPlayerDownSteps = 3 * kSimHz;
 
-// What happened when the player last woke up at a clinic.
-struct ClinicVisit {
+// How long an arrested player stands there before they wake up at the police
+// station: 2 s.
+inline constexpr int kArrestedSteps = 2 * kSimHz;
+
+// The player is out of the game for a while: they lie on the ground, or they
+// are under arrest. One value holds both cases, so they can never be both.
+struct PlayerOut {
+    WakeKind goesTo = WakeKind::Clinic; // a clinic: they lie. A station: under arrest.
+    int steps = 0;                      // for how many steps by now
+};
+
+// How long a player who goes to this kind of place is out.
+[[nodiscard]] constexpr int maxStepsOut(WakeKind goesTo) {
+    return goesTo == WakeKind::Clinic ? kPlayerDownSteps : kArrestedSteps;
+}
+
+// What happened when the player last woke up at a clinic or a police station.
+struct WakeVisit {
+    WakeKind kind = WakeKind::Clinic;
     Vec2 at;                // where the player woke up
-    int fee = 0;            // what the clinic took, in shekels
+    int fee = 0;            // what the clinic took, or the fine, in shekels
     std::uint64_t tick = 0; // World::tick() before the step of the move
     // True if the spot was clear of solids, cars and people. The world looks
     // at the start of the step, before anything moves. checkInvariants()
@@ -187,7 +204,8 @@ public:
     explicit World(const CityMap& map, const CityProps& props = {});
 
     // Advances the world by exactly one fixed simulation step:
-    // A player who lay down for kPlayerDownSteps first wakes up at a clinic.
+    // A player who lay down for kPlayerDownSteps first wakes up at a clinic, and
+    // one who was under arrest for kArrestedSteps at a police station.
     // E then gets the player in or out of a car. Then the input sets the
     // velocity of the player on foot, or drives the player's car. In a
     // city, AI cars and pedestrians far from the camera leave, new ones
@@ -200,8 +218,7 @@ public:
     // and rises as it speeds up (see "The driving camera" in camera_rig.hpp).
     // In free camera the move input pans the camera. The player gets no move
     // and no drive input then, and E, B, V and the gun do nothing.
-    // While the player lies down (see playerDown()), only the camera's
-    // controls work.
+    // While the player is out (see playerOut()), only the camera's controls work.
     void update(const InputState& input);
 
     [[nodiscard]] std::uint64_t tick() const { return tick_; }
@@ -460,7 +477,7 @@ public:
     // The cash on the ground, oldest first. Each dead person drops some next
     // to their feet (see cashSpot()), whoever killed them. On foot, the player
     // picks up every drop within kCashReach, in free camera too. In a car, or
-    // lying down, they pick up nothing.
+    // while they are out (see playerOut()), they pick up nothing.
     [[nodiscard]] std::span<const CashDrop> cashDrops() const { return cashDrops_.all(); }
     // Puts `amount` shekels on the ground. Like placePlayer(), it does not
     // check for solids. Tests use it to put cash anywhere.
@@ -501,46 +518,74 @@ public:
     // the player. After kHealWaitSteps with no harm it grows back slowly.
     [[nodiscard]] const Health& playerHealth() const { return playerHealth_; }
     // The player's armor (see armor.hpp). It never grows back. The player
-    // wakes up at a clinic without any.
+    // wakes up at a clinic or a police station without any.
     [[nodiscard]] const Armor& armor() const { return armor_; }
     // Replaces the armor. The game never does this. Tests use it.
     void setArmor(const Armor& armor) { armor_ = armor; }
     // The only way to hurt the player, whatever the cause is. The armor takes
     // the damage first (see harmThroughArmor()). With no health left, the
-    // player starts to lie down. It does nothing to a player who already
-    // lies down. So a second cause in the same step cannot start those 3 s
-    // again.
+    // player starts to lie down. It does nothing to a player who is out (see
+    // playerOut()). So a second cause in the same step cannot start those 3 s
+    // again, and nobody can hurt a player who is under arrest.
     void harmPlayer(float damage);
     // True while the player lies on the ground, because no health is left. It
     // lasts kPlayerDownSteps steps. At the start of the next step, the player
-    // wakes up at a clinic (see lastClinicVisit()). On foot their body stays
+    // wakes up at a clinic (see lastWakeVisit()). On foot their body stays
     // in the world, so cars still stop for it and still push it. In a car,
     // both pedals are down, so the car stops.
-    [[nodiscard]] bool playerDown() const { return playerDownSteps_.has_value(); }
+    [[nodiscard]] bool playerDown() const {
+        return playerOut_ && playerOut_->goesTo == WakeKind::Clinic;
+    }
+    // For how many steps the player has been down. std::nullopt while they are
+    // up, and also under arrest.
+    [[nodiscard]] std::optional<int> playerDownSteps() const {
+        if (!playerOut_ || playerOut_->goesTo != WakeKind::Clinic) {
+            return std::nullopt;
+        }
+        return playerOut_->steps;
+    }
+    // Arrests the player, here and now. They stand still for kArrestedSteps
+    // steps, and a car brakes. Nothing hurts them meanwhile. At the start of the
+    // next step, they wake up at a police station (see lastWakeVisit()). It does
+    // nothing to a player who lies down or is under arrest already.
+    void arrestPlayer();
+    // True while the player is under arrest.
+    [[nodiscard]] bool playerArrested() const {
+        return playerOut_ && playerOut_->goesTo == WakeKind::Station;
+    }
+    // Both cases in one: where the player goes next, and for how many steps they
+    // have been out. std::nullopt in normal play.
+    [[nodiscard]] const std::optional<PlayerOut>& playerOut() const { return playerOut_; }
     // True if the keys move the player or the car. In free camera they move
-    // the camera instead, and a player who lies down can do nothing.
-    [[nodiscard]] bool playerHasControl() const { return !freeCamera_ && !playerDown(); }
-    // For how many steps the player has been down. std::nullopt while they are up.
-    [[nodiscard]] std::optional<int> playerDownSteps() const { return playerDownSteps_; }
-    // Replaces the player's health, or the time they have been down. The game
+    // the camera instead, and a player who is out can do nothing.
+    [[nodiscard]] bool playerHasControl() const { return !freeCamera_ && !playerOut_; }
+    // Replaces the player's health, or how long they have been out. The game
     // never does this. With 0 points, the player falls at the end of the next
     // step. Tests use them.
     void setPlayerHealth(const Health& health) { playerHealth_ = health; }
-    void setPlayerDownSteps(std::optional<int> steps) { playerDownSteps_ = steps; }
+    void setPlayerOut(const std::optional<PlayerOut>& out) { playerOut_ = out; }
+    void setPlayerDownSteps(std::optional<int> steps) {
+        playerOut_.reset();
+        if (steps) {
+            playerOut_ = PlayerOut{.goesTo = WakeKind::Clinic, .steps = *steps};
+        }
+    }
 
     // Where the player can wake up (see clinic.hpp). There is always at least
     // one spot. They never change.
     [[nodiscard]] std::span<const Vec2> clinicSpots() const { return clinicSpots_; }
-    // The last time the player woke up at a clinic, or std::nullopt before the
-    // first one. The player is then on foot at the closest clinic, with full
-    // health. The gun, all ammo and the armor are gone, and the clinic took
-    // clinicFee() of the cash. A car the player sat in stays where it stopped.
+    [[nodiscard]] std::span<const Vec2> stationSpots() const { return stationSpots_; }
+    // The last time the player woke up at a clinic or a police station, or
+    // std::nullopt before the first one. The player is then on foot at the
+    // closest place of that kind. The gun, all ammo, the armor and the wanted
+    // level are gone. A car the player sat in stays where it stopped.
+    // - A clinic gives full health, and takes clinicFee() of the cash.
+    // - A station leaves the health as it is, and takes arrestFine().
     // The HUD can compare its tick with tick() to see how old it is.
-    [[nodiscard]] const std::optional<ClinicVisit>& lastClinicVisit() const {
-        return lastClinicVisit_;
-    }
-    // How many times the player has woken up at a clinic.
+    [[nodiscard]] const std::optional<WakeVisit>& lastWakeVisit() const { return lastWakeVisit_; }
+    // How many times the player has woken up at a clinic, and at a station.
     [[nodiscard]] std::uint64_t clinicVisits() const { return clinicVisits_; }
+    [[nodiscard]] std::uint64_t arrests() const { return arrests_; }
 
     // The player's gun (see weapon.hpp). The player starts without one.
     // On foot, with the gun in hand and `fire` on, the player turns to the
@@ -567,7 +612,7 @@ public:
     [[nodiscard]] bool lineIsFree(Vec2 from, Vec2 to) const;
 
     // What the player did in the last step that is a crime (see CrimeKind), in
-    // the order it was written down. A player who lies down commits no crime,
+    // the order it was written down. A player who is out commits no crime,
     // whatever their car still rolls into.
     // - StealCar: they got into a car they never drove before.
     // - HurtPerson: their car knocked a person down, or a bullet hit a person
@@ -587,7 +632,7 @@ public:
     // What the police know, and how long the player has been hiding (see
     // wanted.hpp). A crime counts once the police see it, or once a person who
     // saw it has called them. The chase ends when the player hid for long
-    // enough, or wakes up at the clinic.
+    // enough, or wakes up at a clinic or a station.
     [[nodiscard]] const Wanted& wanted() const { return wanted_; }
     // Starts a search at the player's place, with the points of this level. It
     // replaces a chase that runs already. A level of 0 or less does nothing.
@@ -601,7 +646,7 @@ public:
     // caller who left the world is not in it, but their call still lands.
     [[nodiscard]] std::vector<Caller> callers() const;
     // What the police cars and the officers will act on in the next step.
-    // Empty while the player lies down, so nobody goes on after them.
+    // Empty while the player is out, so nobody goes on after them.
     [[nodiscard]] const PoliceOrders& policeOrders() const { return orders_; }
     // The player's way on foot while the police know where they are. It is
     // empty once the chase is over.
@@ -712,15 +757,15 @@ private:
     // not move the camera.
     void standPlayer(Vec2 at);
 
-    // The clinic closest to the player, or the closest free spot next to it if
-    // something stands there. It is free as spotTaken() says. If nothing is
-    // free, it is the clinic's own spot.
-    [[nodiscard]] Vec2 findWakeSpot() const;
+    // The clinic or station closest to the player, or the closest free spot next
+    // to it if something stands there. It is free as spotTaken() says. If nothing
+    // is free, it is the place's own spot.
+    [[nodiscard]] Vec2 findWakeSpot(WakeKind kind) const;
 
-    // Moves the player, whose time on the ground is over, to the clinic (see
-    // lastClinicVisit()). It runs at the start of a step. So the camera, the
+    // Moves the player, whose time out is over, to a clinic or a station (see
+    // lastWakeVisit()). It runs at the start of a step. So the camera, the
     // traffic and the people all see the new place in the same step.
-    void wakeAtClinic();
+    void wakeUp(WakeKind kind);
 
     // One step of everything that moves, around the physics step. This is
     // the one place that steps physics:
@@ -790,8 +835,8 @@ private:
     void fireShot(Vec2 direction);
 
     // One step of the player's health, once everything has moved: it heals,
-    // the cars hurt it, and the player may fall. For a player who lies down,
-    // it only counts the steps.
+    // the cars hurt it, and the player may fall. For a player who is out, it
+    // only counts the steps.
     // `cars` are the cars that moved in this step, as the pedestrians see
     // them. `velocityBefore` is how fast the player went before the hit. On
     // foot, it is the velocity from the last step. In a car, it is the car's
@@ -812,7 +857,7 @@ private:
     void hurtPlayer(std::span<const CarView> cars, Vec2 velocityBefore);
 
     // Writes down a crime of the player, here and now, in both crimes_ and
-    // crimeLog_. It does nothing while the player lies down. This function
+    // crimeLog_. It does nothing while the player is out. This function
     // and all the ones about the law below live in world_police.cpp.
     void noteCrime(CrimeKind kind);
     // The player got into car `car`. It is a crime once for each car.
@@ -831,7 +876,7 @@ private:
     //    nobody saw it (see judgeCrime()).
     // 3. The chase, or the search, goes on for one step.
     // 4. The trail grows, and the police get their orders for the next step.
-    // While the player lies down, it only takes back the orders.
+    // While the player is out, it only takes back the orders.
     void enforceLaw();
     // Everyone who can see the player at `at` (see kWitnessSight).
     [[nodiscard]] std::vector<Witness> witnessesOf(Vec2 at) const;
@@ -881,8 +926,8 @@ private:
     PushMemory pushMemory_;
     Health playerHealth_;
     Armor armor_;
-    std::optional<int> playerDownSteps_; // see playerDownSteps()
-    int playerHitCooldown_ = 0;          // steps until a car can hurt the player on foot again
+    std::optional<PlayerOut> playerOut_;
+    int playerHitCooldown_ = 0; // steps until a car can hurt the player on foot again
     Weapon weapon_;
     Mulberry32 weaponRandom_{kWeaponSeed};
     // The direction to the last aim point, and for how many more steps the
@@ -904,9 +949,11 @@ private:
     Mulberry32 cashRandom_{kCashSeed};
     std::vector<Vec2> weaponSpots_;
     std::optional<BuyReport> lastBuy_;
-    std::vector<Vec2> clinicSpots_{kTestPlayerStart}; // a city replaces it
-    std::optional<ClinicVisit> lastClinicVisit_;
+    std::vector<Vec2> clinicSpots_{kTestPlayerStart};  // a city replaces it
+    std::vector<Vec2> stationSpots_{kTestPlayerStart}; // the same
+    std::optional<WakeVisit> lastWakeVisit_;
     std::uint64_t clinicVisits_ = 0;
+    std::uint64_t arrests_ = 0;
     std::vector<Crime> crimes_; // of the last step (see crimes())
     CrimeLog crimeLog_;
     std::vector<std::size_t> takenCars_; // every car the player has driven, by index
