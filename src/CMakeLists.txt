@@ -83,6 +83,7 @@ add_library(haganav_core STATIC
     core/traffic/routes.cpp
     core/traffic/traffic.cpp
     core/walk_cycle.cpp
+    core/warmup.cpp
     core/world.cpp
     core/world_combat.cpp
     core/world_police.cpp

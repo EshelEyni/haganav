@@ -84,6 +84,7 @@ add_executable(haganav_tests
     test_wall_colors.cpp
     test_walls_and_lamps.cpp
     test_wanted.cpp
+    test_warmup.cpp
     test_weapon.cpp
     test_weapon_spots.cpp
     test_world.cpp
@@ -170,6 +171,13 @@ if(TARGET haganav)
             "-DHAGANAV_SOURCE_DIR=${PROJECT_SOURCE_DIR}"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/headless_determinism.cmake")
     set_tests_properties(headless_city_determinism PROPERTIES LABELS slow)
+
+    # --wanted N must reach the world. The test scene needs no map file, so this
+    # is fast in debug too.
+    add_test(NAME wanted_option_starts_a_search
+        COMMAND haganav --headless --test-scene --frames 600 --wanted 3)
+    set_tests_properties(wanted_option_starts_a_search PROPERTIES
+        PASS_REGULAR_EXPRESSION "\"ok\":true.*\"peak_wanted_level\":3,")
 
     # The weapon spots of the real city (#346). The test case reads the big map
     # file, so it is skipped in a normal run, and it is slow in debug too.
