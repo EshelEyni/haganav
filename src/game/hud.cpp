@@ -1,5 +1,6 @@
 #include "game/hud.hpp"
 
+#include "core/combat/clinic.hpp"
 #include "core/text/bidi.hpp"
 #include "core/text/label_font.hpp"
 #include "game/gpu_resources.hpp"
@@ -400,10 +401,12 @@ Hud::Hud(const core::CityMap& map, std::span<const core::Vec2> weaponSpots, HudF
     areaName_ = map.city.nameHe.empty() ? map.city.name
                                         : core::toVisualOrder(std::string_view(map.city.nameHe));
 
-    // A hospital helps the player as a clinic does, so it gets the same marker.
-    clinics_.reserve(map.places.size());
+    // A hospital counts as a clinic (see wakeKindOf()), so it gets the same
+    // marker. A police station gets none.
     for (const core::MapPlace& place : map.places) {
-        clinics_.push_back(place.point);
+        if (core::wakeKindOf(place.kind) == core::WakeKind::Clinic) {
+            clinics_.push_back(place.point);
+        }
     }
 
     // Bake the street map once. Each frame then only cuts a circle out of it.

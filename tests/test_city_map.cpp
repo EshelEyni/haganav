@@ -224,17 +224,20 @@ TEST_CASE("land use rules are checked") {
 TEST_CASE("places load with their kind and point") {
     const auto result = parseCityMap(smallMapWithPlaces(
         R"([{"osm_id": 7, "kind": "clinic", "point": [1.5, -2.5]},
-            {"osm_id": 8, "kind": "hospital", "point": [10, 10]}])")); // on the edge: inside
+            {"osm_id": 8, "kind": "hospital", "point": [10, 10]},
+            {"osm_id": 9, "kind": "police", "point": [0, 0]}])")); // 8 is on the edge: inside
     INFO("error was: " << result.error);
     REQUIRE(result.map);
     const auto& places = result.map->places;
-    REQUIRE(places.size() == 2);
+    REQUIRE(places.size() == 3);
     CHECK(places[0].osmId == 7);
     CHECK(places[0].kind == PlaceKind::Clinic);
     CHECK(places[0].point.x == doctest::Approx(1.5F));
     CHECK(places[0].point.y == doctest::Approx(-2.5F));
     CHECK(places[1].osmId == 8);
     CHECK(places[1].kind == PlaceKind::Hospital);
+    CHECK(places[2].osmId == 9);
+    CHECK(places[2].kind == PlaceKind::Police);
 }
 
 TEST_CASE("a file with no places list, or an empty one, has no places") {

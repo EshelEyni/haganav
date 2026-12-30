@@ -176,4 +176,11 @@ if(TARGET haganav)
     set_tests_properties(clinics_in_the_city PROPERTIES
         LABELS slow
         PASS_REGULAR_EXPRESSION "test cases: +1 \\| +1 passed \\| +0 failed")
+
+    # The police station of the real city (#402), in the same way.
+    add_test(NAME station_in_the_city
+        COMMAND haganav_tests --no-skip "--test-case=the police station of the whole city")
+    set_tests_properties(station_in_the_city PROPERTIES
+        LABELS slow
+        PASS_REGULAR_EXPRESSION "test cases: +1 \\| +1 passed \\| +0 failed")
 endif()

@@ -89,6 +89,7 @@ struct LandUse {
 enum class PlaceKind : std::uint8_t {
     Clinic,
     Hospital,
+    Police, // a police station
 };
 
 // A spot the game needs to find, such as a clinic. It has no name on purpose:

@@ -196,7 +196,7 @@ World::World(const CityMap& map, const CityProps& props)
     }
     addPlayer(start.value_or(center));
     weaponSpots_ = placeWeaponSpots(map, citySolids, playerPosition_, kWeaponSpotSeed);
-    clinicSpots_ = findClinicSpots(map, citySolids, playerPosition_);
+    clinicSpots_ = findWakeSpots(map, citySolids, playerPosition_, WakeKind::Clinic);
 
     // The pedestrians come last, so the bodies before them keep the ids
     // they had before pedestrians existed. Like the traffic pool, they wait

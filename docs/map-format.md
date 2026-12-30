@@ -40,7 +40,7 @@ The game (`src/core/map/`) reads it.
 | `buildings` | array | Building objects. |
 | `landuse` | array | Land use area objects. |
 | `graph` | object | The road graph for AI drivers. |
-| `places` | array | Optional. Place objects, such as clinics. A missing list means "none". |
+| `places` | array | Optional. Place objects, such as clinics and police stations. A missing list means "none". |
 
 ## `city`
 
@@ -128,10 +128,12 @@ Spots the game needs to find. The list is optional, so older version 2 files sta
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `osm_id` | int | OSM node, way or relation id. OSM numbers these three separately, so two places can share an id. |
-| `kind` | string | OSM `amenity` value: `"clinic"` or `"hospital"`. |
+| `kind` | string | OSM `amenity` value: `"clinic"`, `"hospital"` or `"police"` (a police station). |
 | `point` | `[x, y]` | The node, or the middle of the box around an area. Inside `bounds`. |
 
 A point often lies inside a building. It is not always a spot where a person can stand.
+
+A hospital counts as a clinic. A police station never does.
 
 Places have no name. The names of Israeli clinics are mostly brands of the health funds.
 
