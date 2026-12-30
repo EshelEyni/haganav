@@ -91,6 +91,7 @@ private:
 // --- Who calls ----------------------------------------------------------------------
 
 inline constexpr std::size_t kMaxCallers = 3; // for one crime
+inline constexpr float kWitnessSight = 30.0F; // a person sees the player this far, in meters
 
 // A person who saw a crime. The id belongs to this one person. The index of
 // their slot would not do: a new person gets the slot once this one is gone.
@@ -131,7 +132,12 @@ public:
 
     // Removes the waiting calls about this kind of crime, because the police
     // saw one themselves. Nobody stopped these calls, so stopped() stays.
-    void drop(CrimeKind kind);
+    // Returns how many it removed.
+    int drop(CrimeKind kind);
+
+    // Removes every waiting call. The counts below stay, because they are about
+    // the whole game. `calls = Calls{}` would set them back to 0.
+    void clear();
 
     // Runs one simulation step. Returns the crimes whose call lands in it,
     // oldest call first. A call lands in the kReportSteps-th step after add().
@@ -144,11 +150,33 @@ public:
     [[nodiscard]] int stopped() const { return stopped_; }
     // How many calls add() refused because kMaxCalls waited already.
     [[nodiscard]] int refused() const { return refused_; }
+    // How many calls drop() and clear() removed.
+    [[nodiscard]] int removed() const { return removed_; }
 
 private:
     std::vector<Call> calls_;
     int stopped_ = 0;
     int refused_ = 0;
+    int removed_ = 0;
 };
+
+// --- What becomes of a crime ------------------------------------------------------------
+
+enum class CrimeFate : std::uint8_t {
+    Seen,     // the police know at once
+    Called,   // somebody saw it, and calls the police
+    Unseen,   // nobody saw it who would tell the police
+    Repeated, // it is part of a crime that counted a moment ago (see RepeatTimes)
+};
+
+inline constexpr std::size_t kCrimeFateCount = static_cast<std::size_t>(CrimeFate::Repeated) + 1;
+
+// Decides what becomes of a new crime. `policeSaw` is true if some police saw
+// it, and `witnesses` are the other people who did. It may start a call in
+// `calls`, or drop the ones that the police need no more. Only for Seen must
+// the caller tell the police (see learnOf() in wanted.hpp).
+[[nodiscard]] CrimeFate judgeCrime(const Crime& crime, bool policeSaw,
+                                   std::span<const Witness> witnesses, Calls& calls,
+                                   RepeatTimes& repeats);
 
 } // namespace haganav::core

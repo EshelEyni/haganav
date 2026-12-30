@@ -112,6 +112,8 @@ TEST_CASE("headless city runs are deterministic too") {
     const HeadlessReport ra = runHeadless(a, kScriptCycleFrames);
     const HeadlessReport rb = runHeadless(b, kScriptCycleFrames);
     CHECK(ra.shotsFired > 0);
+    // Each shot is a crime. So the law had something to do in these runs.
+    CHECK(ra.crimes >= ra.shotsFired);
     CHECK(ra.ok);
     CHECK(ra.finalPlayerPosition.x == rb.finalPlayerPosition.x);
     CHECK(ra.finalPlayerPosition.y == rb.finalPlayerPosition.y);
@@ -134,7 +136,10 @@ TEST_CASE("the JSON summary has the key fields") {
     // Nor shots: the script fires only in the last part of the cycle.
     CHECK(json.find("\"shots_fired\":0,\"people_hit\":0,\"kills\":0,\"kills_by_ai_cars\":0,"
                     "\"kills_by_player\":0,\"cash\":200,\"player_health\":100.000,\"armor\":0.000,"
-                    "\"clinic_visits\":0,\"crimes\":0,") != std::string::npos);
+                    "\"clinic_visits\":0,\"crimes\":0,\"crimes_seen\":0,\"crimes_reported\":0,"
+                    "\"crimes_unseen\":0,\"calls_stopped\":0,\"wanted_level\":0,"
+                    "\"peak_wanted_level\":0,\"chase_frames\":0,\"search_frames\":0,"
+                    "\"chases_escaped\":0,") != std::string::npos);
     CHECK(json.find("\"camera\":[") != std::string::npos);
     CHECK(json.find("\"player\":[") != std::string::npos);
     CHECK(json.find("\"crate\":[") != std::string::npos);
@@ -250,6 +255,48 @@ TEST_CASE("the report counts the people whom AI cars killed, and not those of a 
     CHECK(run.killsByAiCars == (cause == HarmedBy::AiCar ? 1 : 0));
     CHECK(run.killsByPlayer == 0);
     CHECK(run.knockdowns == 0);
+}
+
+TEST_CASE("the report counts what became of the crimes") {
+    HeadlessReport report;
+    report.crimes = 9;
+    report.crimesSeen = 1;
+    report.crimesReported = 2;
+    report.crimesUnseen = 3;
+    report.callsStopped = 4;
+    report.wantedLevel = 1;
+    report.peakWantedLevel = 5;
+    report.chaseFrames = 6;
+    report.searchFrames = 7;
+    report.chasesEscaped = 8;
+    CHECK(toJson(report).find("\"crimes\":9,\"crimes_seen\":1,\"crimes_reported\":2,"
+                              "\"crimes_unseen\":3,\"calls_stopped\":4,\"wanted_level\":1,"
+                              "\"peak_wanted_level\":5,\"chase_frames\":6,\"search_frames\":7,"
+                              "\"chases_escaped\":8,") != std::string::npos);
+}
+
+TEST_CASE("the report counts the frames of a search, and the escape at its end") {
+    // Nobody comes. So the search waits 1800 steps for the police, and the last
+    // of them already counts as hidden. By then the script sits in a car that
+    // the police do not know. So the 600 steps of hiding take only half as long.
+    constexpr std::uint64_t kSearch = 2098; // in the step after these it is over
+    World world;
+    world.startWanted(1);
+    const HeadlessReport report = runHeadless(world, kSearch + 2, {}, false);
+    CHECK(report.ok);
+    CHECK(report.searchFrames == kSearch);
+    CHECK(report.chaseFrames == 0);
+    CHECK(report.wantedLevel == 0);
+    CHECK(report.peakWantedLevel == 1);
+    CHECK(report.chasesEscaped == 1);
+
+    World higher;
+    higher.startWanted(3);
+    const HeadlessReport running = runHeadless(higher, 600);
+    CHECK(running.ok);
+    CHECK(running.wantedLevel == 3);
+    CHECK(running.searchFrames == 600);
+    CHECK(running.chasesEscaped == 0);
 }
 
 TEST_CASE("the report holds the player's cash at the end") {

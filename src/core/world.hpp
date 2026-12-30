@@ -23,9 +23,13 @@
 #include "core/player.hpp"
 #include "core/police/crime.hpp"
 #include "core/police/crime_log.hpp"
+#include "core/police/orders.hpp"
+#include "core/police/trail.hpp"
+#include "core/police/wanted.hpp"
 #include "core/traffic/traffic.hpp"
 #include "core/walk_cycle.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -145,6 +149,16 @@ struct BuyReport {
     std::uint64_t tick = 0; // World::tick() before the step of the press
 };
 
+// How long ago PoliceOrders::aim is: 15 steps (0.25 s). Guns aim where the
+// player was then, so a player who keeps moving is harder to hit.
+inline constexpr std::size_t kAimDelaySteps = kSimHz / 4;
+
+// A person who is calling the police, now and one step ago.
+struct Caller {
+    Vec2 position;
+    Vec2 previousPosition;
+};
+
 // The whole game state. It runs in one of two modes:
 // - Test scene: some box buildings, walls, a few parked cars, and one
 //   bouncing physics crate.
@@ -175,8 +189,8 @@ public:
     // appear, each AI car's agent drives it, and each person's brain picks
     // a velocity. Then physics moves everything. At the end of the step the
     // player turns and fires, the dead leave the street and drop cash, the
-    // player picks up what lies near and may buy something, and the camera
-    // glides toward the player.
+    // player picks up what lies near and may buy something, the law looks at
+    // what the player did, and the camera glides toward the player.
     // While the player drives, the camera looks a little ahead of the car
     // and rises as it speeds up (see "The driving camera" in camera_rig.hpp).
     // In free camera the move input pans the camera. The player gets no move
@@ -548,12 +562,13 @@ public:
     [[nodiscard]] bool lineIsFree(Vec2 from, Vec2 to) const;
 
     // What the player did in the last step that is a crime (see CrimeKind), in
-    // the order it was written down. Nothing reacts to it yet. A player who
-    // lies down commits no crime, whatever their car still rolls into.
+    // the order it was written down. A player who lies down commits no crime,
+    // whatever their car still rolls into.
     // - StealCar: they got into a car they never drove before.
     // - HurtPerson: their car knocked a person down, or a bullet hit a person
     //   who had full health.
-    // - HitCar: they drove into another car (see kCarBlowSpeed).
+    // - HitCar: they drove into another car (see kCarBlowSpeed). A police car
+    //   counts only while nobody looks for the player.
     // - Shooting: every shot.
     // - KillPerson: a person died whom the player killed (see killsByPlayer()).
     [[nodiscard]] std::span<const Crime> crimes() const { return crimes_; }
@@ -563,6 +578,34 @@ public:
     // Replaces the log. The game never does this. Tests use it to break the
     // rules about crimes.
     void setCrimeLog(const CrimeLog& log) { crimeLog_ = log; }
+
+    // What the police know, and how long the player has been hiding (see
+    // wanted.hpp). A crime counts once the police see it, or once a person who
+    // saw it has called them. The chase ends when the player hid for long
+    // enough, or wakes up at the clinic.
+    [[nodiscard]] const Wanted& wanted() const { return wanted_; }
+    // Starts a search at the player's place, with the points of this level. It
+    // replaces a chase that runs already. A level of 0 or less does nothing.
+    void startWanted(int level);
+    // The calls that wait (see Calls).
+    [[nodiscard]] const Calls& calls() const { return calls_; }
+    // Replace both. The game never does this. Tests use them.
+    void setWanted(const Wanted& wanted) { wanted_ = wanted; }
+    void setCalls(const Calls& calls) { calls_ = calls; }
+    // Everyone who is on the phone to the police now, each of them once. A
+    // caller who left the world is not in it, but their call still lands.
+    [[nodiscard]] std::vector<Caller> callers() const;
+    // What the police cars and the officers will act on in the next step.
+    // Empty while the player lies down, so nobody goes on after them.
+    [[nodiscard]] const PoliceOrders& policeOrders() const { return orders_; }
+    // The player's way on foot while the police know where they are. It is
+    // empty once the chase is over.
+    [[nodiscard]] const Trail& trail() const { return trail_; }
+    // How many chases ended because the player hid for long enough.
+    [[nodiscard]] std::uint64_t chasesEscaped() const { return chasesEscaped_; }
+    // True if some police see `point` from at most `cap` meters away. Always
+    // false: there are no police in the streets yet (#423).
+    [[nodiscard]] bool policeSee(Vec2 point, float cap) const;
 
     // The physics crate exists only in the test scene.
     [[nodiscard]] std::optional<Vec2> cratePosition() const;
@@ -633,6 +676,8 @@ private:
     // Adds the invariants of the player's crimes to `broken` (see
     // checkInvariants()).
     void checkCrimes(std::vector<std::string>& broken) const;
+    // The same for the calls, the wanted level and the search.
+    void checkWanted(std::vector<std::string>& broken) const;
 
     // Add the player's invariants to `broken`, on foot or in car `car`.
     void checkPlayerOnFoot(std::vector<std::string>& broken) const;
@@ -763,7 +808,7 @@ private:
 
     // Writes down a crime of the player, here and now, in both crimes_ and
     // crimeLog_. It does nothing while the player lies down. This function
-    // and the three below live in world_police.cpp.
+    // and all the ones about the law below live in world_police.cpp.
     void noteCrime(CrimeKind kind);
     // The player got into car `car`. It is a crime once for each car.
     void noteStolenCar(std::size_t car);
@@ -774,6 +819,25 @@ private:
     // another car. `velocityBefore` is as for hurtPlayer(). A wall is no car,
     // so driving into one is no crime.
     void noteCarBlow(Vec2 velocityBefore);
+
+    // The law's part of a step. It runs once everything else has happened:
+    // 1. The calls whose time is over land.
+    // 2. Each crime of this step: the police see it, or people call, or
+    //    nobody saw it (see judgeCrime()).
+    // 3. The chase, or the search, goes on for one step.
+    // 4. The trail grows, and the police get their orders for the next step.
+    // While the player lies down, it only takes back the orders.
+    void enforceLaw();
+    // Everyone who can see the player at `at` (see kWitnessSight).
+    [[nodiscard]] std::vector<Witness> witnessesOf(Vec2 at) const;
+    // The parts 3 and 4 of enforceLaw(). `lastNews` is Wanted::lastSeenTick from
+    // before this step.
+    void stepChase(std::uint64_t lastNews);
+    void growTrail();
+    [[nodiscard]] PoliceOrders makeOrders() const;
+    // The police forget the player: no chase, no calls, no trail, no orders.
+    // For a player who wakes up somewhere else.
+    void clearWanted();
 
     // After the last thing in a step that can hurt anyone: each person with
     // no health left leaves the street, lies in fallen_ instead, and drops
@@ -841,12 +905,26 @@ private:
     std::vector<Crime> crimes_; // of the last step (see crimes())
     CrimeLog crimeLog_;
     std::vector<std::size_t> takenCars_; // every car the player has driven, by index
+    Wanted wanted_;
+    Calls calls_;
+    RepeatTimes repeats_;
+    Trail trail_;
+    PoliceOrders orders_;
+    // Where the player was in each of the last steps. The place of step t lies
+    // in slot t % size, so each new place takes the slot of the oldest one.
+    std::array<Vec2, kAimDelaySteps + 1> recentPlaces_{};
+    std::uint64_t chasesEscaped_ = 0;
+    // How long this search has run since the last news of the player, without
+    // the steps in which no police could come. World counts it on its own, so a
+    // fault in Wanted's clocks shows up (see checkWanted()).
+    int searchSteps_ = 0;
     // The step of the last shot, and how many steps before it the shot
     // before was. checkInvariants() checks the gap. World counts it on its
     // own, so a fault in the Weapon's own countdown shows up too.
     std::uint64_t lastShotTick_ = 0;
     std::optional<std::uint64_t> lastShotGap_; // empty until the second shot
     bool freeCamera_ = false;
+    bool trailGrows_ = false; // true if the last step added to trail_
     std::optional<CollisionMap> solids_;
     CityColliders colliders_;
     Cars cars_;

@@ -1,15 +1,21 @@
-// The part of World that writes down the player's crimes (#410). Later issues
-// of milestone 7 add here what the police do about them. World's functions
-// already fill world.cpp and world_combat.cpp, so these got a file of their own.
+// The part of World that writes down the player's crimes (#410), and what the
+// law does about them (#416). World's functions already fill world.cpp and
+// world_combat.cpp, so these got a file of their own.
 
 #include "core/people/car_awareness.hpp"
 #include "core/police/crime.hpp"
 #include "core/police/crime_log.hpp"
+#include "core/police/orders.hpp"
+#include "core/police/sight.hpp"
+#include "core/police/wanted.hpp"
 #include "core/world.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -58,12 +64,173 @@ void World::noteCarBlow(Vec2 velocityBefore) {
         return;
     }
     const b2BodyId own = cars_.body(*playerCar_);
-    const bool hitCar = std::ranges::any_of(cars_.awakeCars(), [this, own](std::size_t i) {
-        return physics_.pushedInLastStep(own, cars_.body(i));
+    // Police who chase the player push and ram them. Without this rule, each
+    // blow could raise the wanted level.
+    const bool wanted = wanted_.phase != ChasePhase::None;
+    const bool hitCar = std::ranges::any_of(cars_.awakeCars(), [this, own, wanted](std::size_t i) {
+        const bool counts = !wanted || !cars_.isPolice(i);
+        return counts && physics_.pushedInLastStep(own, cars_.body(i));
     });
     if (hitCar) {
         noteCrime(CrimeKind::HitCar);
     }
+}
+
+void World::startWanted(int level) {
+    const int points = atLevel(kLevelPoints, level);
+    if (points <= 0) {
+        return;
+    }
+    wanted_ = Wanted{.points = points,
+                     .phase = ChasePhase::Search,
+                     .lastSeen = playerPosition_,
+                     .lastSeenTick = tick_,
+                     .car = playerCar_};
+    searchSteps_ = 0;
+    crimeLog_.startChase(points);
+}
+
+// #423 looks at the police cars here, so this needs the World then.
+// NOLINTNEXTLINE(readability-convert-member-functions-to-static)
+bool World::policeSee(Vec2 /*point*/, float /*cap*/) const {
+    return false; // there are no police in the streets yet
+}
+
+void World::enforceLaw() {
+    if (playerDown()) {
+        // Old orders would let the police go on. The calls stop too, and the
+        // clinic will clear them.
+        orders_ = {};
+        // The player may have done something in the very step in which they
+        // fell. Nobody reacts to it any more.
+        for (const Crime& crime : crimes_) {
+            crimeLog_.settle(crime.kind, CrimeFate::Unseen);
+        }
+        return;
+    }
+    const std::uint64_t lastNews = wanted_.lastSeenTick;
+    for (const Crime& crime : calls_.step()) {
+        learnOf(wanted_, crime);
+        crimeLog_.callLanded(crime.kind);
+    }
+    for (const Crime& crime : crimes_) {
+        // No sightCap() here. Whoever sees the crime knows who did it, also in
+        // a car that nobody looks for.
+        const bool policeSaw = policeSee(crime.at, std::numeric_limits<float>::infinity());
+        const CrimeFate fate =
+            judgeCrime(crime, policeSaw, witnessesOf(crime.at), calls_, repeats_);
+        crimeLog_.settle(crime.kind, fate);
+        if (fate == CrimeFate::Seen) {
+            learnOf(wanted_, crime);
+        }
+    }
+    stepChase(lastNews);
+    growTrail();
+    // The oldest place falls out here. So the array holds this step and the
+    // kAimDelaySteps before it.
+    recentPlaces_.at(tick_ % recentPlaces_.size()) = playerPosition_;
+    orders_ = makeOrders();
+}
+
+std::vector<Witness> World::witnessesOf(Vec2 at) const {
+    std::vector<Witness> witnesses;
+    if (!pedestrians_ || !solids_) {
+        return witnesses; // the test scene has no pedestrians, and no CollisionMap
+    }
+    for (std::size_t i = 0; i < pedestrians_->count(); ++i) {
+        if (!pedestrians_->active(i)) {
+            continue;
+        }
+        const Vec2 eye = pedestrians_->position(i);
+        if (canSee(*solids_, eye, at, kWitnessSight)) {
+            witnesses.push_back(
+                {.id = pedestrians_->id(i), .distance = std::hypot(eye.x - at.x, eye.y - at.y)});
+        }
+    }
+    return witnesses;
+}
+
+void World::stepChase(std::uint64_t lastNews) {
+    if (wanted_.phase == ChasePhase::None) {
+        return;
+    }
+    // Nobody is at the scene, and no slot is blocked, until #423 and #424 fill
+    // these two in.
+    const WantedInput input{.seen = policeSee(playerPosition_, sightCap(wanted_, playerCar_)),
+                            .player = playerPosition_,
+                            .carNow = playerCar_,
+                            .tick = tick_};
+    stepWanted(wanted_, input);
+    if (wanted_.phase == ChasePhase::None) {
+        ++chasesEscaped_;
+        trail_.clear();
+        crimeLog_.endChase();
+    }
+    if (wanted_.phase != ChasePhase::Search || wanted_.lastSeenTick != lastNews) {
+        searchSteps_ = 0; // no search, or newer news started it again
+    }
+    if (wanted_.phase == ChasePhase::Search && !input.policeBlocked) {
+        ++searchSteps_;
+    }
+}
+
+void World::growTrail() {
+    const bool grows = wanted_.phase == ChasePhase::Chase && !playerCar_;
+    if (grows && !trailGrows_) {
+        // The trail starts again after a pause: a search, or a drive. The old
+        // crumbs may lie behind a wall from here, and Trail::add() would not
+        // notice that within kTrailJump.
+        trail_.clear();
+    }
+    if (grows) {
+        trail_.add(playerPosition_);
+    }
+    trailGrows_ = grows;
+}
+
+PoliceOrders World::makeOrders() const {
+    PoliceOrders orders;
+    if (wanted_.phase == ChasePhase::None) {
+        return orders;
+    }
+    orders.level = wanted_.level();
+    orders.phase = wanted_.phase;
+    orders.place = wanted_.lastSeen; // in a chase, that is where the player is now
+    orders.car = wanted_.car;
+    if (wanted_.phase == ChasePhase::Chase) {
+        orders.velocity =
+            playerCar_ ? cars_.velocity(physics_, *playerCar_) : physics_.velocity(player_);
+        // One slot after the newest place comes the oldest one.
+        orders.aim = recentPlaces_.at((tick_ + 1) % recentPlaces_.size());
+        orders.mayShoot = atLevel(kMaxShooters, orders.level) > 0 && wanted_.unseenSteps == 0;
+    }
+    return orders;
+}
+
+void World::clearWanted() {
+    wanted_ = {};
+    calls_.clear(); // not `= {}`: the counts must stay
+    repeats_ = {};
+    trail_.clear();
+    trailGrows_ = false;
+    orders_ = {};
+    searchSteps_ = 0;
+    crimeLog_.endChase();
+}
+
+std::vector<Caller> World::callers() const {
+    std::vector<Caller> callers;
+    for (std::size_t i = 0; i < pedestrianCount(); ++i) {
+        const bool calls = pedestrianActive(i) &&
+                           std::ranges::any_of(calls_.all(), [id = people().id(i)](const Call& c) {
+                               return std::ranges::find(c.callers, id) != c.callers.end();
+                           });
+        if (calls) {
+            callers.push_back({.position = pedestrianPosition(i),
+                               .previousPosition = previousPedestrianPosition(i)});
+        }
+    }
+    return callers;
 }
 
 void World::checkCrimes(std::vector<std::string>& broken) const {
@@ -74,6 +241,51 @@ void World::checkCrimes(std::vector<std::string>& broken) const {
     }
     if (crimeLog_.count(CrimeKind::Shooting) > shotsFired_) {
         broken.emplace_back("more shootings than shots");
+    }
+    // Every crime has exactly one fate, and so does every call.
+    const std::uint64_t called = crimeLog_.count(CrimeFate::Called);
+    const std::uint64_t settled = crimeLog_.count(CrimeFate::Seen) + called +
+                                  crimeLog_.count(CrimeFate::Unseen) +
+                                  crimeLog_.count(CrimeFate::Repeated);
+    const std::uint64_t lost = static_cast<std::uint64_t>(calls_.stopped()) +
+                               static_cast<std::uint64_t>(calls_.refused()) +
+                               static_cast<std::uint64_t>(calls_.removed());
+    if (settled != crimeLog_.total() ||
+        called != calls_.all().size() + crimeLog_.callsLanded() + lost) {
+        broken.emplace_back("the crimes do not add up");
+    }
+}
+
+void World::checkWanted(std::vector<std::string>& broken) const {
+    // While the player lies down, the calls stand still. So only the other
+    // parts of the rule hold then.
+    const auto callOk = [this](const Call& call) {
+        const bool callersOk = !call.callers.empty() && call.callers.size() <= kMaxCallers &&
+                               std::ranges::find(call.callers, 0U) == call.callers.end();
+        // tick_ already counts the step that just ended. It was the first one
+        // of a call that has all of its kReportSteps left.
+        const std::uint64_t lands = call.crime.tick + 1 + static_cast<std::uint64_t>(kReportSteps);
+        const bool timeOk =
+            call.stepsLeft > 0 && call.stepsLeft <= kReportSteps &&
+            (playerDown() || tick_ + static_cast<std::uint64_t>(call.stepsLeft) == lands);
+        return callersOk && timeOk && ruleOf(call.crime.kind).known == KnownBy::PoliceOrCaller;
+    };
+    if (calls_.all().size() > kMaxCalls || !std::ranges::all_of(calls_.all(), callOk)) {
+        broken.emplace_back("a call is broken");
+    }
+
+    // The log adds up the points on its own.
+    const bool isWanted = wanted_.phase != ChasePhase::None;
+    if (wanted_.level() != levelOf(crimeLog_.chasePoints()) || (wanted_.level() > 0) != isWanted) {
+        broken.emplace_back("the wanted level does not match the crimes");
+    }
+    if (isWanted && crimeLog_.chasePoints() <= 0) {
+        broken.emplace_back("a chase with no crime");
+    }
+    // The longest search: no police ever come, and the player stays on foot. A
+    // level that rises during the search makes the limit higher.
+    if (searchSteps_ > kArrivalSteps + atLevel(kHidingSteps, wanted_.level())) {
+        broken.emplace_back("the search takes too long");
     }
 }
 

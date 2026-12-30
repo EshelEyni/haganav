@@ -104,8 +104,16 @@ void Calls::personDied(std::uint32_t id) {
         std::erase_if(calls_, [](const Call& call) { return call.callers.empty(); }));
 }
 
-void Calls::drop(CrimeKind kind) {
-    std::erase_if(calls_, [kind](const Call& call) { return call.crime.kind == kind; });
+int Calls::drop(CrimeKind kind) {
+    const auto count = static_cast<int>(
+        std::erase_if(calls_, [kind](const Call& call) { return call.crime.kind == kind; }));
+    removed_ += count;
+    return count;
+}
+
+void Calls::clear() {
+    removed_ += static_cast<int>(calls_.size());
+    calls_.clear();
 }
 
 std::vector<Crime> Calls::step() {
@@ -118,6 +126,32 @@ std::vector<Crime> Calls::step() {
     }
     std::erase_if(calls_, [](const Call& call) { return call.stepsLeft <= 0; });
     return landed;
+}
+
+CrimeFate judgeCrime(const Crime& crime, bool policeSaw, std::span<const Witness> witnesses,
+                     Calls& calls, RepeatTimes& repeats) {
+    const CrimeRule rule = ruleOf(crime.kind);
+    if (policeSaw || rule.known == KnownBy::Always) {
+        // The police see a shot, and a call about a shot just before it still
+        // waits. Both are the same burst, so the call goes and this shot takes
+        // its place. Without a repeat time, every crime is one of its own. A
+        // killing that the police see must not wipe out the call about another.
+        const bool replacesCall = rule.repeatSteps > 0 && calls.drop(crime.kind) > 0;
+        if (!replacesCall && !repeats.counts(crime.kind, crime.tick)) {
+            return CrimeFate::Repeated;
+        }
+        repeats.note(crime.kind, crime.tick);
+        return CrimeFate::Seen;
+    }
+    if (!repeats.counts(crime.kind, crime.tick)) {
+        return CrimeFate::Repeated;
+    }
+    if (rule.known == KnownBy::PoliceOnly || witnesses.empty()) {
+        return CrimeFate::Unseen; // the repeat time does not start (see note())
+    }
+    calls.add(crime, closestWitnesses(witnesses));
+    repeats.note(crime.kind, crime.tick);
+    return CrimeFate::Called;
 }
 
 } // namespace haganav::core

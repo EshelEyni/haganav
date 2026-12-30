@@ -246,6 +246,7 @@ void World::wakeAtClinic() {
     playerHealth_ = Health{};
     armor_ = Armor{}; // harm uses it up before the health, so this is only to be sure
     playerDownSteps_.reset();
+    clearWanted();
     if (freeCamera_) {
         return; // the camera stays where it is, and so do the people around it
     }
@@ -287,6 +288,8 @@ void World::removeDead() {
         if (pedestrians_->killedBy(i) == HarmedBy::Player) {
             ++killedByPlayer;
         }
+        // Also before kill(): a free slot has no id. The dead call nobody.
+        calls_.personDied(pedestrians_->id(i));
         pedestrians_->kill(physics_, i);
     }
     for (; killedByPlayer > 0; --killedByPlayer) {

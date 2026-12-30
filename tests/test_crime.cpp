@@ -237,9 +237,109 @@ TEST_CASE("dropping a kind removes only the calls about it") {
     calls.add(crimeOf(CrimeKind::Shooting), Ids{1});
     calls.add(crimeOf(CrimeKind::KillPerson), Ids{2});
     calls.add(crimeOf(CrimeKind::Shooting), Ids{3});
-    calls.drop(CrimeKind::Shooting);
+    CHECK(calls.drop(CrimeKind::Shooting) == 2);
+    CHECK(calls.removed() == 2);
+    CHECK(calls.drop(CrimeKind::Shooting) == 0);
     REQUIRE(calls.all().size() == 1);
     CHECK(calls.all()[0].crime.kind == CrimeKind::KillPerson);
     CHECK(calls.stopped() == 0); // nobody stopped them
     CHECK(runSteps(calls, 240) == 1);
+}
+
+TEST_CASE("clearing the calls keeps the counts") {
+    Calls calls;
+    for (std::uint64_t i = 0; i < 33; ++i) { // one more than there is room for
+        calls.add(crimeOf(CrimeKind::KillPerson, i), i == 0 ? Ids{1} : Ids{2});
+    }
+    calls.personDied(1);
+    calls.clear();
+    CHECK(calls.all().empty());
+    CHECK(calls.refused() == 1);
+    CHECK(calls.stopped() == 1);
+    CHECK(calls.removed() == 31);
+    CHECK(runSteps(calls, 240) == 0);
+}
+
+// --- What becomes of a crime ------------------------------------------------------------
+
+namespace {
+
+// What judgeCrime() needs, and a short way to call it.
+struct Street {
+    Calls calls;
+    RepeatTimes repeats;
+    std::vector<Witness> witnesses;
+
+    CrimeFate judge(CrimeKind kind, std::uint64_t tick, bool policeSaw = false) {
+        return judgeCrime(crimeOf(kind, tick), policeSaw, witnesses, calls, repeats);
+    }
+};
+
+const std::vector<Witness> kFourPeople{{.id = 1, .distance = 9.0F},
+                                       {.id = 2, .distance = 3.0F},
+                                       {.id = 3, .distance = 5.0F},
+                                       {.id = 4, .distance = 4.0F}};
+
+} // namespace
+
+TEST_CASE("the closest three people who saw a crime call the police") {
+    Street street{.calls = {}, .repeats = {}, .witnesses = kFourPeople};
+    CHECK(street.judge(CrimeKind::KillPerson, 7) == CrimeFate::Called);
+    REQUIRE(street.calls.all().size() == 1);
+    CHECK(street.calls.all()[0].callers == Ids{2, 4, 3});
+    CHECK(street.calls.all()[0].crime.tick == 7);
+}
+
+TEST_CASE("a crime that nobody saw does not start the repeat time") {
+    Street street;
+    CHECK(street.judge(CrimeKind::Shooting, 0) == CrimeFate::Unseen);
+    CHECK(street.calls.all().empty());
+    street.witnesses = kFourPeople;
+    CHECK(street.judge(CrimeKind::Shooting, 6) == CrimeFate::Called);
+    CHECK(street.judge(CrimeKind::Shooting, 12) == CrimeFate::Repeated);
+    CHECK(street.judge(CrimeKind::Shooting, 305) == CrimeFate::Repeated);
+    CHECK(street.judge(CrimeKind::Shooting, 306) == CrimeFate::Called); // 5 s later
+}
+
+TEST_CASE("only the police care about a stolen car") {
+    Street street{.calls = {}, .repeats = {}, .witnesses = kFourPeople};
+    CHECK(street.judge(CrimeKind::StealCar, 0) == CrimeFate::Unseen);
+    CHECK(street.calls.all().empty());
+    CHECK(street.judge(CrimeKind::StealCar, 1, true) == CrimeFate::Seen);
+}
+
+TEST_CASE("the police always know when one of them is hurt or dies") {
+    Street street;
+    CHECK(street.judge(CrimeKind::HurtOfficer, 0) == CrimeFate::Seen);
+    CHECK(street.judge(CrimeKind::KillOfficer, 0) == CrimeFate::Seen);
+    CHECK(street.judge(CrimeKind::KillOfficer, 0) == CrimeFate::Seen); // each one counts
+}
+
+TEST_CASE("a burst in front of the police counts once") {
+    Street street;
+    CHECK(street.judge(CrimeKind::Shooting, 0, true) == CrimeFate::Seen);
+    CHECK(street.judge(CrimeKind::Shooting, 6, true) == CrimeFate::Repeated);
+    CHECK(street.judge(CrimeKind::Shooting, 300, true) == CrimeFate::Seen);
+}
+
+TEST_CASE("when the police see the next shot, they do not wait for the call") {
+    Street street{.calls = {}, .repeats = {}, .witnesses = kFourPeople};
+    CHECK(street.judge(CrimeKind::Shooting, 0) == CrimeFate::Called);
+    CHECK(street.judge(CrimeKind::KillPerson, 0) == CrimeFate::Called);
+    // Inside the repeat time, but the police do not know of the first shot yet.
+    CHECK(street.judge(CrimeKind::Shooting, 120, true) == CrimeFate::Seen);
+    REQUIRE(street.calls.all().size() == 1);
+    CHECK(street.calls.all()[0].crime.kind == CrimeKind::KillPerson);
+    // Now they do, and the 5 s start again.
+    CHECK(street.judge(CrimeKind::Shooting, 126, true) == CrimeFate::Repeated);
+    CHECK(street.judge(CrimeKind::Shooting, 419, true) == CrimeFate::Repeated);
+    CHECK(street.judge(CrimeKind::Shooting, 420, true) == CrimeFate::Seen);
+}
+
+TEST_CASE("a killing that the police see does not wipe out the calls about others") {
+    Street street{.calls = {}, .repeats = {}, .witnesses = kFourPeople};
+    CHECK(street.judge(CrimeKind::KillPerson, 0) == CrimeFate::Called);
+    CHECK(street.judge(CrimeKind::KillPerson, 1) == CrimeFate::Called);
+    CHECK(street.judge(CrimeKind::KillPerson, 2, true) == CrimeFate::Seen);
+    CHECK(street.calls.all().size() == 2);
 }
