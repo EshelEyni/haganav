@@ -308,6 +308,16 @@ Traffic::Traffic(const CityMap& map, std::span<const ParkedCar> parked,
     carSteps_.resize(slots_.size());
 }
 
+void Traffic::addPoliceSlots(std::span<const std::size_t> cars) {
+    for (const std::size_t car : cars) {
+        // slotOf() searches the slots by car index, so they must stay sorted.
+        if (slots_.empty() || slots_.back().car < car) {
+            slots_.push_back(Slot{.car = car, .police = true});
+        }
+    }
+    carSteps_.resize(slots_.size()); // one for each slot
+}
+
 void Traffic::beforeStep(PhysicsWorld& physics, Cars& cars, SpawnView view,
                          const TrafficSurroundings& around, const SolidTest& touchesSolid,
                          std::vector<Cars::Driver>& drivers) {
@@ -360,6 +370,9 @@ void Traffic::despawn(PhysicsWorld& physics, Cars& cars, float viewRadius) {
             slot.yield.reset();
             continue;
         }
+        if (slot.police && !slot.agent) {
+            continue; // not a patrol: somebody else decides when it leaves
+        }
         const Vec2 at = cars.position(slot.car);
         // shouldDespawn() also says yes to a place that is not finite.
         const bool tooFar = shouldDespawn(at, spawnCenter_, ring_);
@@ -387,9 +400,8 @@ void Traffic::spawn(PhysicsWorld& physics, Cars& cars, const TrafficSurroundings
     // A try counts even when it finds no spot. So a step with no free lane
     // nearby never spends more than `tries` searches.
     for (std::size_t attempt = 0; attempt < tries; ++attempt) {
-        const auto free =
-            std::ranges::find_if(slots_, [&cars](const Slot& s) { return !cars.active(s.car); });
-        if (free == slots_.end()) {
+        Slot* const free = freeSlot(cars);
+        if (free == nullptr) {
             return; // the pool is full
         }
         const std::optional<SpawnSpot> spot =
@@ -428,6 +440,12 @@ void Traffic::spawn(PhysicsWorld& physics, Cars& cars, const TrafficSurroundings
         *free = Slot{.car = free->car, .agent = std::move(agent)};
         forgetTouches(free->car);
     }
+}
+
+Traffic::Slot* Traffic::freeSlot(const Cars& cars) {
+    const auto free = std::ranges::find_if(
+        slots_, [&cars](const Slot& s) { return !s.police && !cars.active(s.car); });
+    return free != slots_.end() ? &*free : nullptr;
 }
 
 void Traffic::drive(const PhysicsWorld& physics, const Cars& cars,
@@ -1022,17 +1040,34 @@ void Traffic::dropWait(Slot& slot) {
     slot.detourRetry = kDetourRetrySteps;
 }
 
+bool Traffic::isChaser(const TrafficSurroundings& around, std::size_t car) {
+    return std::ranges::find(around.chasers, car) != around.chasers.end();
+}
+
+std::vector<std::size_t> Traffic::movingChasers(const Cars& cars,
+                                                const TrafficSurroundings& around) const {
+    std::vector<std::size_t> moving;
+    for (const std::size_t car : around.chasers) {
+        const Slot* slot = slotOf(car);
+        const bool aiDrives = slot != nullptr && slot->agent.has_value();
+        if (cars.active(car) && !aiDrives && movedInLastStep(cars, car)) {
+            moving.push_back(car);
+        }
+    }
+    return moving;
+}
+
 void Traffic::notePushes(const PhysicsWorld& physics, const Cars& cars,
                          const TrafficSurroundings& around) {
     const std::optional<std::size_t> playerCar = around.playerCar;
     // A car that nobody drives: it is in the world, it is not the player's
-    // car, and no AI drives it. An AI car stays out on purpose (see
-    // kCrashExcuseSteps).
+    // car, and neither an AI nor a chase drives it. An AI car stays out on
+    // purpose (see kCrashExcuseSteps).
     const auto nobodyDrives = [&](std::size_t car) {
         const Slot* slot = slotOf(car);
         const bool aiDrives = slot != nullptr && slot->agent.has_value();
         const bool playerDrives = playerCar.has_value() && *playerCar == car;
-        return cars.active(car) && !aiDrives && !playerDrives;
+        return cars.active(car) && !aiDrives && !playerDrives && !isChaser(around, car);
     };
     // The older marks run down, as Pedestrians::notePlayerCar() does it for
     // people. A car that someone drives now loses its mark at once.
@@ -1042,15 +1077,22 @@ void Traffic::notePushes(const PhysicsWorld& physics, const Cars& cars,
     std::erase_if(pushed_, [&](const PushedCar& pushed) {
         return pushed.stepsLeft <= 0 || !nobodyDrives(pushed.car);
     });
-    // A player's car that stood still pushed nobody. A car pressed against
-    // it was pushed by something else, so it gets no mark.
-    if (!playerCar || !cars.active(*playerCar) || !movedInLastStep(cars, *playerCar)) {
+    // The cars whose push counts. A player's car or a chaser that stood still
+    // pushed nobody. A car pressed against it was pushed by something else,
+    // so it gets no mark.
+    std::vector<std::size_t> pushers = movingChasers(cars, around);
+    if (playerCar && cars.active(*playerCar) && movedInLastStep(cars, *playerCar)) {
+        pushers.push_back(*playerCar);
+    }
+    if (pushers.empty()) {
         return;
     }
-    // A car that the player's car pushes moves, so Box2D keeps it awake.
-    // Only the few awake cars need a look, not the thousands of parked ones.
+    // A car that something pushes moves, so Box2D keeps it awake. Only the
+    // few awake cars need a look, not the thousands of parked ones.
     for (const std::size_t car : cars.awakeCars()) {
-        if (!nobodyDrives(car) || !touchedInLastStep(physics, cars, car, *playerCar)) {
+        if (!nobodyDrives(car) || std::ranges::none_of(pushers, [&](std::size_t pusher) {
+                return touchedInLastStep(physics, cars, car, pusher);
+            })) {
             continue;
         }
         // A fresh touch starts the time again.
@@ -1078,9 +1120,11 @@ void Traffic::noteCrashes(const PhysicsWorld& physics, const Cars& cars,
     }
     // 1. The excuses run down, and the player hands out new ones (see
     // kCrashExcuseSteps). So does a pedestrian whom the player's car just
-    // hit, and a car with no driver that it just pushed (notePushes()). Any
-    // other pedestrian's touch excuses nothing.
+    // hit, a chaser that moves, and a car with no driver that one of these
+    // cars just pushed (notePushes()). Any other pedestrian's touch excuses
+    // nothing.
     const std::optional<std::size_t> playerCar = around.playerCar;
+    const std::vector<std::size_t> chasers = movingChasers(cars, around);
     const auto touches = [](const TrafficPerson& person, const TurnedBox& box) {
         return circleTouchesBox(person.position, person.radius, box);
     };
@@ -1098,7 +1142,10 @@ void Traffic::noteCrashes(const PhysicsWorld& physics, const Cars& cars,
         const bool byPushedCar = std::ranges::any_of(pushed_, [&](const PushedCar& pushed) {
             return touchedInLastStep(physics, cars, slot.car, pushed.car);
         });
-        if (byPlayer || byThrownPedestrian || byPushedCar) {
+        const bool byChaser = std::ranges::any_of(chasers, [&](std::size_t chaser) {
+            return touchedInLastStep(physics, cars, slot.car, chaser);
+        });
+        if (byPlayer || byThrownPedestrian || byPushedCar || byChaser) {
             slot.crashExcuseSteps = kCrashExcuseSteps;
         }
     }
@@ -1207,23 +1254,45 @@ void Traffic::forgetTouches(std::size_t car) {
 
 std::optional<std::size_t> Traffic::startCar(PhysicsWorld& physics, Cars& cars, std::size_t edge,
                                              float station, std::uint32_t seed) {
-    const auto free =
-        std::ranges::find_if(slots_, [&cars](const Slot& s) { return !cars.active(s.car); });
-    if (free == slots_.end()) {
+    Slot* const free = freeSlot(cars);
+    if (free == nullptr || !startIn(*free, physics, cars, edge, station, seed)) {
         return std::nullopt;
     }
+    return free->car;
+}
+
+bool Traffic::startPatrol(PhysicsWorld& physics, Cars& cars, std::size_t car, std::size_t edge,
+                          float station, std::uint32_t seed) {
+    Slot* const slot = slotOf(car);
+    return slot != nullptr && slot->police && !cars.active(car) &&
+           startIn(*slot, physics, cars, edge, station, seed);
+}
+
+bool Traffic::startIn(Slot& slot, PhysicsWorld& physics, Cars& cars, std::size_t edge,
+                      float station, std::uint32_t seed) {
     TrafficAgent agent = startAgent(routes_, edge, station, seed);
     if (agent.stranded) {
-        return std::nullopt;
+        return false;
     }
     // The car stands on its path, facing along it.
     const Vec2 at = pointAlongPath(agent.path, agent.along);
-    if (!cars.activate(physics, free->car, at, headingAlong(agent.path, agent.along), seed)) {
-        return std::nullopt;
+    if (!cars.activate(physics, slot.car, at, headingAlong(agent.path, agent.along), seed)) {
+        return false;
     }
-    *free = Slot{.car = free->car, .agent = std::move(agent)};
-    forgetTouches(free->car);
-    return free->car;
+    slot = Slot{.car = slot.car, .police = slot.police, .agent = std::move(agent)};
+    forgetTouches(slot.car);
+    return true;
+}
+
+void Traffic::release(std::size_t car) {
+    Slot* const slot = slotOf(car);
+    if (slot == nullptr || !slot->police) {
+        return;
+    }
+    // A fresh slot with no agent. The detour's region and the junction pass
+    // go with the old one, so no other car waits for them any more.
+    *slot = Slot{.car = car, .police = true};
+    forgetTouches(car);
 }
 
 std::optional<Obstacle> Traffic::nearestAhead(const Slot& slot, const PhysicsWorld& physics,
@@ -1295,8 +1364,8 @@ std::optional<Obstacle> Traffic::nearestAhead(const Slot& slot, const PhysicsWor
 
 bool Traffic::stillCar(const PhysicsWorld& physics, const Cars& cars,
                        const TrafficSurroundings& around, std::size_t car) const {
-    // The player may drive on at any moment.
-    if (around.playerCar == car) {
+    // The player may drive on at any moment, and so may a chaser.
+    if (around.playerCar == car || isChaser(around, car)) {
         return false;
     }
     // An AI driver drives on once its way is clear. A stuck one has no way
@@ -1311,8 +1380,8 @@ bool Traffic::stillCar(const PhysicsWorld& physics, const Cars& cars,
 bool Traffic::abandoned(const PhysicsWorld& physics, const Cars& cars,
                         const TrafficSurroundings& around, std::size_t car) const {
     const Slot* slot = slotOf(car);
-    const bool driven =
-        around.playerCar == car || (slot != nullptr && slot->agent && !slot->agent->stranded);
+    const bool driven = around.playerCar == car || isChaser(around, car) ||
+                        (slot != nullptr && slot->agent && !slot->agent->stranded);
     return !driven && cars.speed(physics, car) <= kCarStopSpeed;
 }
 
