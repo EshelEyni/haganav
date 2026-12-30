@@ -66,6 +66,10 @@ struct HeadlessReport {
     // How many times the player's health ran out and they woke up at a clinic
     // (see World::clinicVisits()).
     std::uint64_t clinicVisits = 0;
+    // How many times the police arrested the player and they woke up at a
+    // station (see World::arrests()), and what they paid in fines, in shekels.
+    std::uint64_t arrests = 0;
+    int fines = 0;
     // How many crimes the player committed, seen or not (see World::crimeLog()).
     std::uint64_t crimes = 0;
     // What became of them. The police learned at once of `crimesSeen`, and by
@@ -80,8 +84,8 @@ struct HeadlessReport {
     int wantedLevel = 0;
     int peakWantedLevel = 0;
     // The frames that ended in a chase, and those that ended in a search. Then
-    // how many chases the player got away from by hiding. The clinic ends a
-    // chase too, but that is no escape.
+    // how many chases the player got away from by hiding. Waking up at a clinic
+    // or a station ends a chase too, but that is no escape.
     std::uint64_t chaseFrames = 0;
     std::uint64_t searchFrames = 0;
     std::uint64_t chasesEscaped = 0;

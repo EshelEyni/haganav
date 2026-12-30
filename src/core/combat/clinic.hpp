@@ -1,10 +1,10 @@
 #pragma once
 
 // The clinics (#349): where a player whose health ran out wakes up. And the
-// police stations (#402): where a player whom the police arrest will wake up.
+// police stations (#402): where a player whom the police arrest wakes up.
 // The places come from the map file, so no code here names a city.
 //
-// This is pure logic with no raylib. World::wakeAtClinic() does the rest.
+// This is pure logic with no raylib. World::wakeUp() does the rest.
 
 #include "core/collision_map.hpp"
 #include "core/map/city_map.hpp"
@@ -43,6 +43,6 @@ enum class WakeKind : std::uint8_t {
 
 // The spot in `spots` closest to `from`, in a straight line. When two are
 // equally close, the first one wins. An empty list gives `from`.
-[[nodiscard]] Vec2 closestClinicSpot(std::span<const Vec2> spots, Vec2 from);
+[[nodiscard]] Vec2 closestWakeSpot(std::span<const Vec2> spots, Vec2 from);
 
 } // namespace haganav::core

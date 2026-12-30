@@ -1,8 +1,8 @@
 #pragma once
 
 // The rules for money (#340): what a dead person drops, how the player picks
-// it up, what the gun costs, and what the clinic takes. This is pure logic
-// with no Box2D and no raylib.
+// it up, what the gun costs, and what the clinic and the police take. This is
+// pure logic with no Box2D and no raylib.
 //
 // Money is a whole number of shekels, never a float. A float rounds, so sums
 // of floats would slowly stop adding up.
@@ -39,6 +39,15 @@ inline constexpr int kDropStep = 5;
 // never more than `cash`. Without cash (or with less than none) it is 0.
 [[nodiscard]] int clinicFee(int cash);
 
+// The fine takes this many percent of the cash for each wanted level. So at
+// level 5 it takes as much as the clinic, and never more.
+inline constexpr int kFinePercentPerLevel = 4;
+
+// What the police take from a player whom they arrest at this wanted level,
+// rounded up. It is never more than `cash`. Without cash (or with less than
+// none), or at level 0, it is 0.
+[[nodiscard]] int arrestFine(int cash, int level);
+
 // --- The wallet -----------------------------------------------------------------
 
 // The player's cash, and where it came from and went to. The totals only
@@ -50,6 +59,7 @@ struct Wallet {
     int pickedUp = 0;
     int spent = 0;
     int paidAtClinic = 0;
+    int paidInFines = 0;
 };
 
 // Adds money from the street. A negative amount adds nothing.
@@ -61,6 +71,9 @@ void pickUp(Wallet& wallet, int amount);
 
 // Pays the clinic's fee, and returns how much that was.
 int payClinic(Wallet& wallet);
+
+// The same for the fine of an arrest.
+int payFine(Wallet& wallet, int level);
 
 // True if the cash in hand is what the totals say, and is not below 0.
 [[nodiscard]] bool addsUp(const Wallet& wallet);

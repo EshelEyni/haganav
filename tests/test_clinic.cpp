@@ -63,6 +63,15 @@ void passOut(World& world) {
     REQUIRE(world.playerDownSteps() == kPlayerDownSteps);
 }
 
+// The player is under arrest for the whole 2 s. The next step wakes them up.
+void sitOutArrest(World& world) {
+    world.arrestPlayer();
+    REQUIRE(world.playerArrested());
+    play(world, {}, kArrestedSteps);
+    REQUIRE(world.playerOut());
+    REQUIRE(world.playerOut()->steps == kArrestedSteps);
+}
+
 // Puts the player into the parked car closest to them.
 std::size_t getIntoNearestCar(World& world) {
     std::size_t best = 0;
@@ -114,6 +123,13 @@ CityMap ringCity(const std::vector<MapPlace>& places) {
 CityMap twoClinics() {
     return ringCity({{.osmId = 1, .kind = PlaceKind::Clinic, .point = kWestClinic},
                      {.osmId = 2, .kind = PlaceKind::Hospital, .point = kEastClinic}});
+}
+
+// A clinic in the west, and a police station at both ends.
+CityMap twoStations() {
+    return ringCity({{.osmId = 1, .kind = PlaceKind::Clinic, .point = kWestClinic},
+                     {.osmId = 2, .kind = PlaceKind::Police, .point = {-200.0F, -20.0F}},
+                     {.osmId = 3, .kind = PlaceKind::Police, .point = {200.0F, -20.0F}}});
 }
 
 // A city with no roads. One building fills all of it, so no spot is free.
@@ -193,15 +209,15 @@ TEST_CASE("a police station is a place to wake up, but never a clinic") {
     CHECK(samePoint(none[0], kStart));
 }
 
-TEST_CASE("the closest clinic spot wins") {
+TEST_CASE("the closest wake spot wins") {
     const std::vector<Vec2> spots{{-10.0F, 0.0F}, {10.0F, 0.0F}, {0.0F, 30.0F}};
-    CHECK(samePoint(closestClinicSpot(spots, {1.0F, 0.0F}), spots[1]));
-    CHECK(samePoint(closestClinicSpot(spots, {0.0F, 29.0F}), spots[2]));
-    CHECK(samePoint(closestClinicSpot(spots, {0.0F, 0.0F}), spots[0])); // a tie: the first one
-    CHECK(samePoint(closestClinicSpot({}, {3.0F, 4.0F}), {3.0F, 4.0F}));
+    CHECK(samePoint(closestWakeSpot(spots, {1.0F, 0.0F}), spots[1]));
+    CHECK(samePoint(closestWakeSpot(spots, {0.0F, 29.0F}), spots[2]));
+    CHECK(samePoint(closestWakeSpot(spots, {0.0F, 0.0F}), spots[0])); // a tie: the first one
+    CHECK(samePoint(closestWakeSpot({}, {3.0F, 4.0F}), {3.0F, 4.0F}));
     // A broken place still gives a real spot.
     constexpr float kNan = std::numeric_limits<float>::quiet_NaN();
-    CHECK(samePoint(closestClinicSpot(spots, {kNan, 0.0F}), spots[0]));
+    CHECK(samePoint(closestWakeSpot(spots, {kNan, 0.0F}), spots[0]));
 }
 
 TEST_CASE("a player whose health ran out wakes up at the closest clinic") {
@@ -231,15 +247,127 @@ TEST_CASE("a player whose health ran out wakes up at the closest clinic") {
         CHECK(world.weapon().ammo == 0);
         CHECK(world.armor().points == 0.0F);
         CHECK(world.clinicVisits() == visits + 1);
-        REQUIRE(world.lastClinicVisit());
-        CHECK(world.lastClinicVisit()->fee == 26);
-        CHECK(world.lastClinicVisit()->tick == tick);
-        CHECK(distanceBetween(world.lastClinicVisit()->at, spot) < 0.001F);
+        REQUIRE(world.lastWakeVisit());
+        CHECK(world.lastWakeVisit()->fee == 26);
+        CHECK(world.lastWakeVisit()->tick == tick);
+        CHECK(distanceBetween(world.lastWakeVisit()->at, spot) < 0.001F);
         // The view jumps along. It does not glide across the city.
         CHECK(distanceBetween(world.cameraFocus(), spot) < 0.1F);
         CHECK(distanceBetween(world.previousCameraFocus(), spot) < 0.1F);
         CHECK(distanceBetween(world.previousPlayerPosition(), spot) < 0.001F);
     }
+}
+
+TEST_CASE("an arrested player wakes up at the closest police station") {
+    World world(twoStations());
+    REQUIRE(world.stationSpots().size() == 2);
+    for (const std::size_t closest : {std::size_t{1}, std::size_t{0}}) {
+        CAPTURE(closest);
+        world.placePlayer({closest == 1 ? 40.0F : -40.0F, 100.0F});
+        world.setWallet(Wallet{.startCash = 126});
+        world.giveWeapon(kAmmoPack);
+        world.setArmor(Armor{.points = 40.0F});
+        // The next step would heal this player.
+        world.setPlayerHealth({.points = 37.0F, .stepsSinceHarm = kHealWaitSteps});
+        world.startWanted(3);
+        sitOutArrest(world);
+        CHECK_FALSE(world.playerDown());
+        CHECK_FALSE(world.playerDownSteps());
+        CHECK(world.playerHealth().points == 37.0F);
+        CHECK(world.cash() == 126); // the fine comes with the move
+        CHECK(world.weapon().hasGun);
+        const std::uint64_t tick = world.tick();
+        const std::uint64_t arrests = world.arrests();
+        play(world, {}, 1);
+
+        const Vec2 spot = world.stationSpots()[closest];
+        CHECK(distanceBetween(world.playerPosition(), spot) < 0.001F);
+        CHECK_FALSE(world.playerArrested());
+        CHECK(world.playerHasControl());
+        CHECK(world.playerHealth().points < 37.1F); // one step of healing by now
+        CHECK(world.cash() == 110);                 // 12% of 126 is 15.1, rounded up
+        CHECK_FALSE(world.weapon().hasGun);
+        CHECK(world.weapon().ammo == 0);
+        CHECK(world.armor().points == 0.0F);
+        CHECK(world.wanted().level() == 0);
+        CHECK(world.arrests() == arrests + 1);
+        CHECK(world.clinicVisits() == 0);
+        REQUIRE(world.lastWakeVisit());
+        CHECK(world.lastWakeVisit()->kind == WakeKind::Station);
+        CHECK(world.lastWakeVisit()->fee == 16);
+        CHECK(world.lastWakeVisit()->tick == tick);
+        CHECK(distanceBetween(world.cameraFocus(), spot) < 0.1F);
+        CHECK(distanceBetween(world.previousCameraFocus(), spot) < 0.1F);
+    }
+}
+
+TEST_CASE("an arrested player stands still, and nothing hurts them") {
+    World world;
+    world.setArmor(Armor{.points = 5.0F});
+    world.giveWeapon(kAmmoPack);
+    world.arrestPlayer();
+    world.dropCash(world.playerPosition(), 30);
+    const Vec2 at = world.playerPosition();
+    InputState keys;
+    keys.move = {1.0F, 0.0F};
+    keys.run = true;
+    keys.fire = true;
+    keys.enterExit = true;
+    keys.buy = true;
+    keys.buyArmor = true;
+    for (int i = 1; i <= kArrestedSteps; ++i) {
+        world.harmPlayer(1000.0F);
+        world.arrestPlayer(); // a second arrest does not start the 2 s again
+        play(world, keys, 1);
+        REQUIRE(world.playerArrested());
+        REQUIRE(world.playerOut()->steps == i);
+        REQUIRE(distanceBetween(world.playerPosition(), at) < 0.001F);
+    }
+    CHECK(world.shotsFired() == 0);
+    CHECK(world.playerHealth().points == kMaxHealth);
+    CHECK(world.armor().points == 5.0F);
+    CHECK(world.cash() == kStartCash);
+    CHECK(world.cashDrops().size() == 1);
+}
+
+TEST_CASE("a car hurts no arrested player") {
+    World world;
+    world.arrestPlayer();
+    const float away = kCarHalfSize.x + kPlayerRadius + 0.05F;
+    world.placeCar(0, {-away, 0.0F}, 0.0F, {20.0F, 0.0F});
+    play(world, {}, kSimHz);
+    CHECK(world.playerPosition().x > 1.0F); // it did hit them
+    CHECK(world.playerHealth().points == kMaxHealth);
+    CHECK(world.playerArrested());
+}
+
+TEST_CASE("an arrest does nothing to a player who lies down") {
+    World world(twoStations());
+    world.placePlayer({40.0F, 100.0F}); // a station is closer than the clinic
+    world.startWanted(5);
+    world.setPlayerHealth({.points = 0.0F});
+    play(world, {}, 10);
+    REQUIRE(world.playerDownSteps() == 9);
+    world.arrestPlayer();
+    CHECK_FALSE(world.playerArrested());
+    CHECK(world.playerDownSteps() == 9);
+    play(world, {}, kPlayerDownSteps - 9 + 1);
+    CHECK(world.clinicVisits() == 1);
+    CHECK(world.arrests() == 0);
+    CHECK(distanceBetween(world.playerPosition(), world.clinicSpots()[0]) < 0.001F);
+    CHECK(world.playerHealth().points == kMaxHealth);
+    CHECK(world.wallet().paidInFines == 0);
+    CHECK(world.wallet().paidAtClinic == 40);
+}
+
+TEST_CASE("without a police station an arrested player wakes up at the default start") {
+    World world(twoClinics());
+    const Vec2 start = world.playerPosition();
+    world.placePlayer({-200.0F, 100.0F});
+    sitOutArrest(world);
+    play(world, {}, 1);
+    CHECK(distanceBetween(world.playerPosition(), start) < 0.001F);
+    CHECK(world.cash() == kStartCash); // nobody wanted them, so there is no fine
 }
 
 TEST_CASE("without a clinic the player wakes up at the default start") {
@@ -263,18 +391,31 @@ TEST_CASE("without a clinic the player wakes up at the default start") {
     }
 }
 
-TEST_CASE("a player whose health runs out in a car wakes up on foot, and the car stays") {
-    World world(twoClinics());
+TEST_CASE("a player who is out in a car wakes up on foot, and the car stays") {
+    WakeKind kind = WakeKind::Clinic;
+    SUBCASE("no health left") {
+    }
+    SUBCASE("an arrest") {
+        kind = WakeKind::Station;
+    }
+    World world(kind == WakeKind::Clinic ? twoClinics() : twoStations());
     world.placePlayer({60.0F, -8.0F});
     const std::size_t car = getIntoNearestCar(world);
     // The car rolls on in the open middle of the ring until it stops.
     world.placeCar(car, {60.0F, 80.0F}, 0.0F, {20.0F, 0.0F});
-    passOut(world);
+    if (kind == WakeKind::Clinic) {
+        passOut(world);
+    } else {
+        sitOutArrest(world);
+    }
     const Vec2 stopped = world.carPosition(car);
     CHECK(stopped.x > 70.0F);
+    CHECK(distanceBetween(stopped, world.previousCarPosition(car)) < 0.001F);
+    CHECK(world.playerCar() == car);
     play(world, {}, 1);
     CHECK_FALSE(world.playerCar());
-    CHECK(distanceBetween(world.playerPosition(), world.clinicSpots()[1]) < 0.001F);
+    const Vec2 spot = kind == WakeKind::Clinic ? world.clinicSpots()[1] : world.stationSpots()[1];
+    CHECK(distanceBetween(world.playerPosition(), spot) < 0.001F);
     CHECK(world.playerHealth().points == kMaxHealth);
     CHECK_FALSE(world.weapon().hasGun);
     // The view is right over the player, with no zoom left from the drive.
@@ -328,6 +469,42 @@ TEST_CASE("something on the clinic spot moves the player to a free spot next to 
     CHECK(world.clinicVisits() == 1);
 }
 
+TEST_CASE("a car on the station's spot moves the player to a free spot next to it") {
+    World world(twoStations());
+    const Vec2 spot = world.stationSpots()[1];
+    world.placePlayer({150.0F, 100.0F});
+    play(world, {}, 1); // the streets fill up
+    world.placeCar(0, spot, 0.0F);
+    sitOutArrest(world);
+    REQUIRE(world.touchesCar(spot, kPlayerRadius));
+    play(world, {}, 1);
+    CHECK(world.arrests() == 1);
+    CHECK_FALSE(world.touchesCar(world.playerPosition(), kPlayerRadius));
+    CHECK_FALSE(world.touchesSolid(world.playerPosition(), kPlayerRadius));
+    const float moved = distanceBetween(world.playerPosition(), spot);
+    CHECK(moved > 0.5F);
+    CHECK(moved < 3.0F);
+}
+
+TEST_CASE("an officer on the station's spot moves the player aside, and then goes") {
+    World world(twoStations());
+    const Vec2 spot = world.stationSpots()[1];
+    world.placePlayer({150.0F, 100.0F});
+    world.startWanted(3);
+    sitOutArrest(world);
+    // One on the spot, and one far away. A chase brought them both.
+    world.placeOfficer(0, spot);
+    world.placeOfficer(1, {150.0F, 100.0F});
+    REQUIRE(world.activeOfficerCount() == 2);
+    play(world, {}, 1);
+    CHECK(world.arrests() == 1);
+    const float moved = distanceBetween(world.playerPosition(), spot);
+    CHECK(moved > kPlayerRadius + kPedestrianRadius);
+    CHECK(moved < 3.0F);
+    CHECK_FALSE(world.touchesSolid(world.playerPosition(), kPlayerRadius));
+    CHECK(world.activeOfficerCount() == 0); // the chase is over
+}
+
 TEST_CASE("the player never wakes up behind the wall next to the clinic spot") {
     // A car stands on the spot, a little to the north. So the closest free
     // spot is to the south, but a closed yard is there.
@@ -369,13 +546,18 @@ TEST_CASE("a spot that is not free is reported, but only in the step of the move
     if (map.buildings.empty()) {
         world.activateCar(car, {0.0F, 0.0F}, 0.0F, 1);
     }
-    world.setPlayerDownSteps(kPlayerDownSteps);
-    CHECK_FALSE(reports(world.checkInvariants(), kWokeInSolid));
-    world.update({});
-    REQUIRE(world.clinicVisits() == 1);
-    CHECK(reports(world.checkInvariants(), kWokeInSolid));
-    world.update({});
-    CHECK_FALSE(reports(world.checkInvariants(), kWokeInSolid));
+    for (const WakeKind kind : {WakeKind::Clinic, WakeKind::Station}) {
+        CAPTURE(static_cast<int>(kind));
+        world.setPlayerOut(PlayerOut{.goesTo = kind, .steps = maxStepsOut(kind)});
+        CHECK_FALSE(reports(world.checkInvariants(), kWokeInSolid));
+        world.update({});
+        CHECK_FALSE(world.playerOut());
+        CHECK(reports(world.checkInvariants(), kWokeInSolid));
+        world.update({});
+        CHECK_FALSE(reports(world.checkInvariants(), kWokeInSolid));
+    }
+    CHECK(world.clinicVisits() == 1);
+    CHECK(world.arrests() == 1);
 }
 
 TEST_CASE("the streets at the clinic are full after one step, and no rule breaks") {
@@ -416,8 +598,8 @@ TEST_CASE("a player who lies down picks up no cash") {
     REQUIRE(world.cashDrops().size() == 1);
     // This player wakes up right there. The clinic takes its share first.
     play(world, {}, 1);
-    REQUIRE(world.lastClinicVisit());
-    CHECK(world.lastClinicVisit()->fee == clinicFee(kStartCash));
+    REQUIRE(world.lastWakeVisit());
+    CHECK(world.lastWakeVisit()->fee == clinicFee(kStartCash));
     CHECK(world.cash() == kStartCash - clinicFee(kStartCash) + 30);
 }
 
@@ -430,6 +612,19 @@ TEST_CASE("in free camera the player still goes to the clinic, and the view stay
     play(world, {}, 1);
     CHECK(world.clinicVisits() == 1);
     CHECK(distanceBetween(world.playerPosition(), world.clinicSpots()[0]) < 0.001F);
+    CHECK(samePoint(world.cameraFocus(), focus));
+    CHECK(world.freeCamera());
+}
+
+TEST_CASE("in free camera an arrested player still goes to the station, and the view stays") {
+    World world(twoStations());
+    world.placePlayer({-200.0F, 100.0F});
+    world.setFreeCamera(true);
+    const Vec2 focus = world.cameraFocus();
+    sitOutArrest(world);
+    play(world, {}, 1);
+    CHECK(world.arrests() == 1);
+    CHECK(distanceBetween(world.playerPosition(), world.stationSpots()[0]) < 0.001F);
     CHECK(samePoint(world.cameraFocus(), focus));
     CHECK(world.freeCamera());
 }
@@ -510,6 +705,14 @@ TEST_CASE("the police station of the whole city" * doctest::skip()) {
     CHECK(distanceBetween(spot, station->point) < 60.0F);
     CHECK(canStandAt(map, *world.solids(), spot));
     CHECK_FALSE(world.touchesCar(spot, kSpawnClearance));
+
+    // An arrest at the default start, on the other side of the city.
+    REQUIRE(world.stationSpots().size() == 1);
+    CHECK(samePoint(world.stationSpots()[0], spot));
+    sitOutArrest(world);
+    play(world, {}, 1);
+    CHECK(distanceBetween(world.playerPosition(), spot) < 3.0F);
+    play(world, {}, 10 * kSimHz);
 
     // Walk straight away from the spot in 16 directions. Walls stop most of
     // them. At least one must lead 50 m away, or the player could be shut in.

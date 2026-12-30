@@ -2,7 +2,8 @@
 
 // The clinic screen (#353): the view goes dark just before the player moves
 // to a clinic, and clears again there. A notice then says what happened and
-// what it cost. The game layer (src/game/) only draws it.
+// what it cost. The game layer (src/game/) only draws it. An arrest shows
+// nothing yet (#432).
 //
 // All times count simulation steps. So the screen always fits the move, on a
 // slow computer too.
