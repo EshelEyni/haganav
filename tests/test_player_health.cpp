@@ -1,5 +1,6 @@
 #include "core/car.hpp"
 #include "core/collision_map.hpp"
+#include "core/combat/armor.hpp"
 #include "core/combat/cash.hpp"
 #include "core/combat/health.hpp"
 #include "core/combat/weapon.hpp"
@@ -106,6 +107,7 @@ InputState everyKey(Vec2 aim) {
     input.fire = true;
     input.aimPoint = aim;
     input.buy = true;
+    input.buyArmor = true;
     return input;
 }
 
@@ -316,6 +318,7 @@ TEST_CASE("a player with no health lies still for 3 s, whatever the keys do") {
     CHECK(world.shotsFired() == 0);
     CHECK_FALSE(world.playerCar());
     CHECK(world.cash() == kStartCash);
+    CHECK(world.armor().points == 0.0F);
     CHECK_FALSE(world.lastBuy());
 
     // They lie through the last step too. The step after that starts at the
@@ -388,6 +391,63 @@ TEST_CASE("a crash can take the last health") {
     play(world, {}, 10);
     CHECK(world.playerDown());
     CHECK(healthOf(world) == 0.0F);
+}
+
+TEST_CASE("armor takes a car's hit on foot, and the healing waits again") {
+    World world;
+    world.setArmor({.points = 60.0F});
+    world.setPlayerHealth({.points = 50.0F, .stepsSinceHarm = kHealWaitSteps - 1});
+    const Vec2 at{-(kCarHalfSize.x + kPlayerRadius + 0.05F), 0.0F};
+    world.placeCar(kMyCar, at, 0.0F, {10.0F + kParkedLoss, 0.0F});
+    play(world, {}, 1);
+    CHECK(world.armor().points == doctest::Approx(25.0F)); // the hit is worth 35
+    CHECK(healthOf(world) == 50.0F);
+    play(world, {}, kHealWaitSteps);
+    CHECK(healthOf(world) == 50.0F);
+    play(world, {}, 1);
+    CHECK(healthOf(world) > 50.0F);
+    CHECK(world.armor().points == doctest::Approx(25.0F)); // it never grows back
+}
+
+TEST_CASE("a crash uses up the armor first, and the health pays the rest") {
+    World world;
+    getIn(world);
+    world.setArmor({.points = 20.0F});
+    world.placeCar(kMyCar, {kTestAreaHalfSize - 4.0F, 0.0F}, 0.0F, {kCarTopSpeed, 0.0F});
+    play(world, {}, 10);
+    // The wall is worth about 66 (see above).
+    CHECK(world.armor().points == 0.0F);
+    CHECK(std::abs(healthOf(world) - (kMaxHealth - 46.0F)) < 1.5F);
+}
+
+TEST_CASE("harmPlayer() hurts, and can knock the player out, from any cause") {
+    World world;
+    world.setArmor({.points = 10.0F});
+    world.harmPlayer(7.0F); // as a bullet between two steps
+    CHECK(world.armor().points == 3.0F);
+    CHECK(healthOf(world) == kMaxHealth);
+    world.harmPlayer(7.0F);
+    CHECK(world.armor().points == 0.0F);
+    CHECK(healthOf(world) == 96.0F);
+    world.harmPlayer(0.0F);
+    CHECK(healthOf(world) == 96.0F);
+    CHECK_FALSE(world.playerDown());
+
+    world.harmPlayer(96.0F);
+    CHECK(world.playerDownSteps() == 0);
+    play(world, {}, 5);
+    REQUIRE(world.playerDownSteps() == 5);
+    // More harm changes nothing now, and the 3 s do not start again.
+    world.setArmor({.points = 10.0F});
+    world.harmPlayer(50.0F);
+    CHECK(world.playerDownSteps() == 5);
+    CHECK(world.armor().points == 10.0F);
+    play(world, {}, kPlayerDownSteps - 5);
+    CHECK(world.playerDown());
+    play(world, {}, 1);
+    CHECK_FALSE(world.playerDown());
+    CHECK(world.clinicVisits() == 1);
+    CHECK(healthOf(world) == kMaxHealth);
 }
 
 TEST_CASE("the free camera works while the player lies down") {
@@ -487,6 +547,22 @@ TEST_CASE("player health out of range is reported") {
     for (const float bad : {-0.1F, 100.1F, kNan, kInfinity, -kInfinity}) {
         CAPTURE(bad);
         world.setPlayerHealth({.points = bad});
+        CHECK(reports(world.checkInvariants(), rule));
+    }
+}
+
+TEST_CASE("armor out of range is reported") {
+    World world;
+    const std::string rule = "armor is out of range";
+    for (const float good : {0.0F, 0.5F, kMaxArmor}) {
+        world.setArmor({.points = good});
+        CHECK_FALSE(reports(world.checkInvariants(), rule));
+    }
+    constexpr float kNan = std::numeric_limits<float>::quiet_NaN();
+    constexpr float kInfinity = std::numeric_limits<float>::infinity();
+    for (const float bad : {-0.1F, 100.1F, kNan, kInfinity, -kInfinity}) {
+        CAPTURE(bad);
+        world.setArmor({.points = bad});
         CHECK(reports(world.checkInvariants(), rule));
     }
 }

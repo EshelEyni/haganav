@@ -35,6 +35,7 @@ TEST_CASE("a new input does nothing") {
     CHECK_FALSE(input.fire);
     CHECK_FALSE(input.aimPoint);
     CHECK_FALSE(input.buy);
+    CHECK_FALSE(input.buyArmor);
 }
 
 TEST_CASE("the input buffer gives a held control to every step") {
@@ -71,6 +72,7 @@ TEST_CASE("a press between two steps waits, and then acts in one step only") {
     InputBuffer buffer;
     InputState press;
     press.buy = true;
+    press.buyArmor = true;
     press.enterExit = true;
     press.toggleFreeCamera = true;
     press.zoom = 1.0F;
@@ -83,30 +85,36 @@ TEST_CASE("a press between two steps waits, and then acts in one step only") {
 
     const InputState first = buffer.takeStep();
     CHECK(first.buy);
+    CHECK(first.buyArmor);
     CHECK(first.enterExit);
     CHECK(first.toggleFreeCamera);
     CHECK(first.zoom == 3.0F);
 
     const InputState second = buffer.takeStep();
     CHECK_FALSE(second.buy);
+    CHECK_FALSE(second.buyArmor);
     CHECK_FALSE(second.enterExit);
     CHECK_FALSE(second.toggleFreeCamera);
     CHECK(second.zoom == 0.0F);
 }
 
-TEST_CASE("two quick presses: F3 cancels out, B and E ask once") {
+TEST_CASE("two quick presses: F3 cancels out, B, V and E ask once") {
     InputBuffer buffer;
     InputState press;
     press.buy = true;
+    press.buyArmor = true;
     press.enterExit = true;
     press.toggleFreeCamera = true;
     buffer.addFrame(press);
     buffer.addFrame(press);
     const InputState first = buffer.takeStep();
     CHECK(first.buy);
+    CHECK(first.buyArmor);
     CHECK(first.enterExit);
     CHECK_FALSE(first.toggleFreeCamera);
-    CHECK_FALSE(buffer.takeStep().buy);
+    const InputState second = buffer.takeStep();
+    CHECK_FALSE(second.buy);
+    CHECK_FALSE(second.buyArmor);
 }
 
 TEST_CASE("a quick click between two steps fires once, where it was aimed") {

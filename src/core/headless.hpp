@@ -61,6 +61,8 @@ struct HeadlessReport {
     int cash = 0;
     // The player's health at the end, 0 to 100 (see World::playerHealth()).
     float playerHealth = 0.0F;
+    // The player's armor at the end, 0 to 100 (see World::armor()).
+    float armor = 0.0F;
     // How many times the player's health ran out and they woke up at a clinic
     // (see World::clinicVisits()).
     std::uint64_t clinicVisits = 0;

@@ -381,6 +381,9 @@ void World::update(const InputState& input) {
     if (input.buy && playerHasControl()) {
         buyAtSpot();
     }
+    if (input.buyArmor && playerHasControl()) {
+        buyArmorAtSpot();
+    }
 
     // The driven car's velocity after the step. On foot and in free camera
     // it counts as zero. The camera then aims right at the player, and the
