@@ -11,16 +11,6 @@ float distanceBetween(Vec2 a, Vec2 b) {
     return std::hypot(b.x - a.x, b.y - a.y);
 }
 
-// True if an officer can run straight from `from` to `to`.
-bool stripIsFree(const CollisionMap& solids, Vec2 from, Vec2 to) {
-    const TurnedBox strip{
-        .center = lerp(from, to, 0.5F),
-        .halfSize = {distanceBetween(from, to) / 2.0F, kOfficerStripWidth / 2.0F},
-        .heading = std::atan2(to.y - from.y, to.x - from.x),
-    };
-    return !solids.overlapsBox(strip);
-}
-
 // The crumb closest to `from`. Only distances, no strips, so it is cheap.
 std::optional<std::uint64_t> closestCrumb(const Trail& trail, Vec2 from) {
     std::optional<std::uint64_t> best;
@@ -59,6 +49,15 @@ std::optional<std::uint64_t> firstCrumb(const Trail& trail, const CollisionMap& 
 }
 
 } // namespace
+
+bool stripIsFree(const CollisionMap& solids, Vec2 from, Vec2 to) {
+    const TurnedBox strip{
+        .center = lerp(from, to, 0.5F),
+        .halfSize = {distanceBetween(from, to) / 2.0F, kOfficerStripWidth / 2.0F},
+        .heading = std::atan2(to.y - from.y, to.x - from.x),
+    };
+    return !solids.overlapsBox(strip);
+}
 
 void Trail::add(Vec2 place) {
     if (!isFinite(place)) {

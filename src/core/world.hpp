@@ -21,6 +21,8 @@
 #include "core/people/pedestrians.hpp"
 #include "core/physics_world.hpp"
 #include "core/player.hpp"
+#include "core/police/crime.hpp"
+#include "core/police/crime_log.hpp"
 #include "core/traffic/traffic.hpp"
 #include "core/walk_cycle.hpp"
 
@@ -545,6 +547,23 @@ public:
     // matter here. False for a point that is not finite.
     [[nodiscard]] bool lineIsFree(Vec2 from, Vec2 to) const;
 
+    // What the player did in the last step that is a crime (see CrimeKind), in
+    // the order it was written down. Nothing reacts to it yet. A player who
+    // lies down commits no crime, whatever their car still rolls into.
+    // - StealCar: they got into a car they never drove before.
+    // - HurtPerson: their car knocked a person down, or a bullet hit a person
+    //   who had full health.
+    // - HitCar: they drove into another car (see kCarBlowSpeed).
+    // - Shooting: every shot.
+    // - KillPerson: a person died whom the player killed (see killsByPlayer()).
+    [[nodiscard]] std::span<const Crime> crimes() const { return crimes_; }
+    // All the crimes since the world began. It keeps its own count, for the
+    // checks (see crime_log.hpp).
+    [[nodiscard]] const CrimeLog& crimeLog() const { return crimeLog_; }
+    // Replaces the log. The game never does this. Tests use it to break the
+    // rules about crimes.
+    void setCrimeLog(const CrimeLog& log) { crimeLog_ = log; }
+
     // The physics crate exists only in the test scene.
     [[nodiscard]] std::optional<Vec2> cratePosition() const;
     [[nodiscard]] Vec2 previousCratePosition() const { return previousCratePosition_; }
@@ -610,6 +629,10 @@ private:
     // Adds the invariants of the player's health and armor to `broken` (see
     // checkInvariants()).
     void checkPlayerHealth(std::vector<std::string>& broken) const;
+
+    // Adds the invariants of the player's crimes to `broken` (see
+    // checkInvariants()).
+    void checkCrimes(std::vector<std::string>& broken) const;
 
     // Add the player's invariants to `broken`, on foot or in car `car`.
     void checkPlayerOnFoot(std::vector<std::string>& broken) const;
@@ -738,6 +761,20 @@ private:
     // This also hurts a driver whose car is rammed from behind and gets faster.
     void hurtPlayer(std::span<const CarView> cars, Vec2 velocityBefore);
 
+    // Writes down a crime of the player, here and now, in both crimes_ and
+    // crimeLog_. It does nothing while the player lies down. This function
+    // and the three below live in world_police.cpp.
+    void noteCrime(CrimeKind kind);
+    // The player got into car `car`. It is a crime once for each car.
+    void noteStolenCar(std::size_t car);
+    // After the physics step: one crime for each person whom the player's car
+    // just knocked down.
+    void noteKnockdowns();
+    // After the physics step: a crime if the player's car just drove into
+    // another car. `velocityBefore` is as for hurtPlayer(). A wall is no car,
+    // so driving into one is no crime.
+    void noteCarBlow(Vec2 velocityBefore);
+
     // After the last thing in a step that can hurt anyone: each person with
     // no health left leaves the street, lies in fallen_ instead, and drops
     // cash. The dead and the cash from before get one step older. It must
@@ -801,6 +838,9 @@ private:
     std::vector<Vec2> clinicSpots_{kTestPlayerStart}; // a city replaces it
     std::optional<ClinicVisit> lastClinicVisit_;
     std::uint64_t clinicVisits_ = 0;
+    std::vector<Crime> crimes_; // of the last step (see crimes())
+    CrimeLog crimeLog_;
+    std::vector<std::size_t> takenCars_; // every car the player has driven, by index
     // The step of the last shot, and how many steps before it the shot
     // before was. checkInvariants() checks the gap. World counts it on its
     // own, so a fault in the Weapon's own countdown shows up too.

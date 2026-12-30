@@ -2,6 +2,7 @@
 #include "core/car.hpp"
 #include "core/car_figures.hpp"
 #include "core/input.hpp"
+#include "core/map/city_map.hpp"
 #include "core/map/city_mesh.hpp"
 #include "core/map/sun_shadow.hpp"
 #include "core/world.hpp"
@@ -11,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <numbers>
 #include <vector>
@@ -68,8 +70,8 @@ GroundBox viewAround(Vec2 at, float halfSize) {
 
 TEST_CASE("a car is drawn life size where it stands, with its shadow to the north-east") {
     const Vec2 at{12.0F, -30.0F};
-    const CarFigure facingEast = buildCarFigure(at, 0.0F, 3, false);
-    const CarFigure facingNorth = buildCarFigure(at, kPi / 2.0F, 3, false);
+    const CarFigure facingEast = buildCarFigure(at, 0.0F, carColors(3), false);
+    const CarFigure facingNorth = buildCarFigure(at, kPi / 2.0F, carColors(3), false);
     REQUIRE(facingEast.body.triangleCount() > 0);
     REQUIRE(facingNorth.body.triangleCount() > 0);
 
@@ -111,7 +113,7 @@ TEST_CASE("a car's bounds hold its body and its shadow at any heading") {
     const GroundBox bounds = carFigureBounds(at);
     for (const float heading : {0.0F, 0.4F, kPi / 4.0F, kPi / 2.0F, 2.5F, kPi, -1.0F}) {
         CAPTURE(heading);
-        const CarFigure figure = buildCarFigure(at, heading, 0, false);
+        const CarFigure figure = buildCarFigure(at, heading, carColors(0), false);
         for (const MeshData* mesh : {&figure.body, &figure.shadow}) {
             const GroundBox box = groundBounds(*mesh);
             CHECK(box.min.x >= bounds.min.x);
@@ -123,8 +125,8 @@ TEST_CASE("a car's bounds hold its body and its shadow at any heading") {
 }
 
 TEST_CASE("only the player's car gets the accent stripe") {
-    const CarFigure plain = buildCarFigure({}, 0.3F, 7, false);
-    const CarFigure player = buildCarFigure({}, 0.3F, 7, true);
+    const CarFigure plain = buildCarFigure({}, 0.3F, carColors(7), false);
+    const CarFigure player = buildCarFigure({}, 0.3F, carColors(7), true);
     CHECK_FALSE(hasColor(plain.body, kPlayerCarStripe));
     CHECK(hasColor(player.body, kPlayerCarStripe));
     // The stripe changes only colors, so the shadow is the same.
@@ -171,7 +173,7 @@ TEST_CASE("every car in view is drawn, with its shadow") {
     std::size_t shadowTriangles = 0;
     for (std::size_t i = 0; i < kParkedCars; ++i) {
         const CarFigure one =
-            buildCarFigure(world.carPosition(i), world.carHeading(i), world.carLook(i), false);
+            buildCarFigure(world.carPosition(i), world.carHeading(i), carColorsOf(world, i), false);
         bodyTriangles += one.body.triangleCount();
         shadowTriangles += one.shadow.triangleCount();
     }
@@ -214,7 +216,7 @@ TEST_CASE("a car out of view is not built, and the cap holds") {
     const CarFigures& one = capped.build(world, 1.0F, aroundFirst);
     CHECK(one.built == 1);
     const CarFigure first =
-        buildCarFigure(world.carPosition(0), world.carHeading(0), world.carLook(0), false);
+        buildCarFigure(world.carPosition(0), world.carHeading(0), carColorsOf(world, 0), false);
     CHECK(one.parked.triangleCount() == first.body.triangleCount());
 }
 
@@ -270,9 +272,9 @@ TEST_CASE("far out, parked cars are simple blocks, but the player's car keeps it
     for (std::size_t i = 0; i < kParkedCars; ++i) {
         const Vec2 at = world.carPosition(i);
         const float heading = world.carHeading(i);
-        blocks += buildCarFigure(at, heading, world.carLook(i), false, CarDetail::Far)
+        blocks += buildCarFigure(at, heading, carColorsOf(world, i), false, CarDetail::Far)
                       .body.triangleCount();
-        full += buildCarFigure(at, heading, world.carLook(i), false).body.triangleCount();
+        full += buildCarFigure(at, heading, carColorsOf(world, i), false).body.triangleCount();
     }
     CHECK(blocks * 5 < full); // far cars are much cheaper to draw
 
@@ -307,4 +309,104 @@ TEST_CASE("a traffic car is drawn only while it is active") {
     // It keeps its place when it is turned off, but it is no longer drawn.
     world.deactivateCar(traffic);
     CHECK(carsInView(world, 1.0F, view).empty());
+}
+
+// --- Police cars ------------------------------------------------------------
+
+namespace {
+
+// A city with no streets, no houses and no parked cars. So the only cars are
+// the ones that a test turns on.
+CityMap emptyCity() {
+    CityMap map;
+    map.city.boundsMin = {-200.0F, -200.0F};
+    map.city.boundsMax = {200.0F, 200.0F};
+    return map;
+}
+
+// The first police car of a city.
+std::size_t firstPolice(const World& world) {
+    return world.parkedCarCount() + kMaxTrafficCars;
+}
+
+} // namespace
+
+TEST_CASE("a police car gets its colors from its role, not from its look") {
+    World world(emptyCity());
+    const std::size_t police = firstPolice(world);
+    REQUIRE(world.carIsPolice(police));
+    const Vec2 spot{20.0F, 0.0F};
+    const GroundBox view = viewAround(spot, 10.0F);
+    CarFigureBuilder builder;
+    for (std::uint32_t look = 0; look < kCarBodyColors.size(); ++look) {
+        CAPTURE(look);
+        world.activateCar(police, spot, 0.0F, look);
+        CHECK(carColorsOf(world, police).body == kPoliceCarBody);
+        CHECK(carColorsOf(world, police).stripe == kPoliceCarStripe);
+        CHECK(carColorsOf(world, police).lightBar);
+        // An AI car with the same look is a normal car.
+        const std::size_t traffic = world.parkedCarCount();
+        world.activateCar(traffic, {-50.0F, 0.0F}, 0.0F, look);
+        CHECK(carColorsOf(world, traffic).body == kCarBodyColors.at(look));
+        CHECK_FALSE(carColorsOf(world, traffic).stripe.has_value());
+        CHECK_FALSE(carColorsOf(world, traffic).lightBar);
+        world.deactivateCar(traffic);
+        world.deactivateCar(police);
+    }
+
+    world.activateCar(police, spot, 0.0F, 3);
+    const CarFigures& near = builder.build(world, 1.0F, view);
+    CHECK(near.built == 1);
+    CHECK(near.playerCar.positions.empty());
+    CHECK(near.parked.triangleCount() > 200); // in full, with its small parts
+    for (const Rgba color :
+         {kPoliceCarBody, kPoliceCarStripe, kLightBarLeftDark, kLightBarRightDark}) {
+        CHECK(hasColor(near.parked, color));
+    }
+    CHECK_FALSE(hasColor(near.parked, kPlayerCarStripe));
+
+    // Far out it is two blocks, and still white and blue.
+    const CarFigures& far = builder.build(world, 1.0F, viewAround(spot, 180.0F));
+    CHECK(far.built == 1);
+    CHECK(far.parked.triangleCount() < 30);
+    CHECK(hasColor(far.parked, kPoliceCarBody));
+    CHECK(hasColor(far.parked, kPoliceCarStripe));
+}
+
+TEST_CASE("a police car that stands still is built once") {
+    World world(emptyCity());
+    const std::size_t police = firstPolice(world);
+    const Vec2 spot{20.0F, 0.0F};
+    world.activateCar(police, spot, 0.7F, 3);
+    const GroundBox view = viewAround(spot, 10.0F);
+    CarFigureBuilder builder;
+    const CarFigures& first = builder.build(world, 0.3F, view);
+    CHECK(first.built == 1);
+    const std::size_t triangles = first.parked.triangleCount();
+    for (int step = 0; step < 20; ++step) {
+        world.update(InputState{});
+        const CarFigures& still = builder.build(world, 0.8F, view);
+        CHECK(still.built == 0);
+        CHECK(still.parked.triangleCount() == triangles);
+    }
+    // Once it moves, it is built again.
+    world.placeCar(police, {spot.x + 1.0F, spot.y}, 0.7F);
+    CHECK(builder.build(world, 0.8F, view).built == 1);
+}
+
+TEST_CASE("a police car's bounds hold its light bar's shadow too") {
+    const Vec2 at{-3.0F, 7.5F};
+    const GroundBox bounds = carFigureBounds(at);
+    for (int turn = 0; turn < 16; ++turn) {
+        const float heading = static_cast<float>(turn) * kPi / 8.0F;
+        CAPTURE(heading);
+        const CarFigure figure = buildCarFigure(at, heading, kPoliceCarColors, false);
+        for (const MeshData* mesh : {&figure.body, &figure.shadow}) {
+            const GroundBox box = groundBounds(*mesh);
+            CHECK(box.min.x >= bounds.min.x);
+            CHECK(box.min.y >= bounds.min.y);
+            CHECK(box.max.x <= bounds.max.x);
+            CHECK(box.max.y <= bounds.max.y);
+        }
+    }
 }
