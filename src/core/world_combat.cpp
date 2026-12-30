@@ -293,6 +293,29 @@ void World::wakeUp(WakeKind kind) {
     }
 }
 
+// These four look into an optional pool that the test scene leaves empty. They
+// are not in the header, because there MSVC put officersKilled() right into a
+// test and read the count first, and only then asked if there is a pool. That
+// is harmless, because it threw the number away. But AddressSanitizer stops
+// at any read inside an empty optional.
+std::uint64_t World::officersKilled() const {
+    return officers_ ? officers_->kills() : 0;
+}
+
+std::uint64_t World::knockdowns() const {
+    return (pedestrians_ ? pedestrians_->knockdowns() : 0) +
+           (officers_ ? officers_->knockdowns() : 0);
+}
+
+std::uint64_t World::kills() const {
+    return (pedestrians_ ? pedestrians_->kills() : 0) + officersKilled();
+}
+
+std::uint64_t World::killsBy(HarmedBy cause) const {
+    return (pedestrians_ ? pedestrians_->killsBy(cause) : 0) +
+           (officers_ ? officers_->killsBy(cause) : 0);
+}
+
 void World::removeDead() {
     // First the ones who lay there before, and the cash from before. So the
     // new ones do not lose the first step of their time.

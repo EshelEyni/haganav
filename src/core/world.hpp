@@ -386,9 +386,7 @@ public:
     void setOfficerControl(std::size_t slot, Vec2 velocity);
     void setOfficerHealth(std::size_t slot, const Health& health);
     // How many officers have died, whoever killed them. kills() counts them too.
-    [[nodiscard]] std::uint64_t officersKilled() const {
-        return officers_ ? officers_->kills() : 0;
-    }
+    [[nodiscard]] std::uint64_t officersKilled() const;
 
     // The AI traffic. Only a city has it (see Traffic).
     // How many traffic cars are in the world now.
@@ -467,10 +465,7 @@ public:
     [[nodiscard]] bool hasSidewalks() const { return pedestrians_ && pedestrians_->hasSidewalks(); }
     // How many times a car has knocked a pedestrian or an officer down (see
     // Pedestrians::afterStep()). Always 0 in the test scene.
-    [[nodiscard]] std::uint64_t knockdowns() const {
-        return (pedestrians_ ? pedestrians_->knockdowns() : 0) +
-               (officers_ ? officers_->knockdowns() : 0);
-    }
+    [[nodiscard]] std::uint64_t knockdowns() const;
 
     // Each person starts with full health. A bullet takes kBulletDamage. A
     // car that hits them faster than kCarKillSpeed takes all of it, whoever
@@ -486,9 +481,7 @@ public:
     // people too. One person can be hit several times. Always 0 in the test
     // scene.
     [[nodiscard]] std::uint64_t peopleHit() const { return peopleHit_; }
-    [[nodiscard]] std::uint64_t kills() const {
-        return (pedestrians_ ? pedestrians_->kills() : 0) + officersKilled();
-    }
+    [[nodiscard]] std::uint64_t kills() const;
     // How many of them an AI car killed. Such a death breaks no rule. An AI
     // car that somebody shoved into a person counts too.
     [[nodiscard]] std::uint64_t killsByAiCars() const { return killsBy(HarmedBy::AiCar); }
@@ -496,10 +489,7 @@ public:
     // drive. A parked car that they shoved into a person does not count.
     [[nodiscard]] std::uint64_t killsByPlayer() const { return killsBy(HarmedBy::Player); }
     // How many of them died of this cause (see HarmedBy).
-    [[nodiscard]] std::uint64_t killsBy(HarmedBy cause) const {
-        return (pedestrians_ ? pedestrians_->killsBy(cause) : 0) +
-               (officers_ ? officers_->killsBy(cause) : 0);
-    }
+    [[nodiscard]] std::uint64_t killsBy(HarmedBy cause) const;
 
     // The player's money (see cash.hpp). The player starts with kStartCash.
     [[nodiscard]] const Wallet& wallet() const { return wallet_; }
