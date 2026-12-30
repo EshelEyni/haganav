@@ -51,11 +51,12 @@ PLACE_ELEMENTS = [
 @pytest.mark.parametrize("tags, kind", [
     ({"amenity": "clinic"}, "clinic"),
     ({"amenity": "hospital"}, "hospital"),
+    ({"amenity": "police"}, "police"),
     ({"amenity": "pharmacy"}, None),
     ({"disused:amenity": "clinic"}, None),
     ({}, None),
 ])
-def test_only_clinics_and_hospitals_are_places(tags, kind):
+def test_only_clinics_hospitals_and_police_stations_are_places(tags, kind):
     assert place_kind(tags) == kind
 
 
@@ -69,6 +70,16 @@ def test_a_node_a_way_and_a_relation_each_give_one_place():
         assert place["point"] == pytest.approx(PROJ.project(*middle), abs=0.1)
         # Exactly these fields, so no name ever gets into the map file.
         assert set(place) == {"osm_id", "kind", "point"}
+
+
+def test_a_police_station_is_a_place_at_the_middle_of_its_box():
+    building = [_node(1, LAT, LON), _node(2, LAT, LON + 0.002), _node(3, LAT + 0.001, LON),
+                {"type": "way", "id": 10, "nodes": [1, 2, 3, 1],
+                 "tags": {"amenity": "police", "building": "yes", "name": "Some station"}}]
+    x, y = PROJ.project(LAT + 0.0005, LON + 0.001)
+    assert extract_places(_osm(building), PROJ, BOUNDS) == [
+        {"osm_id": 10, "kind": "police", "point": pytest.approx([x, y], abs=0.1)},
+    ]
 
 
 def test_a_place_outside_the_bounds_is_dropped():
@@ -86,7 +97,7 @@ def test_an_area_with_no_downloaded_nodes_is_skipped():
 
 
 def test_both_queries_ask_for_the_places():
-    line = 'nwr["amenity"~"^(clinic|hospital)$"];'
+    line = 'nwr["amenity"~"^(clinic|hospital|police)$"];'
     assert line in build_query(CITY)
     small = build_places_query(CITY)
     assert line in small

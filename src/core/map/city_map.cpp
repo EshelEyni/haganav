@@ -35,9 +35,10 @@ constexpr std::array<std::pair<std::string_view, LandUseKind>, 8> kLandUseNames 
     {"water", LandUseKind::Water},
 }};
 
-constexpr std::array<std::pair<std::string_view, PlaceKind>, 2> kPlaceNames = {{
+constexpr std::array<std::pair<std::string_view, PlaceKind>, 3> kPlaceNames = {{
     {"clinic", PlaceKind::Clinic},
     {"hospital", PlaceKind::Hospital},
+    {"police", PlaceKind::Police},
 }};
 
 // The height_source names in a version 2 file. Unknown has no name: it only

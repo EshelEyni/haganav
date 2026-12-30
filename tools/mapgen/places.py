@@ -1,4 +1,4 @@
-"""Extract places the game needs to find, such as clinics.
+"""Extract places the game needs to find, such as clinics and police stations.
 
 A place is one point with a kind. It has no name on purpose: the names of
 clinics are mostly brands.
@@ -11,7 +11,7 @@ from .osm import OsmData
 from .projection import LocalProjection
 
 # OSM "amenity" values we keep. The map file uses the same words.
-KINDS = ("clinic", "hospital")
+KINDS = ("clinic", "hospital", "police")
 
 
 def place_kind(tags: dict) -> str | None:

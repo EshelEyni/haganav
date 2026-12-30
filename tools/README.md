@@ -20,10 +20,11 @@ Turns OpenStreetMap data into a Haganav map file. It works for any city in `mapg
 cd tools
 python -m mapgen --city rosh-haayin            # download (or reuse the cache)
 python -m mapgen --city rosh-haayin --refresh  # download again
-python -m mapgen --city rosh-haayin --places-only  # change only the clinics and hospitals
+python -m mapgen --city rosh-haayin --places-only  # change only the clinics, hospitals and police stations
 ```
 
 - Raw Overpass data is cached in `tools/.cache/<city>-<hash>.json` (git-ignored). The hash comes from the query, so a new query gets a new file. You can delete that folder at any time.
+- A download tells the Overpass server only a generic client name, never the name of this project. Keep it so.
 - To add a city, add an entry to `mapgen/cities.toml`. No code changes are needed.
 - Map data © OpenStreetMap contributors, ODbL.
 
