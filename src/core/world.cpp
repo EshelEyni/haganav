@@ -216,6 +216,7 @@ World::World(const CityMap& map, const CityProps& props)
     // corner. The test scene has no police.
     cars_.addPolicePool(physics_, kMaxPoliceCars, areaMin_);
     traffic.addPoliceSlots(cars_.policeCars());
+    police_.emplace();
     // And their crews after them.
     officers_.emplace(physics_, areaMin_);
 }
@@ -545,8 +546,13 @@ void World::driveTraffic(std::vector<Cars::Driver>& drivers) {
     // view (see SpawnView), as people do. Trunks and poles do not stop a
     // car, so a new car may stand over one.
     const auto touchesSolid = [this](const TurnedBox& box) { return carTouchesSolid(box); };
-    traffic_->beforeStep(physics_, cars_, SpawnView{cameraFocus_, cameraDistance_},
-                         trafficSurroundings(), touchesSolid, drivers);
+    const SpawnView view{cameraFocus_, cameraDistance_};
+    const TrafficSurroundings around = trafficSurroundings();
+    // During a chase no new patrol comes. The ones in the streets drive on.
+    if (police_ && wanted_.phase == ChasePhase::None) {
+        police_->keepPatrols(physics_, cars_, *traffic_, view, around, touchesSolid);
+    }
+    traffic_->beforeStep(physics_, cars_, view, around, touchesSolid, drivers);
 }
 
 TrafficSurroundings World::trafficSurroundings() const {
@@ -969,12 +975,22 @@ void World::checkTraffic(std::vector<std::string>& broken) const {
     const auto report = [&broken](std::size_t i, std::string_view rule) {
         broken.push_back("AI car " + std::to_string(i) + " " + std::string(rule));
     };
-    for (const std::size_t i : cars_.trafficCars()) {
+    // A patrol is an AI car like any other, so the same rules hold for it. The
+    // traffic has no say over a police car without an agent.
+    const auto checkCar = [this, &report](std::size_t i) {
         if (traffic_->pastDespawn(cars_, i)) {
             report(i, "is past the despawn ring");
         }
         if (traffic_->leftLane(i)) {
             report(i, "left its lane");
+        }
+    };
+    for (const std::size_t i : cars_.trafficCars()) {
+        checkCar(i);
+    }
+    for (const std::size_t i : cars_.policeCars()) {
+        if (traffic_->drives(i)) {
+            checkCar(i);
         }
     }
     // No AI car runs into another (#199). A crash the player started is

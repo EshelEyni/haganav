@@ -233,6 +233,18 @@ std::vector<std::size_t> activeTraffic(const World& world) {
     return active;
 }
 
+// The same, with the police patrols. A test that wants an empty street turns
+// all of them off.
+std::vector<std::size_t> activeAiCars(const World& world) {
+    std::vector<std::size_t> active;
+    for (std::size_t i = 0; i < world.carCount(); ++i) {
+        if (!world.carIsParked(i) && world.carActive(i)) {
+            active.push_back(i);
+        }
+    }
+    return active;
+}
+
 TurnedBox carBox(const World& world, std::size_t i) {
     return {world.carPosition(i), kCarHalfSize, world.carHeading(i)};
 }
@@ -657,7 +669,7 @@ float headingOf(Vec2 v) {
 // second AI car). A gap test does this after each step, so only its own
 // cars drive.
 void keepOnly(World& world, std::size_t keep, std::optional<std::size_t> alsoKeep = std::nullopt) {
-    for (const std::size_t i : activeTraffic(world)) {
+    for (const std::size_t i : activeAiCars(world)) {
         if (i != keep && i != alsoKeep) {
             world.deactivateCar(i);
         }
@@ -1144,7 +1156,7 @@ std::string crashOf(std::size_t a, std::size_t b) {
 // south street, going east, 4 mm apart: as close as two boxes that Box2D
 // lets rest against each other. Returns them from the back to the front.
 std::vector<std::size_t> touchingQueue(World& world, std::uint32_t count) {
-    for (const std::size_t i : activeTraffic(world)) {
+    for (const std::size_t i : activeAiCars(world)) {
         world.deactivateCar(i);
     }
     constexpr float kTouching = 0.004F;
@@ -1164,7 +1176,7 @@ std::vector<std::size_t> touchingQueue(World& world, std::uint32_t count) {
 // the broken rules.
 std::vector<std::string> stepOnly(World& world, std::span<const std::size_t> ours) {
     world.update(InputState{});
-    for (const std::size_t i : activeTraffic(world)) {
+    for (const std::size_t i : activeAiCars(world)) {
         if (std::ranges::find(ours, i) == ours.end()) {
             world.deactivateCar(i);
         }
@@ -1230,7 +1242,7 @@ TEST_CASE("AI cars that touch crash, unless a person the player's car hit touche
     world.placeCar(mine, spot, 0.0F, {1.0F, 0.0F});
     world.update(InputState{});
     world.placeCar(mine, spot, 0.0F);
-    for (const std::size_t i : activeTraffic(world)) {
+    for (const std::size_t i : activeAiCars(world)) {
         world.deactivateCar(i);
     }
     // Three AI cars stand nose to tail on the south street, going east, 4 mm
@@ -1570,7 +1582,7 @@ TEST_CASE("the player's car hits a person into a waiting AI car, into the next: 
         world.placePlayer({0.0F, kStripDepth / 2.0F});
         world.update(InputState{});
         const std::size_t mine = getInCarOffStreet(world);
-        for (const std::size_t i : activeTraffic(world)) {
+        for (const std::size_t i : activeAiCars(world)) {
             world.deactivateCar(i);
         }
         // Two AI cars stand on the south street, going east: `back`, and
@@ -1597,7 +1609,7 @@ TEST_CASE("the player's car hits a person into a waiting AI car, into the next: 
         // step, so every other AI car is turned off after it.
         const auto step = [&](const InputState& input) {
             world.update(input);
-            for (const std::size_t i : activeTraffic(world)) {
+            for (const std::size_t i : activeAiCars(world)) {
                 if (i != *back && i != *front) {
                     world.deactivateCar(i);
                 }
@@ -1661,7 +1673,7 @@ TEST_CASE("an AI car that a plain person touched, and that then runs into anothe
     World world(stripCity());
     world.placePlayer({0.0F, kStripDepth / 2.0F});
     world.update(InputState{});
-    for (const std::size_t i : activeTraffic(world)) {
+    for (const std::size_t i : activeAiCars(world)) {
         world.deactivateCar(i);
     }
     // Car A stands on the south street, going east. The player stands on its
@@ -1676,7 +1688,7 @@ TEST_CASE("an AI car that a plain person touched, and that then runs into anothe
     std::vector<std::size_t> ours{*front};
     const auto step = [&] {
         world.update(InputState{});
-        for (const std::size_t i : activeTraffic(world)) {
+        for (const std::size_t i : activeAiCars(world)) {
             if (std::ranges::find(ours, i) == ours.end()) {
                 world.deactivateCar(i);
             }
@@ -1832,7 +1844,7 @@ TEST_CASE("the player's car shoves a parked car into a waiting AI car, into the 
         world.placePlayer({0.0F, kStripDepth / 2.0F});
         world.update(InputState{});
         const std::size_t mine = getInCarOffStreet(world);
-        for (const std::size_t i : activeTraffic(world)) {
+        for (const std::size_t i : activeAiCars(world)) {
             world.deactivateCar(i);
         }
         // Two AI cars stand on the south street, going east: `back`, and
@@ -1855,7 +1867,7 @@ TEST_CASE("the player's car shoves a parked car into a waiting AI car, into the 
         // step, so every other AI car is turned off after it.
         const auto step = [&](const InputState& input) {
             world.update(input);
-            for (const std::size_t i : activeTraffic(world)) {
+            for (const std::size_t i : activeAiCars(world)) {
                 if (i != *back && i != *front) {
                     world.deactivateCar(i);
                 }
@@ -1948,7 +1960,7 @@ TEST_CASE("a fast hit by the player's car excuses the AI car it shoves into the 
     world.placePlayer({0.0F, kStripDepth / 2.0F});
     world.update(InputState{});
     const std::size_t mine = getInCarOffStreet(world);
-    for (const std::size_t i : activeTraffic(world)) {
+    for (const std::size_t i : activeAiCars(world)) {
         world.deactivateCar(i);
     }
     // Two AI cars stand on the south street, going east, kStandstillGap
@@ -2001,7 +2013,7 @@ TEST_CASE("AI cars that touch crash, unless a fast hit that the player started r
     world.update(InputState{});
     const std::size_t mine = getInCarOffStreet(world);
     const std::size_t parked = parkedCarBut(world, {mine});
-    for (const std::size_t i : activeTraffic(world)) {
+    for (const std::size_t i : activeAiCars(world)) {
         world.deactivateCar(i);
     }
     // Off the street, 100 m from it: the player's car stands at `spot`, and
@@ -2146,7 +2158,7 @@ TEST_CASE("the player's car shoves a waiting queue of AI cars together and leave
     world.placePlayer({0.0F, kStripDepth / 2.0F});
     world.update(InputState{});
     const std::size_t mine = getInCarOffStreet(world);
-    for (const std::size_t i : activeTraffic(world)) {
+    for (const std::size_t i : activeAiCars(world)) {
         world.deactivateCar(i);
     }
     // Three AI cars stand on the south street, going east, kStandstillGap
@@ -2170,7 +2182,7 @@ TEST_CASE("the player's car shoves a waiting queue of AI cars together and leave
     // so every other AI car is turned off after it.
     const auto step = [&](const InputState& input) {
         world.update(input);
-        for (const std::size_t i : activeTraffic(world)) {
+        for (const std::size_t i : activeAiCars(world)) {
             if (std::ranges::find(queue, i) == queue.end()) {
                 world.deactivateCar(i);
             }

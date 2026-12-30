@@ -483,7 +483,7 @@ public:
     // and come after every traffic car. A car that does not is skipped, so a
     // second call changes nothing.
     // The traffic never puts a car of its own into these slots. Only
-    // startPatrol() does.
+    // startPatrol() and addPatrol() do.
     void addPoliceSlots(std::span<const std::size_t> cars);
 
     // True if the city has a lane in spawnEdges(), so AI cars can appear
@@ -548,6 +548,15 @@ public:
     bool startPatrol(PhysicsWorld& physics, Cars& cars, std::size_t car, std::size_t edge,
                      float station, std::uint32_t seed);
 
+    // One try to put police car `car` on the streets as a patrol, as a new AI
+    // car appears: at a random free lane spot in the spawn ring around `view`,
+    // so out of view, with every test of a new AI car. It gives true if the
+    // car is there now. The random numbers come from `random`. So the traffic's
+    // own AI cars still draw the same numbers.
+    bool addPatrol(PhysicsWorld& physics, Cars& cars, std::size_t car, SpawnView view,
+                   const TrafficSurroundings& around, const SolidTest& touchesSolid,
+                   Mulberry32& random);
+
     // Lets go of police car `car`, at any moment. It stays in the world, as
     // it is, but the traffic does not drive it any more: it loses its agent,
     // its detour, its turn at a junction, and its touches. Then somebody else
@@ -575,6 +584,8 @@ public:
     // --- Questions about car `car`, an index into Cars ---
     // Each one is false for a car that is not an AI car on the streets now.
 
+    // True if an agent drives the car. For a police car: it is a patrol.
+    [[nodiscard]] bool drives(std::size_t car) const;
     // True if the car's agent gave up (see TrafficAgent::stranded).
     [[nodiscard]] bool stranded(std::size_t car) const;
     // True if the car drives a detour now, or backs up to start one.
@@ -713,6 +724,17 @@ private:
     // at most one car.
     void spawn(PhysicsWorld& physics, Cars& cars, const TrafficSurroundings& around,
                const SolidTest& touchesSolid, float inner, std::size_t tries);
+    // Where a new car may appear: from `inner` to `outer` meters around
+    // `center`.
+    struct SpawnArea {
+        Vec2 center;
+        float inner = 0.0F;
+        float outer = 0.0F;
+    };
+    // One try to put a new car with its agent into `slot`, for spawn() and
+    // addPatrol(). It gives true if it did.
+    bool appear(Slot& slot, PhysicsWorld& physics, Cars& cars, const TrafficSurroundings& around,
+                const SolidTest& touchesSolid, const SpawnArea& area, Mulberry32& random);
     // The first free slot for a new traffic car, or nullptr if the pool is
     // full. A police slot is never free here.
     [[nodiscard]] Slot* freeSlot(const Cars& cars);

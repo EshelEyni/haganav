@@ -12,6 +12,7 @@
 #include "core/police/officer.hpp"
 #include "core/police/officers.hpp"
 #include "core/police/orders.hpp"
+#include "core/police/police_cars.hpp"
 #include "core/police/sight.hpp"
 #include "core/police/wanted.hpp"
 #include "core/world.hpp"
@@ -131,10 +132,9 @@ void World::startWanted(int level) {
     crimeLog_.startChase(points);
 }
 
-// #423 looks at the police cars here, so this needs the World then.
-// NOLINTNEXTLINE(readability-convert-member-functions-to-static)
-bool World::policeSee(Vec2 /*point*/, float /*cap*/) const {
-    return false; // there are no police in the streets yet
+bool World::policeSee(Vec2 point, float cap) const {
+    // The test scene has no police, and no CollisionMap.
+    return police_ && solids_ && PoliceCars::see(cars_, *solids_, point, cap);
 }
 
 void World::enforceLaw() {
@@ -195,9 +195,10 @@ void World::stepChase(std::uint64_t lastNews) {
     if (wanted_.phase == ChasePhase::None) {
         return;
     }
-    // Nobody is at the scene, and no slot is blocked, until #423 and #424 fill
-    // these two in.
+    // No slot is blocked until #424 fills that in.
     const WantedInput input{.seen = policeSee(playerPosition_, sightCap(wanted_, playerCar_)),
+                            .policeAtScene =
+                                police_ && PoliceCars::atScene(cars_, wanted_.lastSeen),
                             .player = playerPosition_,
                             .carNow = playerCar_,
                             .tick = tick_};
