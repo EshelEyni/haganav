@@ -48,6 +48,7 @@ add_executable(haganav_tests
     test_rooftop_props.cpp
     test_seek_route.cpp
     test_shot_mesh.cpp
+    test_sight.cpp
     test_spawn.cpp
     test_spawn_ring.cpp
     test_status_panel.cpp
@@ -67,6 +68,7 @@ add_executable(haganav_tests
     test_traffic_junctions.cpp
     test_traffic_path.cpp
     test_traffic_routes.cpp
+    test_trail.cpp
     test_triangulate.cpp
     test_walk_cycle.cpp
     test_walk_network.cpp
