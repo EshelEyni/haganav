@@ -5,6 +5,7 @@
 #include "core/map/city_props.hpp"
 #include "core/options.hpp"
 #include "core/spawn.hpp"
+#include "core/warmup.hpp"
 #include "core/world.hpp"
 #include "game/window_app.hpp"
 
@@ -142,6 +143,8 @@ int run(int argc, char** argv) {
         world->giveWeapon(core::kMaxAmmo);
     }
     placeStartCamera(*world, options);
+    // After the player is in place, because the search starts there.
+    world->startWanted(options.wantedLevel);
 
     if (options.headless) {
         core::HeadlessReport report;
@@ -181,6 +184,12 @@ int run(int argc, char** argv) {
         }
         std::cout << "HEADLESS_RESULT " << core::toJson(report) << '\n';
         return report.ok ? kExitOk : kExitInvariantBroken;
+    }
+    // Before the window opens. So the steps do not depend on the frame rate, and
+    // --bench never times them.
+    if (options.warmupSteps) {
+        core::runWarmup(*world, *options.warmupSteps);
+        std::cerr << core::warmupLine(*world, *options.warmupSteps) << '\n';
     }
     return game::runWindowed(*world, map ? &*map : nullptr, props,
                              game::ScreenshotSettings{options.screenshotPath, options.benchFrames});

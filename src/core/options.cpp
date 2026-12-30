@@ -1,5 +1,8 @@
 #include "core/options.hpp"
 
+#include "core/police/wanted.hpp"
+#include "core/warmup.hpp"
+
 #include <charconv>
 #include <cmath>
 #include <system_error>
@@ -15,6 +18,19 @@ std::optional<std::uint64_t> parsePositive(std::string_view text) {
     const char* last = text.data() + text.size();
     const auto [end, ec] = std::from_chars(first, last, value);
     if (ec != std::errc{} || end != last || value == 0) {
+        return std::nullopt;
+    }
+    return value;
+}
+
+// Reads a whole string as a whole number from 0 to `most`.
+std::optional<int> parseUpTo(std::string_view text, int most) {
+    int value = 0;
+    const char* first = text.data();
+    const char* last = text.data() + text.size();
+    // A number too big for an int is an error here too, so it never wraps.
+    const auto [end, ec] = std::from_chars(first, last, value);
+    if (ec != std::errc{} || end != last || value < 0 || value > most) {
         return std::nullopt;
     }
     return value;
@@ -138,6 +154,30 @@ ParseResult parseOptions(std::span<const std::string_view> args) {
             }
             // The check above keeps the value small enough for an int.
             options.benchFrames = static_cast<int>(*frames);
+        } else if (arg == "--wanted") {
+            if (i + 1 >= args.size()) {
+                return {std::nullopt, "--wanted needs a level"};
+            }
+            ++i;
+            const auto level = parseUpTo(args[i], kMaxLevel);
+            if (!level) {
+                return {std::nullopt, "--wanted needs a level from 0 to " +
+                                          std::to_string(kMaxLevel) + ", got '" +
+                                          std::string(args[i]) + "'"};
+            }
+            options.wantedLevel = *level;
+        } else if (arg == "--warmup") {
+            if (i + 1 >= args.size()) {
+                return {std::nullopt, "--warmup needs a number of steps"};
+            }
+            ++i;
+            const auto steps = parseUpTo(args[i], kMaxWarmupSteps);
+            if (!steps) {
+                return {std::nullopt, "--warmup needs a whole number from 0 to " +
+                                          std::to_string(kMaxWarmupSteps) + ", got '" +
+                                          std::string(args[i]) + "'"};
+            }
+            options.warmupSteps = steps;
         } else {
             return {std::nullopt, "unknown option '" + std::string(arg) + "'"};
         }
@@ -158,6 +198,9 @@ ParseResult parseOptions(std::span<const std::string_view> args) {
     if (options.benchFrames > 0 && options.screenshotPath.empty()) {
         return {std::nullopt, "--bench only works with --screenshot"};
     }
+    if (options.warmupSteps && options.screenshotPath.empty()) {
+        return {std::nullopt, "--warmup only works with --screenshot"};
+    }
     return {options, {}};
 }
 
@@ -172,8 +215,8 @@ bool startsArmed(const Options& options) {
 std::string_view usageText() {
     return "Usage: haganav [--map PATH | --test-scene] [--headless [--frames N]]\n"
            "               [--look-at X,Y] [--camera-height H] [--player-at X,Y]\n"
-           "               [--armed | --unarmed]\n"
-           "               [--screenshot PATH [--bench N]] [--help]\n"
+           "               [--armed | --unarmed] [--wanted N]\n"
+           "               [--screenshot PATH [--warmup N] [--bench N]] [--help]\n"
            "\n"
            "  --headless   Run the simulation without a window.\n"
            "  --frames N   Number of 60 Hz simulation frames in headless mode (default 600).\n"
@@ -194,8 +237,16 @@ std::string_view usageText() {
            "               For now, a normal game in a window always starts like this.\n"
            "  --unarmed    Start the player without the gun. They must buy it at a\n"
            "               weapon spot. --headless and --screenshot start like this.\n"
+           "  --wanted N   Start with the police searching for the player at level N,\n"
+           "               from 0 to 5. The search starts at the player's place.\n"
+           "               0 means that nobody is searching, as usual.\n"
            "  --screenshot PATH\n"
            "               Open a hidden window, save one frame as a PNG file, and quit.\n"
+           "  --warmup N   With --screenshot: run N simulation steps (0 to 36000) before\n"
+           "               the first frame. 60 steps are 1 s of game time. The player\n"
+           "               stands still. Prints one line to stderr: the steps, the\n"
+           "               wanted level, the active AI cars and people, and the\n"
+           "               player's place.\n"
            "  --bench N    With --screenshot: turn vsync off and time N frames before\n"
            "               the shot. Each timed frame waits for the GPU to finish.\n"
            "               Prints one line: BENCH_RESULT, then JSON with the frame\n"

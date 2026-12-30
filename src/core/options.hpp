@@ -28,6 +28,12 @@ struct Options {
     std::optional<Vec2> playerAt; // --player-at X,Y: ground point in map meters
     bool armed = false;           // --armed: the player starts with the gun and full ammo
     bool unarmed = false;         // --unarmed: the player starts without the gun
+    int wantedLevel = 0;          // --wanted N: the game starts with a search at this level
+
+    // --warmup N: steps to run before the first frame of a screenshot. Empty
+    // means that the option was not given. With 0 steps, the game still prints
+    // the line about the warmup.
+    std::optional<int> warmupSteps;
 };
 
 // For now, a normal game in a window starts with the gun and full ammo, so
@@ -54,7 +60,7 @@ struct ParseResult {
 // Parses the arguments AFTER the program name.
 // Supported: --headless, --frames N, --map PATH, --test-scene, --screenshot PATH,
 // --look-at X,Y, --camera-height H, --bench N, --player-at X,Y, --armed,
-// --unarmed, --help.
+// --unarmed, --wanted N, --warmup N, --help.
 [[nodiscard]] ParseResult parseOptions(std::span<const std::string_view> args);
 
 [[nodiscard]] std::string_view usageText();
