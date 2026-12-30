@@ -219,6 +219,57 @@ TEST_CASE("looks use every listed color, never the player accent, and differ fro
     CHECK(hairChanges > 50);
 }
 
+TEST_CASE("an officer wears the police colors, and nobody else does") {
+    CHECK(kPoliceColors.shirt == Rgba{0x7f, 0xa3, 0xc7, 255});
+    CHECK(kPoliceColors.trousers == Rgba{0x1d, 0x27, 0x40, 255});
+    CHECK(kPoliceColors.hair == kPoliceColors.trousers); // the cap
+    CHECK(kPoliceColors.shoes == Rgba{0x17, 0x18, 0x1c, 255});
+    std::set<std::tuple<int, int, int>> skins;
+    for (std::uint32_t look = 0; look < 100; ++look) {
+        const PersonColors officer = officerColors(look);
+        CHECK(officer.shirt == kPoliceColors.shirt);
+        CHECK(officer.trousers == kPoliceColors.trousers);
+        CHECK(officer.shoes == kPoliceColors.shoes);
+        CHECK(officer.hair == kPoliceColors.hair);
+        // The skin is as for other people.
+        const PersonColors other = pedestrianColors(look);
+        CHECK(officer.skin == other.skin);
+        skins.insert(key(officer.skin));
+        for (const Rgba part : {other.shirt, other.trousers, other.shoes, other.hair}) {
+            CHECK(part != kPoliceColors.shirt);
+            CHECK(part != kPoliceColors.trousers);
+            CHECK(part != kPoliceColors.shoes);
+        }
+    }
+    CHECK(skins.size() == kPedestrianSkinColors.size());
+
+    // The outfit of the pose picks the colors, and the size is the same.
+    PedestrianPose pose;
+    pose.look = 5;
+    const MeshData civilian = buildPedestrianFigure(pose);
+    pose.outfit = Outfit::Police;
+    const MeshData officer = buildPedestrianFigure(pose);
+    CHECK(officer.triangleCount() == civilian.triangleCount());
+    CHECK(highestOf(officer) == highestOf(civilian));
+    CHECK(std::ranges::count(officer.colors, kPoliceColors.shirt) > 0);
+    CHECK(std::ranges::count(civilian.colors, kPoliceColors.shirt) == 0);
+}
+
+TEST_CASE("a pose can hold the gun, but nobody holds it while they are down") {
+    PedestrianPose pose;
+    pose.walk = {.phase = 0.2F, .stride = 1.0F};
+    pose.outfit = Outfit::Police;
+    const std::size_t empty = buildPedestrianFigure(pose).triangleCount();
+    pose.hands = Hands::Gun;
+    const MeshData armed = buildPedestrianFigure(pose);
+    CHECK(armed.triangleCount() == empty + kGunTriangles);
+    CHECK(sameMesh(armed, buildPedestrianFigures(std::span(&pose, 1))));
+    for (const float down : {0.3F, 1.0F}) {
+        pose.down = down;
+        CHECK(buildPedestrianFigure(pose).triangleCount() == empty);
+    }
+}
+
 TEST_CASE("buildPedestrianFigures puts every figure in one mesh") {
     const std::size_t one = buildPedestrianFigure(PedestrianPose{}).triangleCount();
     REQUIRE(one > 0);

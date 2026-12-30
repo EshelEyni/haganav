@@ -385,10 +385,15 @@ no name of a force and no checkered pattern: not on cars, officers, the minimap 
 - An officer is the same low-poly person as a pedestrian, at the same size (see [People on the street](#people-on-the-street)).
 - The shirt is light blue, `#7fa3c7`. The trousers and the cap are dark blue, `#1d2740`. The shoes are `#17181c`.
   The cap takes the place of the hair. No pedestrian wears these colors.
+  The skin is picked as for other people, and an officer keeps it after death.
 - At levels 1 and 2 the hands are empty. From level 3 an officer holds the gun. So the player sees when it gets dangerous.
-- Every officer in view is drawn, also when the list of 60 people is full. When the view is taller than 300 m, none is drawn.
+  An officer who lies on the ground holds nothing, like the player.
+- Every living officer in view is drawn, also when the list of 60 people is full. A dead one counts as one of the 60.
+  When the view is taller than 300 m, none is drawn.
 - An officer casts no sun shadow, like the player and the pedestrians.
 - A dead officer keeps the clothes, and lies there like all [dead people](#dead-people), with the same stain.
+
+![Officers in the game's view, close up at level 2 and at level 3 next to two passers-by, and a dead officer](images/officers.jpg)
 
 ### The phone over a caller
 

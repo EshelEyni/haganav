@@ -46,6 +46,13 @@ namespace haganav::core {
 inline constexpr std::size_t kOfficersPerCar = 2;
 inline constexpr std::size_t kMaxOfficers = kOfficersPerCar * kMaxPoliceCars;
 
+// The look number of the officer in slot `slot`, for officerColors(). It is not
+// random: the same slot always gets the same one. So an officer keeps the same
+// skin from the car to the ground. Only the drawing uses it.
+[[nodiscard]] constexpr std::uint32_t officerLook(std::size_t slot) {
+    return static_cast<std::uint32_t>(slot);
+}
+
 // An officer on foot sees the player from this far away, with a free line.
 inline constexpr float kOfficerSight = 40.0F; // meters
 

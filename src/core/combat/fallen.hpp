@@ -30,7 +30,7 @@ enum class Outfit : std::uint8_t { Civilian, Police };
 struct FallenPerson {
     Vec2 position;          // where the feet stood, in meters
     float facing = 0.0F;    // radians: 0 points east, pi/2 points north
-    std::uint32_t look = 0; // picks a civilian's clothes, see pedestrianColors()
+    std::uint32_t look = 0; // picks the colors: pedestrianColors() or officerColors()
     int age = 0;            // simulation steps since the fall began
     Outfit outfit = Outfit::Civilian;
 };

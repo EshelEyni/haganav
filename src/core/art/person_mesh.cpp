@@ -329,7 +329,7 @@ void addTrunk(Faces& faces, const PersonColors& colors) {
 // Builds the faces of a person, tipped back by `tipBack`. See
 // buildPersonMesh() and buildTippedPersonMesh().
 Faces buildFaces(float walkPhase, float stride, const PersonColors& colors, float tipBack,
-                 Hands hands = Hands::Empty) {
+                 Hands hands) {
     // The legs swing opposite each other, and each arm swings opposite the
     // leg on its own side. A sine wave makes the swing smooth: it is 0 at
     // phase 0 and 0.5, where the legs pass each other.
@@ -381,10 +381,10 @@ MeshData buildPersonMesh(float walkPhase, float stride, const PersonColors& colo
 }
 
 MeshData buildTippedPersonMesh(float walkPhase, float stride, const PersonColors& colors,
-                               float tipBack) {
+                               float tipBack, Hands hands) {
     // The light goes on last, so it follows the faces where they now point.
     MeshData mesh;
-    addFaces(mesh, buildFaces(walkPhase, stride, colors, tipBack), toRender);
+    addFaces(mesh, buildFaces(walkPhase, stride, colors, tipBack, hands), toRender);
     return mesh;
 }
 
@@ -394,7 +394,8 @@ void addPlacedPerson(MeshData& mesh, const PersonShape& shape, const PersonPlace
     // Each corner goes the same two steps as in buildTippedPersonMesh() and
     // then placeMesh(), with the same math in the same order. So the result
     // is the same, down to the last bit.
-    addFaces(mesh, buildFaces(shape.walkPhase, shape.stride, shape.colors, shape.tipBack),
+    addFaces(mesh,
+             buildFaces(shape.walkPhase, shape.stride, shape.colors, shape.tipBack, shape.hands),
              [&placement, c, s](BodyPoint p) {
                  return placePoint(toRender(p), placement.position, c, s, placement.scale);
              });

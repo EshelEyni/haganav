@@ -354,6 +354,7 @@ void World::removeDead() {
         }
         layDown({.position = officers_->position(i),
                  .facing = officers_->facing(i),
+                 .look = officerLook(i),
                  .age = stepsFallen(officers_->down(i)),
                  .outfit = Outfit::Police});
         if (officers_->killedBy(i) == HarmedBy::Player) {
