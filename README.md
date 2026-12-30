@@ -116,6 +116,23 @@ build\debug\haganav.exe --unarmed
 
 `--headless` and `--screenshot` runs start without the gun. Add `--armed` to give it to the player there too.
 
+To start a chase at once, add `--wanted N` with a level from 1 to 5. The police then search for the player at the start.
+It works with a window and with `--headless`. A level of 0 does nothing.
+
+```powershell
+build\debug\haganav.exe --wanted 3
+```
+
+To take a picture of a later moment, add `--warmup N` to `--screenshot`.
+The game then runs N steps (0 to 36000) before it draws its first frame. 60 steps are one second of game time.
+The player stands still, and `--bench` does not time these steps.
+The game prints one line about the end of the warmup: the steps, the wanted level, the number of active AI cars and people,
+and the player's place. The same options always give the same line.
+
+```powershell
+build\release\haganav.exe --wanted 3 --warmup 1200 --screenshot shot.png
+```
+
 `--help` lists all the options.
 
 Run without a window (used by tests and CI). The player follows a fixed script: they walk, run, take a parked car, drive, and shoot.

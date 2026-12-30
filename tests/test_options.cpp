@@ -1,6 +1,8 @@
 #include "core/camera_rig.hpp"
 #include "core/combat/weapon.hpp"
 #include "core/options.hpp"
+#include "core/police/wanted.hpp"
+#include "core/warmup.hpp"
 
 #include <doctest/doctest.h>
 
@@ -252,4 +254,73 @@ TEST_CASE("only a normal game in a window starts with the gun by default") {
     CHECK(armedWith({"--armed"}));
     CHECK(armedWith({"--headless", "--armed"}));
     CHECK(armedWith({"--screenshot", "shot.png", "--armed"}));
+}
+
+TEST_CASE("--wanted N is parsed, with and without a window") {
+    CHECK(parse({}).options->wantedLevel == 0);
+    for (int level = 0; level <= haganav::core::kMaxLevel; ++level) {
+        CAPTURE(level);
+        const std::string text = std::to_string(level);
+        const auto window = parse({"--wanted", text});
+        REQUIRE(window.options);
+        CHECK(window.options->wantedLevel == level);
+        const auto headless = parse({"--headless", "--wanted", text});
+        REQUIRE(headless.options);
+        CHECK(headless.options->wantedLevel == level);
+    }
+}
+
+TEST_CASE("bad --wanted values are rejected") {
+    CHECK(parse({"--wanted"}).error.find("--wanted") != std::string::npos);
+    for (const std::string_view bad : {"", "6", "-1", "2.5", "3x", "high", "99999999999"}) {
+        CAPTURE(bad);
+        const auto result = parse({"--wanted", bad});
+        CHECK_FALSE(result.options);
+        CHECK(result.error == std::format("--wanted needs a level from 0 to {}, got '{}'",
+                                          haganav::core::kMaxLevel, bad));
+    }
+}
+
+TEST_CASE("--warmup N is parsed with --screenshot") {
+    CHECK_FALSE(parse({"--screenshot", "s.png"}).options->warmupSteps); // not given
+    for (const int steps : {0, 1, 1200, haganav::core::kMaxWarmupSteps}) {
+        CAPTURE(steps);
+        const std::string text = std::to_string(steps);
+        const auto result = parse({"--warmup", text, "--screenshot", "s.png", "--bench", "10"});
+        REQUIRE(result.options);
+        CHECK(result.options->warmupSteps == steps);
+        CHECK(result.options->benchFrames == 10);
+    }
+}
+
+TEST_CASE("bad --warmup values are rejected") {
+    CHECK(parse({"--screenshot", "s.png", "--warmup"}).error.find("--warmup") != std::string::npos);
+    const std::string tooMany = std::to_string(haganav::core::kMaxWarmupSteps + 1);
+    for (const std::string_view bad :
+         {std::string_view(""), std::string_view("-5"), std::string_view("1.5"),
+          std::string_view("10s"), std::string_view("99999999999"), std::string_view(tooMany)}) {
+        CAPTURE(bad);
+        const auto result = parse({"--screenshot", "s.png", "--warmup", bad});
+        CHECK_FALSE(result.options);
+        CHECK(result.error == std::format("--warmup needs a whole number from 0 to {}, got '{}'",
+                                          haganav::core::kMaxWarmupSteps, bad));
+    }
+}
+
+TEST_CASE("--warmup without --screenshot is an error") {
+    const auto result = parse({"--warmup", "600"});
+    CHECK_FALSE(result.options);
+    CHECK(result.error == "--warmup only works with --screenshot");
+    CHECK_FALSE(parse({"--warmup", "0"}).options);
+    CHECK_FALSE(parse({"--warmup", "600", "--headless"}).options);
+}
+
+TEST_CASE("the help text shows the real limits of --wanted and --warmup") {
+    const std::string_view help = haganav::core::usageText();
+    CHECK(help.find("--wanted N") != std::string_view::npos);
+    CHECK(help.find("--warmup N") != std::string_view::npos);
+    CHECK(help.find(std::format("from 0 to {}.", haganav::core::kMaxLevel)) !=
+          std::string_view::npos);
+    CHECK(help.find(std::format("(0 to {})", haganav::core::kMaxWarmupSteps)) !=
+          std::string_view::npos);
 }
