@@ -151,7 +151,8 @@ struct BuyReport {
 // In both, the player walks on foot and can get into any parked car with E.
 // The camera follows the player, or the car the player drives. Both also
 // hold a pool of kMaxTrafficCars traffic cars, all inactive at the start.
-// In a city, the traffic turns them on and drives them.
+// In a city, the traffic turns them on and drives them. A city also holds
+// kMaxPoliceCars police cars. They are inactive, and nothing turns them on yet.
 class World {
 public:
     // The test scene.
@@ -280,15 +281,25 @@ public:
     // True if Box2D moves car `i` in each step. A parked car sleeps until
     // something touches it. Tests use it.
     [[nodiscard]] bool carAwake(std::size_t i) const { return physics_.awake(cars_.body(i)); }
-    // True if car `i` is a traffic car: one of the kMaxTrafficCars slots
-    // after the parked cars (see Cars::addTrafficPool()).
+    // What car `i` is for (see CarRole). First come the parked cars. Then
+    // come the kMaxTrafficCars slots of the traffic pool, and in a city the
+    // kMaxPoliceCars slots of the police pool. "Not traffic" does not mean
+    // "parked": ask carIsParked().
+    [[nodiscard]] bool carIsParked(std::size_t i) const { return cars_.isParked(i); }
     [[nodiscard]] bool carIsTraffic(std::size_t i) const { return cars_.isTraffic(i); }
+    [[nodiscard]] bool carIsPolice(std::size_t i) const { return cars_.isPolice(i); }
+    // How many of the cars are parked cars, without both pools.
+    [[nodiscard]] std::size_t parkedCarCount() const { return cars_.parkedCount(); }
+    // The id of car `i`'s body. Tests use it to check that the police cars
+    // are the last bodies (see Cars::addPolicePool()).
+    [[nodiscard]] b2BodyId carBody(std::size_t i) const { return cars_.body(i); }
 
     // The car the player sits in, or std::nullopt on foot.
     // E next to a car with no driver gets the player in (see kEnterRange in
     // cars.hpp). That steals the car. An active traffic car always has its
-    // AI driver, so E ignores it. E in a car slower than kMaxExitSpeed gets
-    // the player out, beside the driver's door if that spot is free.
+    // AI driver, so E ignores it. E ignores every police car too. E in a car
+    // slower than kMaxExitSpeed gets the player out, beside the driver's door
+    // if that spot is free.
     [[nodiscard]] std::optional<std::size_t> playerCar() const { return playerCar_; }
 
     // Moves car `i` at once to `at`, turned to `heading`, and gives it
@@ -296,12 +307,14 @@ public:
     // it to put a car in a wall or to throw it.
     void placeCar(std::size_t i, Vec2 at, float heading, Vec2 velocity = {});
 
-    // Turns traffic car `i` on, standing still at `at`, or off again (see
-    // Cars::activate() and Cars::deactivate()). Neither does anything for a
-    // parked car. Like placeCar(), activateCar() does not check for solids.
-    // In a city the traffic turns pool cars on and off by itself. A car
-    // turned on here has no AI driver, so it stands still with its parking
-    // brake on. It still leaves once it is far from the camera.
+    // Turns traffic or police car `i` on, standing still at `at`, or off
+    // again (see Cars::activate() and Cars::deactivate()). Neither does
+    // anything for a parked car. Like placeCar(), activateCar() does not
+    // check for solids.
+    // In a city the traffic turns its own pool cars on and off by itself. A
+    // car turned on here has no AI driver, so it stands still with its
+    // parking brake on. A traffic car still leaves once it is far from the
+    // camera. A police car stays until deactivateCar().
     void activateCar(std::size_t i, Vec2 at, float heading, std::uint32_t look);
     void deactivateCar(std::size_t i);
 
@@ -309,6 +322,9 @@ public:
     // it is. The game never does this. Tests use it to break the rule that
     // the two agree (see Cars::bodyProblem()).
     void setCarBodyOn(std::size_t i, bool on);
+
+    // How many police cars are in the world now.
+    [[nodiscard]] std::size_t activePoliceCount() const;
 
     // The AI traffic. Only a city has it (see Traffic).
     // How many traffic cars are in the world now.

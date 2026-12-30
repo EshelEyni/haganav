@@ -3,7 +3,8 @@
 // The cars in the world. Each car is a Box2D body, plus a few numbers the
 // game keeps between steps: its look, and where it is now and one step ago.
 // First come the parked cars. Any of them can be the one the player drives.
-// After them comes a fixed pool of traffic cars (see addTrafficPool()).
+// After them come two fixed pools: the traffic cars (see addTrafficPool()),
+// and in a city the police cars (see addPolicePool()).
 //
 // The PhysicsWorld owns the bodies. This class keeps only their ids, so it
 // gets the PhysicsWorld as a parameter whenever it reads or moves a body.
@@ -33,6 +34,11 @@ namespace haganav::core {
 // this many traffic slots after its parked cars (see Cars::addTrafficPool()).
 // The user chose 40 for milestone 5. Tune it in the playtest.
 inline constexpr std::size_t kMaxTrafficCars = 40;
+
+// How many police cars can be on the streets at once, on top of the traffic
+// (see Cars::addPolicePool()). At most 7 of them chase the player. The other
+// slots are for patrols, for cars that leave, and for cars whose crew is dead.
+inline constexpr std::size_t kMaxPoliceCars = 16;
 
 // When Box2D sweeps a car's body along its path, so it stops at a wall
 // instead of sinking into it. kPlayerSafetyFactor in player.hpp explains the
@@ -122,6 +128,13 @@ inline constexpr float kExitGap = 0.05F;
 // finite counts as too fast, so a broken value is never fine.
 [[nodiscard]] bool carFasterThanTopSpeed(Vec2 from, Vec2 to);
 
+// What a car is for. It never changes while the game runs.
+enum class CarRole : std::uint8_t {
+    Parked,  // stands at a curb until the player takes it. Always active
+    Traffic, // a slot of the traffic pool: an AI drives it
+    Police,  // a slot of the police pool. The player can never take it
+};
+
 // Every car in the world.
 class Cars {
 public:
@@ -140,20 +153,38 @@ public:
     // Box2D skips a body that is off, so a free slot costs nothing.
     void addTrafficPool(PhysicsWorld& physics, std::size_t count, Vec2 restSpot);
 
+    // The same for `count` police cars. World calls it after every other body
+    // is made. Box2D numbers its bodies in the order they are made. So the
+    // older bodies keep their numbers, and old runs stay the same.
+    void addPolicePool(PhysicsWorld& physics, std::size_t count, Vec2 restSpot);
+
     [[nodiscard]] std::size_t count() const { return cars_.size(); }
 
+    // How many of the cars are parked cars. The player may have moved some.
+    [[nodiscard]] std::size_t parkedCount() const {
+        return cars_.size() - traffic_.size() - police_.size();
+    }
+
     // True if car `i` takes part in the world. A parked car always does. A
-    // traffic car does from activate() to deactivate(). Every query below
+    // pool car does from activate() to deactivate(). Every query below
     // skips an inactive car, as if it were not there: nothing touches it,
     // nothing finds it, and it is never drawn. `i` must be below count().
     [[nodiscard]] bool active(std::size_t i) const { return cars_.at(i).active; }
-    // True if car `i` is a traffic car (a slot of the pool), active or not.
-    [[nodiscard]] bool isTraffic(std::size_t i) const { return cars_.at(i).traffic; }
+    // What car `i` is for, active or not (see CarRole). Exactly one of the
+    // three is true. A car that the player took is still a parked car here.
+    [[nodiscard]] bool isParked(std::size_t i) const { return cars_.at(i).role == CarRole::Parked; }
+    [[nodiscard]] bool isTraffic(std::size_t i) const {
+        return cars_.at(i).role == CarRole::Traffic;
+    }
+    [[nodiscard]] bool isPolice(std::size_t i) const { return cars_.at(i).role == CarRole::Police; }
     // The index of every traffic car, smallest first. A loop over the pool
     // can use it instead of asking every one of the thousands of cars.
     [[nodiscard]] std::span<const std::size_t> trafficCars() const { return traffic_; }
+    // The same for the police cars.
+    [[nodiscard]] std::span<const std::size_t> policeCars() const { return police_; }
 
-    // Turns traffic car `i` on, standing still at `at`, turned to `heading`.
+    // Turns traffic or police car `i` on, standing still at `at`, turned to
+    // `heading`.
     // `look` picks its color (see ParkedCar::look). Like place(), it does
     // not check for solids, and it sets the previous state too. Returns
     // true if the car is on now. It does nothing, and returns false, for a
@@ -162,9 +193,9 @@ public:
     // stays off instead of turning on at its old spot.
     bool activate(PhysicsWorld& physics, std::size_t i, Vec2 at, float heading, std::uint32_t look);
 
-    // Stops traffic car `i` and turns its body off. The car stays where it
-    // was, but it is out of the world (see active()). It does nothing for a
-    // parked car.
+    // Stops traffic or police car `i` and turns its body off. The car stays
+    // where it was, but it is out of the world (see active()). It does
+    // nothing for a parked car.
     void deactivate(PhysicsWorld& physics, std::size_t i);
 
     // The id of car `i`'s body. The PhysicsWorld owns the body: this is only
@@ -266,7 +297,8 @@ public:
     // Which cars nearest() may find. It never finds an inactive car.
     enum class Find : std::uint8_t {
         AnyCar,     // every active car
-        NoAiDriver, // not an active traffic car, whose AI driver keeps it
+        NoAiDriver, // only parked cars. An AI driver keeps each traffic car,
+                    // and a police car is never free, not even an empty one
     };
 
     // The car whose box is closest to `point`, if that box is no more than
@@ -367,16 +399,21 @@ private:
         float previousHeading = 0.0F;
         float rearSlip = 0.0F; // CarMotion::rearSlip, which Box2D cannot keep
         bool placed = false;   // place() moved it since the last step
-        bool traffic = false;  // a slot of the traffic pool
         bool active = true;    // in the world (see active())
+        CarRole role = CarRole::Parked;
         // Set by beforeStep() for a car with a driver in this step, so the
         // car does not also get the parking brake, and a second entry for
         // it is skipped.
         bool driven = false;
     };
 
+    // Adds `count` cars that wait, turned off, at `restSpot`. Both pools use
+    // it. `slots` is the pool's list of indices, and gets the new ones.
+    void addPool(PhysicsWorld& physics, std::size_t count, Vec2 restSpot, CarRole role,
+                 std::vector<std::size_t>& slots);
+
     // Reads a new car's place from its body and adds the car to the list.
-    // add() and addTrafficPool() both end with it.
+    // add() and addPool() both end with it.
     void keep(const PhysicsWorld& physics, Car car);
 
     std::vector<Car> cars_;
@@ -385,6 +422,8 @@ private:
     std::vector<std::size_t> awake_;
     // The index of every traffic car (see trafficCars()).
     std::vector<std::size_t> traffic_;
+    // The index of every police car (see policeCars()).
+    std::vector<std::size_t> police_;
     // Finds a car from its body. Box2D numbers its bodies, and the map goes
     // from that number (b2BodyId::index1) to the car's index in cars_.
     std::unordered_map<std::int32_t, std::size_t> byBody_;

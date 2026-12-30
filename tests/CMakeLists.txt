@@ -78,6 +78,7 @@ add_executable(haganav_tests
     test_walker.cpp
     test_wall_colors.cpp
     test_walls_and_lamps.cpp
+    test_wanted.cpp
     test_weapon.cpp
     test_weapon_spots.cpp
     test_world.cpp

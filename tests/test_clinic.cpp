@@ -66,7 +66,7 @@ void passOut(World& world) {
 std::size_t getIntoNearestCar(World& world) {
     std::size_t best = 0;
     for (std::size_t i = 0; i < world.carCount(); ++i) {
-        if (!world.carIsTraffic(i) &&
+        if (world.carIsParked(i) &&
             distanceBetween(world.carPosition(i), world.playerPosition()) <
                 distanceBetween(world.carPosition(best), world.playerPosition())) {
             best = i;

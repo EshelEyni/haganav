@@ -1349,7 +1349,7 @@ TEST_CASE("a car does not enter the junction while its way out is full") {
     constexpr std::size_t kPerExit = 2;
     std::vector<std::size_t> parked;
     for (std::size_t i = 0; i < world.carCount() && parked.size() < 2 * kPerExit; ++i) {
-        if (!world.carIsTraffic(i) && world.carActive(i)) {
+        if (world.carIsParked(i) && world.carActive(i)) {
             parked.push_back(i);
         }
     }
@@ -1806,7 +1806,7 @@ TEST_CASE("AI cars that touch crash, unless the player's car started the pile-up
         // The player gets into a parked car.
         std::optional<std::size_t> parked;
         for (std::size_t i = 0; i < world.carCount() && !parked; ++i) {
-            if (!world.carIsTraffic(i) && world.carActive(i)) {
+            if (world.carIsParked(i) && world.carActive(i)) {
                 parked = i;
             }
         }
@@ -3177,7 +3177,7 @@ constexpr float kHeadSouth = -std::numbers::pi_v<float> / 2.0F;
 std::vector<std::size_t> parkedCars(const World& world, std::size_t count) {
     std::vector<std::size_t> found;
     for (std::size_t i = 0; i < world.carCount() && found.size() < count; ++i) {
-        if (!world.carIsTraffic(i) && world.carActive(i)) {
+        if (world.carIsParked(i) && world.carActive(i)) {
             found.push_back(i);
         }
     }

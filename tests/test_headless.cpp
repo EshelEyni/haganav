@@ -4,6 +4,7 @@
 #include "core/combat/weapon.hpp"
 #include "core/headless.hpp"
 #include "core/map/city_map.hpp"
+#include "core/people/car_awareness.hpp"
 #include "core/people/pedestrian_size.hpp"
 #include "core/people/pedestrians.hpp"
 #include "core/player.hpp"
@@ -212,7 +213,7 @@ TEST_CASE("the report counts the people whom the player killed") {
     CHECK(run.killsByAiCars == 0);
 }
 
-TEST_CASE("the report counts the people whom AI cars killed") {
+TEST_CASE("the report counts the people whom AI cars killed, and not those of a police car") {
     World world(sampleMap());
     world.update(InputState{});
     std::size_t person = 0;
@@ -220,8 +221,18 @@ TEST_CASE("the report counts the people whom AI cars killed") {
         ++person;
     }
     std::size_t car = 0;
-    while (!world.carIsTraffic(car)) {
-        ++car;
+    HarmedBy cause = HarmedBy::Nobody;
+    SUBCASE("an AI car") {
+        while (!world.carIsTraffic(car)) {
+            ++car;
+        }
+        cause = HarmedBy::AiCar;
+    }
+    SUBCASE("a police car") {
+        while (!world.carIsPolice(car)) {
+            ++car;
+        }
+        cause = HarmedBy::PoliceCar;
     }
     // The sample map has no lanes for AI cars, so take one out of the pool by
     // hand. On open ground, it drives east into the person, 2 cm ahead of it.
@@ -233,7 +244,8 @@ TEST_CASE("the report counts the people whom AI cars killed") {
     world.update(InputState{});
     const HeadlessReport run = runHeadless(world, 0);
     CHECK(run.kills == 1);
-    CHECK(run.killsByAiCars == 1);
+    CHECK(world.killsBy(cause) == 1);
+    CHECK(run.killsByAiCars == (cause == HarmedBy::AiCar ? 1 : 0));
     CHECK(run.killsByPlayer == 0);
     CHECK(run.knockdowns == 0);
 }
@@ -351,7 +363,7 @@ TEST_CASE("the seek runs at the nearest parked car, past a nearer AI car") {
     World world;
     // An AI car 3 m east of the start: much nearer than car 0. An AI drives
     // it, so the player may not take it.
-    const std::size_t ai = world.carCount() - kMaxTrafficCars;
+    const std::size_t ai = world.parkedCarCount(); // the first traffic car
     const Vec2 aiAt{3.0F + kCarHalfSize.y, 0.0F};
     world.activateCar(ai, aiAt, std::numbers::pi_v<float> / 2.0F, 5);
     const Vec2 car = world.carPosition(kNearCar);
@@ -490,7 +502,7 @@ TEST_CASE(
     }
     SUBCASE("the sample city") {
         World world(sampleMap());
-        REQUIRE_FALSE(world.carIsTraffic(0)); // the city has a parked car
+        REQUIRE(world.carIsParked(0)); // the city has a parked car
         const HeadlessReport report = runHeadless(world, kScriptCycleFrames);
         CHECK(report.ok);
         CHECK(report.violations.empty());

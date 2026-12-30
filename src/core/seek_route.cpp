@@ -52,7 +52,7 @@ public:
             }
             const TurnedBox box{
                 .center = at, .halfSize = kCarHalfSize, .heading = world.carHeading(i)};
-            if (!world.carIsTraffic(i)) {
+            if (world.carIsParked(i)) {
                 parkedCars_.push_back(box);
             } else if (world.carActive(i)) {
                 const float speed =
@@ -159,7 +159,7 @@ private:
     // outlives it.
     const World* world_;
     std::vector<TurnedBox> parkedCars_;
-    std::vector<TurnedBox> stillAiCars_;
+    std::vector<TurnedBox> stillAiCars_; // police cars too
 };
 
 // How wide a cell of the search's grid is, in meters.
