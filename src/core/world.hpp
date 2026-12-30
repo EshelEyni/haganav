@@ -157,6 +157,11 @@ inline constexpr std::size_t kAimDelaySteps = kSimHz / 4;
 struct Caller {
     Vec2 position;
     Vec2 previousPosition;
+    float facing = 0.0F; // radians
+    float previousFacing = 0.0F;
+    // How far a car knocked them down: 0 standing, 1 lying flat. People also
+    // call from the ground.
+    float down = 0.0F;
 };
 
 // The whole game state. It runs in one of two modes:

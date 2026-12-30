@@ -227,7 +227,10 @@ std::vector<Caller> World::callers() const {
                            });
         if (calls) {
             callers.push_back({.position = pedestrianPosition(i),
-                               .previousPosition = previousPedestrianPosition(i)});
+                               .previousPosition = previousPedestrianPosition(i),
+                               .facing = pedestrianFacing(i),
+                               .previousFacing = previousPedestrianFacing(i),
+                               .down = pedestrianDown(i)});
         }
     }
     return callers;
