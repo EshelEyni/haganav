@@ -49,6 +49,7 @@ add_executable(haganav_tests
     test_rooftop_props.cpp
     test_seek_route.cpp
     test_shot_mesh.cpp
+    test_sight.cpp
     test_spawn.cpp
     test_spawn_ring.cpp
     test_status_panel.cpp
@@ -68,6 +69,7 @@ add_executable(haganav_tests
     test_traffic_junctions.cpp
     test_traffic_path.cpp
     test_traffic_routes.cpp
+    test_trail.cpp
     test_triangulate.cpp
     test_walk_cycle.cpp
     test_walk_network.cpp
@@ -173,6 +175,13 @@ if(TARGET haganav)
     add_test(NAME clinics_in_the_city
         COMMAND haganav_tests --no-skip "--test-case=clinics of the whole city")
     set_tests_properties(clinics_in_the_city PROPERTIES
+        LABELS slow
+        PASS_REGULAR_EXPRESSION "test cases: +1 \\| +1 passed \\| +0 failed")
+
+    # The police station of the real city (#402), in the same way.
+    add_test(NAME station_in_the_city
+        COMMAND haganav_tests --no-skip "--test-case=the police station of the whole city")
+    set_tests_properties(station_in_the_city PROPERTIES
         LABELS slow
         PASS_REGULAR_EXPRESSION "test cases: +1 \\| +1 passed \\| +0 failed")
 endif()

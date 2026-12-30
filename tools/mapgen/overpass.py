@@ -27,8 +27,9 @@ ENDPOINTS = (
     "https://overpass.private.coffee/api/interpreter",
 )
 
-# A generic client name. Never put personal details here.
-USER_AGENT = "haganav-mapgen/0.1 (open-source game map tool)"
+# A generic client name. Every request sends it to a public server. So it holds
+# no personal details, and not the name of this project either.
+USER_AGENT = "osm-map-import/1.0"
 TIMEOUT_SECONDS = 300
 
 

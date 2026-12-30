@@ -1,5 +1,7 @@
+import io
 import json
 import urllib.error
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -29,6 +31,23 @@ def test_query_asks_for_park_and_forest_multipolygons(city):
     query = build_query(city)
     assert 'relation["leisure"~"^(park|garden|playground|pitch)$"]' in query
     assert 'relation["natural"~"^(water|wood|scrub|grassland)$"]' in query
+
+
+def test_a_request_does_not_name_the_project(city, tmp_path, monkeypatch):
+    # Overpass is a public server. It must learn nothing about this project.
+    sent = []
+
+    def fake_urlopen(request, timeout):
+        sent.append(request)
+        return io.BytesIO(SAMPLE.read_bytes())
+
+    # Only the network call is faked, so this checks the request as it would go out.
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    fetch_osm(city, cache_dir=tmp_path)
+    assert len(sent) == 1
+    assert sent[0].get_header("User-agent") == "osm-map-import/1.0"
+    everything = f"{sent[0].full_url} {sent[0].header_items()} {sent[0].data.decode('utf-8')}"
+    assert "haganav" not in everything.lower()
 
 
 def test_download_is_cached_and_reused(city, tmp_path):

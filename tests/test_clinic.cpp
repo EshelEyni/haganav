@@ -133,7 +133,7 @@ CityMap cityOfWalls() {
 TEST_CASE("each clinic and hospital gives the closest sidewalk spot") {
     const CityMap map = twoClinics();
     const CollisionMap solids = makeCollisionMap(map, {});
-    const std::vector<Vec2> spots = findClinicSpots(map, solids, {1.0F, 2.0F});
+    const std::vector<Vec2> spots = findWakeSpots(map, solids, {1.0F, 2.0F}, WakeKind::Clinic);
     REQUIRE(spots.size() == 2);
     const std::vector<Vec2> clinics{kWestClinic, kEastClinic};
     for (std::size_t i = 0; i < spots.size(); ++i) {
@@ -149,14 +149,47 @@ TEST_CASE("each clinic and hospital gives the closest sidewalk spot") {
 TEST_CASE("without a clinic near a sidewalk, the default start is the only spot") {
     constexpr Vec2 kStart{1.0F, 2.0F};
     CityMap map = ringCity({});
-    CHECK(samePoint(findClinicSpots(map, makeCollisionMap(map, {}), kStart).at(0), kStart));
+    CHECK(samePoint(findWakeSpots(map, makeCollisionMap(map, {}), kStart, WakeKind::Clinic).at(0),
+                    kStart));
 
     // A clinic with no street within kSpawnSearchRadius does not count.
     map.places = twoClinics().places;
     map.roads.clear();
-    const std::vector<Vec2> spots = findClinicSpots(map, makeCollisionMap(map, {}), kStart);
+    const std::vector<Vec2> spots =
+        findWakeSpots(map, makeCollisionMap(map, {}), kStart, WakeKind::Clinic);
     REQUIRE(spots.size() == 1);
     CHECK(samePoint(spots[0], kStart));
+}
+
+TEST_CASE("a police station is a place to wake up, but never a clinic") {
+    CHECK(wakeKindOf(PlaceKind::Clinic) == WakeKind::Clinic);
+    CHECK(wakeKindOf(PlaceKind::Hospital) == WakeKind::Clinic);
+    CHECK(wakeKindOf(PlaceKind::Police) == WakeKind::Station);
+
+    constexpr Vec2 kStart{1.0F, 2.0F};
+    CityMap map = ringCity({{.osmId = 1, .kind = PlaceKind::Clinic, .point = kWestClinic},
+                            {.osmId = 2, .kind = PlaceKind::Police, .point = kEastClinic}});
+    const CollisionMap solids = makeCollisionMap(map, {});
+    const std::vector<Vec2> clinics = findWakeSpots(map, solids, kStart, WakeKind::Clinic);
+    REQUIRE(clinics.size() == 1);
+    CHECK(distanceBetween(clinics[0], kWestClinic) < 20.0F);
+    const std::vector<Vec2> stations = findWakeSpots(map, solids, kStart, WakeKind::Station);
+    REQUIRE(stations.size() == 1);
+    CHECK(distanceBetween(stations[0], kEastClinic) < 20.0F);
+
+    // The player falls right next to the station, and still wakes up far away.
+    World world(map);
+    REQUIRE(world.clinicSpots().size() == 1);
+    world.placePlayer(stations[0]);
+    passOut(world);
+    play(world, {}, 1);
+    CHECK(distanceBetween(world.playerPosition(), clinics[0]) < 0.001F);
+
+    // With no station, the only station spot is the default start.
+    map.places.pop_back();
+    const std::vector<Vec2> none = findWakeSpots(map, solids, kStart, WakeKind::Station);
+    REQUIRE(none.size() == 1);
+    CHECK(samePoint(none[0], kStart));
 }
 
 TEST_CASE("the closest clinic spot wins") {
@@ -407,7 +440,11 @@ TEST_CASE("clinics of the whole city" * doctest::skip()) {
     REQUIRE(loaded.map);
     const CityProps props = placeCityProps(*loaded.map);
     World world(*loaded.map, props);
-    CHECK(world.clinicSpots().size() == loaded.map->places.size());
+    const auto isClinic = [](const MapPlace& place) {
+        return wakeKindOf(place.kind) == WakeKind::Clinic;
+    };
+    CHECK(std::cmp_equal(world.clinicSpots().size(),
+                         std::ranges::count_if(loaded.map->places, isClinic)));
     // The player lost all their cash, and falls at each clinic in turn.
     world.setWallet(Wallet{.startCash = 0});
     for (const Vec2 clinic : world.clinicSpots()) {
@@ -435,4 +472,51 @@ TEST_CASE("clinics of the whole city" * doctest::skip()) {
         CHECK(shop < 400.0F);
         play(world, {}, 10 * kSimHz);
     }
+}
+
+// Skipped for the same reason (see station_in_the_city in tests/CMakeLists.txt). By hand:
+//   haganav_tests --no-skip --test-case="the police station of the whole city"
+TEST_CASE("the police station of the whole city" * doctest::skip()) {
+    MapLoadResult loaded = loadCityMap(std::filesystem::path(HAGANAV_TEST_DATA_DIR) / ".." / ".." /
+                                       "data" / "rosh-haayin.json");
+    REQUIRE(loaded.map);
+    const CityMap& map = *loaded.map;
+    const auto isStation = [](const MapPlace& place) { return place.kind == PlaceKind::Police; };
+    const auto station = std::ranges::find_if(map.places, isStation);
+    REQUIRE(station != map.places.end());
+
+    // It was added by hand. So check it against the building with the same id:
+    // the point is the middle of the building's box, to the 0.1 m of the file.
+    const auto building = std::ranges::find(map.buildings, station->osmId, &MapBuilding::osmId);
+    REQUIRE(building != map.buildings.end());
+    const auto [west, east] = std::ranges::minmax(building->footprint, {}, &Vec2::x);
+    const auto [south, north] = std::ranges::minmax(building->footprint, {}, &Vec2::y);
+    CHECK(std::abs(station->point.x - ((west.x + east.x) / 2.0F)) < 0.06F);
+    CHECK(std::abs(station->point.y - ((south.y + north.y) / 2.0F)) < 0.06F);
+
+    World world(map, placeCityProps(map));
+    REQUIRE(world.solids());
+    const Vec2 start = world.playerPosition();
+    const std::vector<Vec2> spots = findWakeSpots(map, *world.solids(), start, WakeKind::Station);
+    REQUIRE(spots.size() == 1);
+    const Vec2 spot = spots[0];
+    MESSAGE("the station's spot is " << spot.x << "," << spot.y << ", "
+                                     << distanceBetween(spot, station->point)
+                                     << " m from its middle");
+    CHECK_FALSE(samePoint(spot, start));
+    CHECK(distanceBetween(spot, station->point) < 60.0F);
+    CHECK(canStandAt(map, *world.solids(), spot));
+    CHECK_FALSE(world.touchesCar(spot, kSpawnClearance));
+
+    // Walk straight away from the spot in 16 directions. Walls stop most of
+    // them. At least one must lead 50 m away, or the player could be shut in.
+    float farthest = 0.0F;
+    for (int i = 0; i < 16; ++i) {
+        const float angle = static_cast<float>(i) * std::numbers::pi_v<float> / 8.0F;
+        world.placePlayer(spot);
+        play(world, {.move = {std::cos(angle), std::sin(angle)}}, 10 * kSimHz);
+        farthest = std::max(farthest, distanceBetween(world.playerPosition(), spot));
+    }
+    MESSAGE("the farthest walk ends " << farthest << " m away");
+    CHECK(farthest >= 50.0F);
 }
