@@ -53,6 +53,9 @@ constexpr Vec2 kWestOfHouse{5.0F, -50.0F};
 constexpr Vec2 kFreeView{5.0F, -100.0F};
 constexpr Vec2 kAroundCorner{30.0F, -98.5F};
 
+// A cap for policeSee() that is farther than any police car sees.
+constexpr float kNoCap = 1000.0F;
+
 float lineAt(int k) {
     return -kHalf + (static_cast<float>(k) * kBlock);
 }
@@ -400,7 +403,6 @@ TEST_CASE("the checks for AI cars also report a patrol") {
 TEST_CASE("a police car sees 60 m far, not through a wall, and not past the cap") {
     World world(gridCity());
     const std::size_t police = policeCars(world).back();
-    constexpr float kNoCap = 1000.0F;
     CHECK_FALSE(world.policeSee(kInEmptyBlock, kNoCap)); // the car is not in the streets
     const auto seesFrom = [&](Vec2 place, Vec2 point, float cap = kNoCap) {
         world.activateCar(police, place, 0.0F, 0);
