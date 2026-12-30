@@ -21,6 +21,7 @@ add_executable(haganav_tests
     test_clinic_notice.cpp
     test_collision_map.cpp
     test_color_grade.cpp
+    test_crime.cpp
     test_drawn_height.cpp
     test_fallen.cpp
     test_file_io.cpp
@@ -57,6 +58,7 @@ add_executable(haganav_tests
     test_street_details.cpp
     test_street_index.cpp
     test_street_labels.cpp
+    test_street_net.cpp
     test_sun_shadow.cpp
     test_surface_textures.cpp
     test_title_lines.cpp
