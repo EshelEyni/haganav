@@ -23,12 +23,16 @@ namespace haganav::core {
 inline constexpr std::size_t kMaxFallen = 20;
 inline constexpr int kFallenSteps = 20 * kSimHz; // a dead person lies for 20 s
 
+// What a dead person wears. An officer keeps the police clothes.
+enum class Outfit : std::uint8_t { Civilian, Police };
+
 // All that is needed to draw one dead person.
 struct FallenPerson {
     Vec2 position;          // where the feet stood, in meters
     float facing = 0.0F;    // radians: 0 points east, pi/2 points north
-    std::uint32_t look = 0; // picks the clothes, see pedestrianColors()
+    std::uint32_t look = 0; // picks a civilian's clothes, see pedestrianColors()
     int age = 0;            // simulation steps since the fall began
+    Outfit outfit = Outfit::Civilian;
 };
 
 // How far the person has fallen: 0 standing, 1 lying flat. They fall as fast

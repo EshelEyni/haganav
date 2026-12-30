@@ -355,6 +355,7 @@ HeadlessReport runHeadless(World& world, std::uint64_t frames, const ExtraCheck&
     report.wantedLevel = world.wanted().level();
     report.chasesEscaped = world.chasesEscaped();
     report.officers = world.activeOfficerCount();
+    report.officersKilled = world.officersKilled();
     report.finalCameraFocus = world.cameraFocus();
     report.finalPlayerPosition = world.playerPosition();
     report.finalCratePosition = world.cratePosition();
@@ -385,7 +386,7 @@ std::string toJson(const HeadlessReport& report) {
         R"("crimes_reported":{},"crimes_unseen":{},"calls_stopped":{},)"
         R"("wanted_level":{},"peak_wanted_level":{},"chase_frames":{},)"
         R"("search_frames":{},"chases_escaped":{},)"
-        R"("officers":{},"peak_officers":{},)"
+        R"("officers":{},"peak_officers":{},"officers_killed":{},)"
         R"("camera":[{},{}],"player":[{},{}],"crate":{},"violations":[{}]}})",
         report.ok, report.framesRequested, report.framesRun, report.wallContactFrames,
         report.driveFrames, report.pedestrians, report.peakPedestrians, report.trafficCars,
@@ -395,7 +396,7 @@ std::string toJson(const HeadlessReport& report) {
         jsonNumber(report.armor), report.clinicVisits, report.arrests, report.fines, report.crimes,
         report.crimesSeen, report.crimesReported, report.crimesUnseen, report.callsStopped,
         report.wantedLevel, report.peakWantedLevel, report.chaseFrames, report.searchFrames,
-        report.chasesEscaped, report.officers, report.peakOfficers,
+        report.chasesEscaped, report.officers, report.peakOfficers, report.officersKilled,
         jsonNumber(report.finalCameraFocus.x), jsonNumber(report.finalCameraFocus.y),
         jsonNumber(report.finalPlayerPosition.x), jsonNumber(report.finalPlayerPosition.y), crate,
         violations);

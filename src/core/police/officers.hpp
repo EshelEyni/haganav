@@ -9,7 +9,8 @@
 // to whom. Most officers sit in their car. Then they have no body on the street.
 //
 // The body is the same as a pedestrian's. So officers bump into walls, cars,
-// the player and everyone else, and they cannot push a car.
+// the player and everyone else, and they cannot push a car. Bullets and cars
+// hurt them as they hurt a pedestrian (#425).
 //
 // The PhysicsWorld owns the bodies. Like Pedestrians, this class keeps only
 // their ids, so it gets the PhysicsWorld as a parameter whenever it needs one.
@@ -18,7 +19,9 @@
 
 #include "core/cars.hpp" // kMaxPoliceCars
 #include "core/collision_map.hpp"
+#include "core/combat/health.hpp"
 #include "core/math.hpp"
+#include "core/people/car_awareness.hpp"
 #include "core/people/pedestrians.hpp" // PlayerCar
 #include "core/physics_world.hpp"
 #include "core/player.hpp" // MovingBody
@@ -29,9 +32,12 @@
 
 #include <box2d/box2d.h>
 
+#include <array>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -73,8 +79,13 @@ public:
     [[nodiscard]] float previousFacing(std::size_t i) const { return slots_.at(i).previousFacing; }
     [[nodiscard]] WalkState walk(std::size_t i) const { return slots_.at(i).walk; }
     [[nodiscard]] WalkState previousWalk(std::size_t i) const { return slots_.at(i).previousWalk; }
+    // How far the officer has fallen: 0 standing, 1 lying.
+    [[nodiscard]] float down(std::size_t i) const { return downAmount(slots_.at(i).officer); }
     // What the brain is doing.
     [[nodiscard]] OfficerState state(std::size_t i) const { return slots_.at(i).officer.state; }
+    // Full when they get out of the car. A wounded officer does not heal. A dead
+    // one keeps 0, until place() puts a new officer into the slot.
+    [[nodiscard]] const Health& health(std::size_t i) const { return slots_.at(i).health; }
     // The id of officer `i`'s body. Tests use it to check that these are the
     // last bodies.
     [[nodiscard]] b2BodyId body(std::size_t i) const { return slots_.at(i).body; }
@@ -102,8 +113,29 @@ public:
     [[nodiscard]] Vec2 control(std::size_t i) const { return slots_.at(i).control; }
     void setControl(PhysicsWorld& physics, std::size_t i, Vec2 velocity);
 
-    // Call it just after the physics step. It reads where each body went.
-    void afterStep(const PhysicsWorld& physics, float dt);
+    // Call it just after the physics step. It reads where each body went, and
+    // checks who was hit by one of `cars`. The rules are the ones for a
+    // pedestrian (see Pedestrians::afterStep()): a hit faster than kKnockSpeed
+    // knocks an officer down, and one faster than kCarKillSpeed takes all their
+    // health. They stay on the street until kill().
+    void afterStep(const PhysicsWorld& physics, std::span<const CarView> cars, float dt);
+
+    // How many officers the player's car knocked down in the last afterStep().
+    [[nodiscard]] std::size_t knockedByPlayer() const { return knockedByPlayer_; }
+    // How many knockdowns there have been since the pool was made.
+    [[nodiscard]] std::uint64_t knockdowns() const { return knockdowns_; }
+
+    // Harm and death work as they do for a pedestrian (see Pedestrians::harm(),
+    // killedBy() and kill()). A dead officer's body is off.
+    void harm(std::size_t i, float damage, HarmedBy by);
+    [[nodiscard]] HarmedBy killedBy(std::size_t i) const { return slots_.at(i).killedBy; }
+    void kill(PhysicsWorld& physics, std::size_t i);
+    [[nodiscard]] std::uint64_t kills() const { return kills_; }
+    [[nodiscard]] std::uint64_t killsBy(HarmedBy cause) const {
+        return killsBy_.at(static_cast<std::size_t>(cause));
+    }
+    // Replaces the health of officer `i`. The game never does this. Tests use it.
+    void setHealth(std::size_t i, const Health& health) { slots_.at(i).health = health; }
 
     // The same excuse as for a pedestrian (see Pedestrians::notePlayerCar()):
     // the player's car may throw an officer into another car.
@@ -140,7 +172,15 @@ private:
         WalkState walk;
         WalkState previousWalk;
         Vec2 control;
+        // How fast the body really moved in the step before the last one. The
+        // knock check uses it (see Pedestrians::afterStep()).
+        Vec2 motion;
         int playerHitStepsLeft = 0; // see kPlayerHitExcuseSteps
+        Health health;
+        HarmedBy killedBy = HarmedBy::Nobody;
+        // A car knocked them down in the last step. The brain hears of it in
+        // the next one.
+        bool knocked = false;
     };
 
     // The brain's state says it all. A second flag could disagree with it.
@@ -148,7 +188,15 @@ private:
         return slot.officer.state != OfficerState::InCar;
     }
 
+    // Takes health from the officer in `slot`.
+    static void harmOfficer(Slot& slot, float damage, HarmedBy by);
+
     std::vector<Slot> slots_;
+    std::size_t knockedByPlayer_ = 0;
+    std::uint64_t knockdowns_ = 0;
+    std::uint64_t kills_ = 0;
+    // The deaths of each cause. The index is the HarmedBy value.
+    std::array<std::uint64_t, kHarmedByCount> killsBy_{};
 };
 
 } // namespace haganav::core

@@ -287,7 +287,7 @@ bool giveUpIfStuck(Officer& officer, Vec2 position) {
 
 // Lies on the ground, and gets up. Returns true while that lasts.
 bool lieDown(Officer& officer, bool knocked) {
-    if (knocked && (officer.state != OfficerState::Down || officer.downSteps >= kLieSteps)) {
+    if (knocked && canBeKnockedDown(officer)) {
         // From getting up, the fall starts at the height they have reached.
         officer.downSteps = static_cast<int>(downAmount(officer) * kFallSeconds * kSimHz);
         if (officer.state != OfficerState::Down) {
@@ -352,6 +352,10 @@ Vec2 stepOfficer(Officer& officer, const OfficerView& view, const Trail& trail,
     default:
         return {};
     }
+}
+
+bool canBeKnockedDown(const Officer& officer) {
+    return officer.state != OfficerState::Down || officer.downSteps >= kLieSteps;
 }
 
 float downAmount(const Officer& officer) {

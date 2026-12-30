@@ -378,11 +378,17 @@ public:
     // Officers::place()). Like placePlayer(), it does not check for solids.
     // Nobody gets out of a car yet, so only tests use it.
     void placeOfficer(std::size_t slot, Vec2 at);
-    // Break an officer: turn the body on or off, or give the controls any
-    // velocity. The game never does this. Tests use them for the checks.
-    // All three throw std::out_of_range in the test scene, and for a bad slot.
+    // Break an officer: turn the body on or off, give the controls any velocity,
+    // or replace the health. The game never does this. Tests use them for the
+    // checks. All four throw std::out_of_range in the test scene, and for a bad
+    // slot.
     void setOfficerBodyOn(std::size_t slot, bool on);
     void setOfficerControl(std::size_t slot, Vec2 velocity);
+    void setOfficerHealth(std::size_t slot, const Health& health);
+    // How many officers have died, whoever killed them. kills() counts them too.
+    [[nodiscard]] std::uint64_t officersKilled() const {
+        return officers_ ? officers_->kills() : 0;
+    }
 
     // The AI traffic. Only a city has it (see Traffic).
     // How many traffic cars are in the world now.
@@ -459,10 +465,11 @@ public:
     // True if the city has sidewalks where pedestrians can appear. The test
     // scene has none.
     [[nodiscard]] bool hasSidewalks() const { return pedestrians_ && pedestrians_->hasSidewalks(); }
-    // How many times a car has knocked a pedestrian down (see
+    // How many times a car has knocked a pedestrian or an officer down (see
     // Pedestrians::afterStep()). Always 0 in the test scene.
     [[nodiscard]] std::uint64_t knockdowns() const {
-        return pedestrians_ ? pedestrians_->knockdowns() : 0;
+        return (pedestrians_ ? pedestrians_->knockdowns() : 0) +
+               (officers_ ? officers_->knockdowns() : 0);
     }
 
     // Each person starts with full health. A bullet takes kBulletDamage. A
@@ -475,10 +482,13 @@ public:
     // The dead people who still lie on the street, oldest first. They have no
     // body in the physics world, so nothing bumps into them.
     [[nodiscard]] std::span<const FallenPerson> fallen() const { return fallen_.all(); }
-    // How many shots hit a person, and how many people have died. One person
-    // can be hit several times. Always 0 in the test scene.
+    // How many shots hit a person, and how many people have died. Officers are
+    // people too. One person can be hit several times. Always 0 in the test
+    // scene.
     [[nodiscard]] std::uint64_t peopleHit() const { return peopleHit_; }
-    [[nodiscard]] std::uint64_t kills() const { return pedestrians_ ? pedestrians_->kills() : 0; }
+    [[nodiscard]] std::uint64_t kills() const {
+        return (pedestrians_ ? pedestrians_->kills() : 0) + officersKilled();
+    }
     // How many of them an AI car killed. Such a death breaks no rule. An AI
     // car that somebody shoved into a person counts too.
     [[nodiscard]] std::uint64_t killsByAiCars() const { return killsBy(HarmedBy::AiCar); }
@@ -487,7 +497,8 @@ public:
     [[nodiscard]] std::uint64_t killsByPlayer() const { return killsBy(HarmedBy::Player); }
     // How many of them died of this cause (see HarmedBy).
     [[nodiscard]] std::uint64_t killsBy(HarmedBy cause) const {
-        return pedestrians_ ? pedestrians_->killsBy(cause) : 0;
+        return (pedestrians_ ? pedestrians_->killsBy(cause) : 0) +
+               (officers_ ? officers_->killsBy(cause) : 0);
     }
 
     // The player's money (see cash.hpp). The player starts with kStartCash.
@@ -640,6 +651,7 @@ public:
     //   counts only while nobody looks for the player.
     // - Shooting: every shot.
     // - KillPerson: a person died whom the player killed (see killsByPlayer()).
+    // - HurtOfficer, KillOfficer: the same two for a police officer.
     [[nodiscard]] std::span<const Crime> crimes() const { return crimes_; }
     // All the crimes since the world began. It keeps its own count, for the
     // checks (see crime_log.hpp).
@@ -908,8 +920,8 @@ private:
     void noteCrime(CrimeKind kind);
     // The player got into car `car`. It is a crime once for each car.
     void noteStolenCar(std::size_t car);
-    // After the physics step: one crime for each person whom the player's car
-    // just knocked down.
+    // After the physics step: one crime for each person or officer whom the
+    // player's car just knocked down.
     void noteKnockdowns();
     // After the physics step: a crime if the player's car just drove into
     // another car. `velocityBefore` is as for hurtPlayer(). A wall is no car,

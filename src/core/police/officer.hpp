@@ -185,6 +185,10 @@ struct OfficerView {
 [[nodiscard]] Vec2 stepOfficer(Officer& officer, const OfficerView& view, const Trail& trail,
                                const CollisionMap& solids, std::span<const TurnedBox> standingCars);
 
+// True if a car can knock this officer down now. Somebody who lies on the ground
+// cannot fall again, but somebody who gets up can.
+[[nodiscard]] bool canBeKnockedDown(const Officer& officer);
+
 // How far the officer has fallen, for the figure: 0 standing, 1 lying.
 [[nodiscard]] float downAmount(const Officer& officer);
 
