@@ -19,8 +19,8 @@ with a few strong colors that matter for play.
 
 1. **Daylight is the default.** Do not make the city dark to make it feel serious. Night can come later as a time of day.
 2. **Muted, not candy.** No bright greens, pure whites or saturated primaries in the world.
-   Bright color is reserved for things the player must spot: police lights, the player (on foot or in their car),
-   cash on the ground, the stripe on a weapon spot, the HUD.
+   Bright color is reserved for things the player must spot: police cars and their lights, the player (on foot or in their car),
+   cash on the ground, the stripe on a weapon spot, a muzzle flash, the phone over a caller, the arrest ring, the HUD.
 3. **Grit everywhere.** No large flat fills. Every surface gets texture: speckle, stains, patches, cracks, grime.
 4. **Real places, own style.** Geometry comes from OpenStreetMap. Details come from how Israeli towns really look.
    Nothing comes from another game: no copied art, HUD, icons, fonts or layouts.
@@ -122,8 +122,20 @@ and [Dead people](#dead-people)):
 | Stripe on a weapon spot | `#c8641c` (the player accent) |
 | Stain under a dead person | `#3b2522` |
 
+Police, calls and the arrest (M7, see [Police](#police)). These are defaults. The user can change them:
+
+| Part | Color |
+| --- | --- |
+| Police car | body `#f2f4f7`, stripe `#1f4fd1` |
+| Light bar, lit | left `#2c6cff`, right `#ff3b3b` |
+| Light bar, dark | left `#122b66`, right `#661818` (the lit colors at 40%) |
+| Light on the ground | the color of the lit lamp, alpha 0.35 in the middle |
+| Officer | shirt `#7fa3c7`, trousers and cap `#1d2740`, shoes `#17181c`. Skin as for other people |
+| Muzzle flash | `#fff6c8` |
+| Phone over a caller | body `#141018`, screen `#8fd0ff` |
+| Arrest ring | empty part `#3a3d4a`, filled part `#3b7bff` |
+
 Car details: headlights `#fff6c8`, tail lights `#d23030`, taxi roof sign `#ffd400`.
-Police cars: body `#f2f4f7` with a `#1f4fd1` stripe.
 
 Reserved accents: the player `#c8641c` (the shirt on foot, the stripe on the player's car, the stripe on a weapon spot, and the aim mark), police light bar blue `#2c6cff` and red `#ff3b3b`.
 
@@ -239,10 +251,14 @@ No model, sprite, name or look comes from another game. No car shows a real bran
   The stripe goes away when the player gets out. So no other car ever shows the accent.
 - **AI cars** (M5) look just like parked cars: the same shapes, the same size and the same 10 colors.
   They never show the stripe.
+- **Police cars** (M7) have the same shape and size, in their own colors. See [Police](#police).
 - Shadows: every car casts a sun shadow into the one shadow mask, by the rule in [Light and shadow](#light-and-shadow).
   The player's car casts one too. Only people on foot have no shadow: the player and the pedestrians.
 - Draw order: the city and its shadow mask first, then the weapon spots and the cash, then the parked cars and the AI cars, then the pedestrians, then the player's car,
   then the player, then the shots, then the faint copy of the player's car.
+  M7 adds more. The order is a default. The light of a police car on the ground comes before all cars.
+  Police cars go with the AI cars, and officers with the pedestrians.
+  After the player come the phones over callers, then the arrest ring, then the shots with their muzzle flashes.
   The stains under dead people are part of the city: they lie on the ground and the roads, under the shadows.
   The shots are see-through, so they come after everything solid.
   Cars and pedestrians are drawn after the mask is blended, like the player. So no shadow falls on them.
@@ -280,11 +296,15 @@ at marked spots (#334). The looks below are defaults. The user can change them.
   - It has no brand and no model name. In Hebrew it is just **תת-מקלע** ("submachine gun").
   - The player holds it out in front with both hands, at chest height. The arms do not swing then, but the legs walk as before.
     The gun ends 0.8 m in front of a life-size person, so about 1.6 m in front of the drawn player.
+  - From M7, police officers can hold the same gun in the same way (see [Police](#police)).
+    An officer is drawn smaller than the player, so the gun ends about 1 m in front of them.
 - **A shot** is a thin, pale, straight line, `#fff6c8`. It shows for 3 simulation steps (0.05 s), and fades out.
   It starts at the end of the gun, and it is 8 cm wide: about 1.3 pixels at the 45 m start zoom.
   Where it hits a wall, there is a small puff of dust in the wall's own color.
   A trunk, a pole or the city edge gives dust in the color of dusty yard ground, `#958a76`. A car gives none.
   A person who is hit gives no splash (see [Dead people](#dead-people)).
+- **The muzzle flash** (M7) is a small patch of light at the end of the gun, `#fff6c8` and 0.5 m wide.
+  It shows only for the first 2 simulation steps of a shot. The player's gun has it too, not only an officer's.
 - **The aim mark** is a small open ring in the player accent `#c8641c`.
   It shows only while the player holds a gun on foot. It does not show in the free camera,
   or while the player lies on the ground. It is part of the [HUD](#hud).
@@ -295,6 +315,7 @@ at marked spots (#334). The looks below are defaults. The user can change them.
   - Its long side runs along the street. The stripe, 0.34 m wide, runs across the middle, inside the crate too.
   - It casts no sun shadow, and no shadow falls on it. So it is easy to spot in the shade too.
   - It has no text and no sign. When the view is taller than 300 m, it is not drawn.
+  - From M7 it also sells body armor. The crate looks the same. Only the [HUD](#hud) tells the player.
   The minimap shows each spot as a small square in the cash color `#e3b94a`.
 
 ## Cash on the ground
@@ -327,6 +348,84 @@ A player whose health runs out wakes up at a clinic. The user chose both rules (
     Under it is the cost, for example **שילמת 40 ₪** ("you paid"). If the clinic took nothing, there is no second line.
   - It sits on a panel just above the middle of the window. The player is in the middle, so the notice does not hide them.
   - The issue (#353) set the times and the words. The colors and the exact place are defaults. The user can change them.
+
+## Police
+
+Police arrive in M7. The user chose the rules (#400): five levels, a chase, an arrest, and officers who shoot from level 3.
+**Every look, size, time and word in this section is a default. The user can change it.**
+
+Nothing here copies a real police force or another game. There is no badge, no emblem, no rank mark, no text,
+no name of a force and no checkered pattern: not on cars, officers, the minimap or the notice.
+
+### Police cars
+
+- A police car has the normal car shape and the normal size. Only its colors and its light bar are different.
+- The body is white, `#f2f4f7`. No other car has this color.
+- A blue stripe, `#1f4fd1`, runs front to back along the middle of the hood, the roof and the trunk. It is 0.6 m wide.
+  A police car never shows the player's orange stripe. The player can never take one.
+- **The light bar** is two boxes side by side on the roof. Each one is 0.44 m long, 0.6 m wide and 0.12 m high.
+  Left and right are as the driver sees them: blue `#2c6cff` on the left, red `#ff3b3b` on the right.
+  The roof is 1.28 m wide, so both fit on it. The bar covers a short piece of the stripe.
+- **On patrol** the light bar is dark: `#122b66` and `#661818`. It is dark too when a car leaves after a chase.
+- **In a chase**, blue and red take turns. Each one is lit for 15 simulation steps (0.25 s), and then the other one.
+  The police still flash while they search for a player who hides.
+  - The lit lamp throws a soft, round patch of its own color on the ground. The patch has a radius of 3 m.
+    It is strongest in the middle, with alpha 0.35, and fades to nothing at its edge.
+  - All police cars flash in step. Many cars that each flash at their own time would add up to a fast flicker.
+  - Never flash faster than this. Each lamp flashes 2 times a second.
+    The common safety limit for people with photosensitive epilepsy is three flashes a second.
+- When the view is taller than 300 m, a police car is two plain blocks, as other cars are. It still shows white and blue.
+  The flashing lights are not drawn then.
+- Sun shadows and tree canopies work as for an AI car.
+
+### Officers
+
+- An officer is the same low-poly person as a pedestrian, at the same size (see [People on the street](#people-on-the-street)).
+- The shirt is light blue, `#7fa3c7`. The trousers and the cap are dark blue, `#1d2740`. The shoes are `#17181c`.
+  The cap takes the place of the hair. No pedestrian wears these colors.
+- At levels 1 and 2 the hands are empty. From level 3 an officer holds the gun. So the player sees when it gets dangerous.
+- Every officer in view is drawn, also when the list of 60 people is full. When the view is taller than 300 m, none is drawn.
+- A dead officer keeps the clothes, and lies there like all [dead people](#dead-people), with the same stain.
+
+### The phone over a caller
+
+People who saw a crime call the police. A small phone over the head shows who is calling.
+So the player understands why the chase lights come on.
+
+- It is a plain phone with no brand: a dark body, `#141018`, and a pale screen, `#8fd0ff`.
+- It is 0.5 m wide and 0.9 m high. A life-size phone would be too small to see.
+- It lies flat over the head and faces the camera. It always stands upright on the screen, whichever way the person walks.
+- It shows from the crime until the call lands (4 s) or the caller dies. One person has at most one phone.
+- When the view is taller than 300 m, it is not drawn, as the people are not.
+
+### The arrest ring
+
+- A flat ring on the ground around the player shows how close an arrest is. It is 0.15 m wide.
+- Its outer edge is 1.6 m from the player's center on foot, and 2.9 m from the car's center while the player drives.
+  A car's corner is 2.4 m from its center, so the whole car fits inside.
+- The empty part is `#3a3d4a`. The filled part is `#3b7bff`. It fills clockwise from the north, which is up on the screen.
+- It shows only while the arrest meter is above 0. When it is full, the player is under arrest, and it stays full until the move.
+- It is drawn over cars and people, so they never hide it.
+
+### The arrest screen
+
+An arrested player stands still for 2 s, and then wakes up at the police station.
+The screen is the same as [the clinic screen](#clinics), with other words.
+
+- It has the same darkness (0.5 s before the move, 1 s after it), the same panel, place and colors, and the same 4 s.
+- The notice says **נעצרת** ("you were arrested").
+- Under it is the fine, for example **שילמת קנס של 40 ₪** ("you paid a fine of"). With no fine, there is no second line.
+
+### The police on the minimap
+
+- In a chase, and while the police search, each police car is a dot, `#3b7bff`, with a radius of 4 px.
+  An officer on foot who is not next to a police car gets a dot too.
+- All police up to 330 m away show, seen or not. Farther police do not show, not even at the edge.
+- The police station has a marker of its own, but only in a chase or a search:
+  a dark blue dot, `#24467a`, with the white letter **ת**, for **תחנה** ("station").
+  It has the size of the clinic's marker, so it is easy to tell from a police car.
+  It follows the clinic's rule for far places: the closest station sits at the edge and shows the way.
+- With no chase, the minimap shows no police at all.
 
 ## Color grade
 
@@ -361,36 +460,48 @@ The street-name labels over the map are drawn after the grade too, so they stay 
 | Place | What | Milestone |
 | --- | --- | --- |
 | Top left | Blue street-name plate in Hebrew, with the area name under it | M2.5 |
-| Bottom right | Round minimap of the real streets, north up | M2.5 |
+| Bottom right | Round minimap of the real streets, north up. In a chase it also shows [the police](#the-police-on-the-minimap) | M2.5 (map), M7 (police) |
 | Bottom center | The OpenStreetMap credit. It is always visible. | M2 (already in) |
-| Bottom center, above the credit | One line at a weapon spot: what `B` buys and the price. In a narrow window it goes above the status panel and the minimap | M6 |
+| Bottom center, above the credit | At a weapon spot: what `B` buys and the price, and a second line under it: what `V` buys and the price. In a narrow window they go above the status panel and the minimap | M6 (`B`), M7 (`V`) |
 | Top right | Cash in shekels | M6 |
-| Bottom left | One status panel, from top to bottom: chase lights (**מרדף**, five siren lights), the health bar (**חיים**, as in the mockup), the ammo count (**תחמושת**, only while the player has a gun) | M6 (health and ammo), M7 (chase lights) |
-| Just above the middle | The notice after the player wakes up at a [clinic](#clinics), for 4 s | M6 |
+| Bottom left | One status panel, from top to bottom: chase lights (**מרדף**, five siren lights, only while the player is wanted), the health bar (**חיים**, as in the mockup), the armor bar (**שריון**, only with armor above 0), the ammo count (**תחמושת**, only while the player has a gun) | M6 (health and ammo), M7 (chase lights and armor) |
+| Just above the middle | The notice after the player wakes up at a [clinic](#clinics) or at the [police station](#the-arrest-screen), for 4 s | M6 (clinic), M7 (police station) |
 | At the mouse cursor | The aim mark, only while the player holds a gun on foot | M6 |
 
-The status panel in M6:
+The status panel:
 
-- Ammo goes under health. It does not go beside the cash.
+- Ammo goes at the bottom, under the bars. It does not go beside the cash.
   Cash and ammo together in a top corner is a layout that other games are known for.
 - The ammo row shows only while the player has a gun. A gun with no shots left keeps its row, with a 0.
 - The bottom edge of the panel stays in place. A new row makes the panel grow upward.
-  So the chase lights of M7 can go on top.
+  The chase lights go on top.
 - A lit segment stands for a twelfth of the health, rounded up. So a living player always sees at least one lit segment.
-- There is no armor bar in M6, because nothing gives armor yet. The mockup shows one, and its colors stay in the table below.
+- **Chase row** (M7): five lights in a row, blue and red in turns. The first one is blue. The number of lit lights is the level.
+  - It shows only while the player is wanted. When the chase ends, it goes away with no notice.
+  - In a chase, the lit lights are fully bright. While the police search, the lit lights dim and brighten once a second.
+    They never go below half of their brightness. So a screenshot always shows the level.
+- **Armor row** (M7): 12 segments, the same as the health bar, and rounded up in the same way. It shows only with armor above 0.
 
-The place of the ammo count, the aim mark and the missing armor bar are defaults. The user can change them.
+The place of the ammo count, the aim mark, the chase row and the armor row are defaults. The user can change them.
 
-The line at a weapon spot shows only where the `B` key works: on foot, within 1 m of the spot,
+The lines at a weapon spot show only where the `B` and `V` keys work: on foot, within 1 m of the spot,
 and not in the free camera or while the player lies on the ground.
-It says one of these, and it is a default too:
+The first line is about the gun and its ammo. It says one of these, and it is a default too:
 
-| When | Line |
+| When | Line for `B` |
 | --- | --- |
 | No gun | **לחצו B לקניית תת-מקלע ו-60 כדורים ב-100 ₪** |
 | With a gun | **לחצו B לקניית 60 כדורים ב-40 ₪** |
 | Too little cash | **אין מספיק מזומן: תת-מקלע עולה 100 ₪**, or **אין מספיק מזומן: 60 כדורים עולים 40 ₪** |
 | 60 more shots do not fit | **אין מקום לעוד 60 כדורים** |
+
+The second line (M7) is about body armor. It says one of these, and it is a default too:
+
+| When | Line for `V` |
+| --- | --- |
+| Armor below 100, and enough cash | **לחצו V לקניית אפוד מגן ב-150 ₪** |
+| Armor below 100, and too little cash | **אין מספיק מזומן: אפוד מגן עולה 150 ₪** |
+| Armor is full (100) | **השריון כבר מלא** |
 
 On screen, the shekel sign always stands to the left of the number, with a space between them: in the cash and in every price.
 In the code, a price in a Hebrew sentence is written with the number first (`formatPriceInHebrew()`).
@@ -408,6 +519,7 @@ Then the plate shows the neighborhood too.
 The minimap shows the weapon spots and clinics up to 330 m away. The closest weapon spot and the closest clinic
 always show. When they are farther away, their markers sit at the edge and show the way.
 Markers cover the `N`, and the player's arrow covers the markers. Cash on the ground is not on the minimap.
+In a chase it also shows the police and the police station (M7). See [The police on the minimap](#the-police-on-the-minimap).
 
 ### HUD colors
 
@@ -420,14 +532,14 @@ Sizes are in pixels on a 1280 × 800 window. Scale them with the window height.
 | Area name | `#d8dbe6` (14 px) |
 | Labels (chase, health, ammo, armor) and the ammo count | `#e8e8ee` (bold, 13 px) |
 | Cash | `#e3b94a`, with a 6 px outline of `#141018` (heavy, 44 px). The letters cover half of the outline, so 3 px show. |
-| Line at a weapon spot | `#e8e8ee` (bold, 16 px), on a panel |
-| Clinic notice | `#ffffff` (bold, 24 px), and the cost in `#e3b94a` (bold, 18 px), on a panel |
-| Chase lights | socket `rgba(18, 20, 30, 0.75)`. Lit blue: dome `#79a6ff`, glow `#3b7bff`. Lit red: dome `#ff6b6b`, glow `#ff3b3b`. Unlit dome `#3a3d4a`. |
+| Lines at a weapon spot | `#e8e8ee` (bold, 16 px), on a panel |
+| Clinic notice and arrest notice (M7) | `#ffffff` (bold, 24 px), and the cost or the fine in `#e3b94a` (bold, 18 px), on a panel |
+| Chase lights (M7) | socket `rgba(18, 20, 30, 0.75)`. Lit blue: dome `#79a6ff`, glow `#3b7bff`. Lit red: dome `#ff6b6b`, glow `#ff3b3b`. Unlit dome `#3a3d4a`. |
 | Health bar | 12 segments, top-to-bottom gradient `#8fc46a` → `#4a8a3c` |
-| Armor bar (not in M6) | 12 segments, gradient `#8fb4d6` → `#3d6390` |
+| Armor bar (M7) | 12 segments, gradient `#8fb4d6` → `#3d6390` |
 | Empty bar segment | gradient `#2b2e3a` → `#22242e` |
 | Minimap | background `rgba(150, 140, 120, 0.92)`. Main roads `#3b3f47` 4 px, minor roads `#6b6f78` 2.2 px. Screen view box `rgba(255, 255, 255, 0.25)`. Ring: `#141018` 5 px under `#c9a645` 2 px. |
-| Minimap markers | player: arrow `#c8641c` with a `#141018` outline. Police: dot `#3b7bff`. Weapon spot: small square `#e3b94a`. Clinic: dot `#ffffff` with the letter **מ** in `#141018`. Both have a `#141018` outline. North: `N` in `#ffffff` with a `#141018` outline. |
+| Minimap markers | player: arrow `#c8641c` with a `#141018` outline. Police (M7): dot `#3b7bff`, radius 4 px. Weapon spot: small square `#e3b94a`. Clinic: dot `#ffffff` with the letter **מ** in `#141018`. Police station (M7): dot `#24467a` with the letter **ת** in `#ffffff`. All four have a `#141018` outline. North: `N` in `#ffffff` with a `#141018` outline. |
 | Aim mark | small open ring `#c8641c`, 2 px wide and 18 px across, with a 1 px edge of `#141018` on both sides |
 | OSM credit | `rgba(255, 255, 255, 0.75)` (12 px), with a thin dark edge `rgba(20, 16, 24, 0.59)`: the text drawn 1 px off in four directions, under the text, so it stays readable on light ground |
 
