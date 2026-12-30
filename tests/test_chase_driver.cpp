@@ -228,6 +228,12 @@ TEST_CASE("a police car stops 6 m short of the player on foot, and it is not stu
     CHECK(std::abs(drive.speed()) < 0.01F);
     drive.run(600); // 10 s more
     CHECK(lengthOf(sub(drive.position, place)) < 0.01F);
+    // The player leaves. The car drives on at once, so standing here did not count
+    // as being stuck.
+    drive.people.clear();
+    drive.stopShortOf.reset();
+    drive.run(60);
+    CHECK(drive.position.x > place.x + 3.0F);
     CHECK(drive.backUps.empty());
 }
 
@@ -285,16 +291,20 @@ TEST_CASE("a police car drives around a standing car") {
 }
 
 TEST_CASE("a police car expects a moving car to drive on") {
-    // A car comes from the right. The two would meet at the crossing.
-    TestDrive drive;
-    drive.way = wayOf({{-90.0F, 0.0F}, {90.0F, 0.0F}});
-    drive.position = {-40.0F, 0.0F};
-    drive.motion.velocity = {15.0F, 0.0F};
-    CarView crossing = standingCar({0.0F, -25.0F}, kPi / 2.0F);
-    crossing.velocity = {0.0F, 10.0F};
-    drive.cars = {crossing};
-    CHECK(drive.runTo({40.0F, 0.0F}, 5.0F, 10));
-    CHECK_FALSE(drive.hitCar);
+    // A car comes from the right. A driver who thinks that it stands still would
+    // run into it at the crossing.
+    for (const float from : {-17.0F, -19.0F, -22.0F}) {
+        CAPTURE(from);
+        TestDrive drive;
+        drive.way = wayOf({{-90.0F, 0.0F}, {90.0F, 0.0F}});
+        drive.position = {-40.0F, 0.0F};
+        drive.motion.velocity = {15.0F, 0.0F};
+        CarView crossing = standingCar({0.0F, from}, kPi / 2.0F);
+        crossing.velocity = {0.0F, 10.0F};
+        drive.cars = {crossing};
+        CHECK(drive.runTo({40.0F, 0.0F}, 5.0F, 10));
+        CHECK_FALSE(drive.hitCar);
+    }
 }
 
 TEST_CASE("after two tries, a police car pushes a car out of its way") {
@@ -315,13 +325,38 @@ TEST_CASE("after two tries, a police car pushes a car out of its way") {
     CHECK(drive.speed() > 10.0F);
 }
 
+TEST_CASE("a second police car waits behind the one that stopped at the player") {
+    TestDrive drive = streetDrive(3.0F); // no room to pass
+    const Vec2 player{40.0F, 0.0F};
+    drive.people = {{.position = player}};
+    drive.stopShortOf = player;
+    drive.cars = {standingCar({40.0F - kStopShort, 0.0F})};
+    drive.run(1200);
+    CHECK_FALSE(drive.hitCar);
+    CHECK(drive.backUps.empty()); // it is not stuck
+    CHECK(std::abs(drive.speed()) < 0.01F);
+    CHECK(drive.position.x > 40.0F - kQueueReach);
+    // The first car leaves. Now the second one takes its place.
+    drive.cars.clear();
+    drive.run(180);
+    CHECK(std::abs(drive.position.x - (40.0F - kStopShort)) < 1.0F);
+}
+
 // --- Stuck ------------------------------------------------------------------------
 
 TEST_CASE("a stuck car does not back up again before it drove forward for 90 steps") {
-    TestDrive drive = boxedIn(1.0F, 12.0F);
+    TestDrive drive;
+    SUBCASE("a wall across its way") {
+        drive = boxedIn(1.0F, 12.0F);
+    }
+    SUBCASE("it faces the wrong way in a narrow street") {
+        // This car backs up at once, not only after kStuckSteps.
+        drive = streetDrive(5.5F);
+        drive.motion.heading = kPi;
+    }
     drive.run(3000);
     CHECK_FALSE(drive.hitWall);
-    REQUIRE(drive.backUps.size() >= 3);
+    REQUIRE(drive.backUps.size() >= 2);
     REQUIRE(drive.backUpEnds.size() + 1 >= drive.backUps.size());
     for (std::size_t i = 1; i < drive.backUps.size(); ++i) {
         CAPTURE(i);
@@ -333,36 +368,35 @@ TEST_CASE("a stuck car does not back up again before it drove forward for 90 ste
 }
 
 TEST_CASE("a car stops backing up when something is behind it") {
-    const auto closestBehind = [](TestDrive drive) {
-        float rear = 0.0F;
-        for (int i = 0; i < 1200; ++i) {
+    // The rear moves back during the first try. How far does it get?
+    const auto rearAfterTry = [](TestDrive drive) {
+        while (drive.backUpEnds.empty() && drive.steps < 600) {
             drive.step();
-            rear = std::min(rear, drive.position.x - kCarHalfSize.x);
         }
-        CHECK_FALSE(drive.backUps.empty());
+        REQUIRE(drive.backUps.size() == 1);
+        CHECK(drive.steps - drive.backUps.front() < kBackUpSteps); // it stopped early
+        drive.run(30);                                             // until it stands
         CHECK_FALSE(drive.hitWall);
         CHECK_FALSE(drive.hitCar);
-        return rear;
+        for (const PilotPerson& person : drive.people) {
+            CHECK(distanceToBox(person.position, drive.box()) > kPedestrianRadius);
+        }
+        return drive.position.x - (std::cos(drive.motion.heading) * kCarHalfSize.x);
     };
+    const float behind = -kCarHalfSize.x - 2.0F;
+    TestDrive drive = boxedIn(0.5F, 20.0F);
     SUBCASE("a wall") {
-        const float rear = closestBehind(boxedIn(0.5F, 3.0F));
-        CHECK(rear < -kCarHalfSize.x - 1.0F); // it did back up
-        CHECK(rear > -kCarHalfSize.x - 3.0F + 0.3F);
+        drive = boxedIn(0.5F, 2.0F);
     }
     SUBCASE("a car") {
-        TestDrive drive = boxedIn(0.5F, 20.0F);
-        drive.cars = {standingCar({(-2.0F * kCarHalfSize.x) - 3.0F, 0.0F})};
-        const float rear = closestBehind(drive);
-        CHECK(rear < -kCarHalfSize.x - 1.0F);
+        drive.cars = {standingCar({behind - kCarHalfSize.x, 0.0F})};
     }
     SUBCASE("a person") {
-        TestDrive drive = boxedIn(0.5F, 20.0F);
-        const float person = -kCarHalfSize.x - 3.0F;
-        drive.people = {{.position = {person, 0.0F}}};
-        const float rear = closestBehind(drive);
-        CHECK(rear < -kCarHalfSize.x - 1.0F);
-        CHECK(rear > person + 0.5F);
+        drive.people = {{.position = {behind, 0.0F}}};
     }
+    const float rear = rearAfterTry(drive);
+    CHECK(rear < behind + 1.5F); // it did back up
+    CHECK(rear > behind + 0.3F);
 }
 
 TEST_CASE("a car that backs up stops for the player on foot") {

@@ -94,6 +94,12 @@ inline constexpr float kPushSpeed = 4.0F;      // m/s
 // It is a new spot once the car is this far away from its last try.
 inline constexpr float kNewSpotDistance = 10.0F; // meters
 
+// A car this close to the place where it shall stop waits behind another car that
+// is at most kQueueGap ahead. Without this, the second police car at the player
+// thought that it was stuck, and it pushed the first one.
+inline constexpr float kQueueReach = 20.0F; // meters
+inline constexpr float kQueueGap = 2.0F;    // meters
+
 // --- The driver ---------------------------------------------------------------
 
 // A car that shall stop somewhere (PilotView::stopShortOf) also stops this far
