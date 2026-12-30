@@ -4,9 +4,12 @@
 #include "core/combat/health.hpp"
 #include "core/combat/weapon.hpp"
 #include "core/combat/weapon_spots.hpp"
+#include "core/fixed_timestep.hpp"
 #include "core/hud/status_panel.hpp"
 #include "core/input.hpp"
 #include "core/map/city_map.hpp"
+#include "core/police/orders.hpp"
+#include "core/police/wanted.hpp"
 #include "core/text/bidi.hpp"
 #include "core/text/label_font.hpp"
 #include "core/world.hpp"
@@ -15,7 +18,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <limits>
 #include <optional>
@@ -52,6 +57,12 @@ bool inside(const HudBox& inner, const HudBox& outer) {
 
 bool apart(const HudBox& a, const HudBox& b) {
     return a.right() < b.x || b.right() < a.x || a.bottom() < b.y || b.bottom() < a.y;
+}
+
+std::size_t countLit(const PlayerStatus& status) {
+    const std::array<ChaseLight, kChaseLights> lights = chaseLights(status);
+    return static_cast<std::size_t>(std::ranges::count_if(
+        lights, [](const ChaseLight& light) { return light.brightness > 0.0F; }));
 }
 
 // Every mix of the rows that come and go.
@@ -153,7 +164,112 @@ TEST_CASE("with full armor, the second line says so, with cash or without") {
     CHECK(labelFontCanDraw(full));
 }
 
+TEST_CASE("as many chase lights are lit as the wanted level") {
+    for (int level = 0; level <= kMaxLevel; ++level) {
+        CAPTURE(level);
+        World world;
+        world.startWanted(level);
+        const PlayerStatus status = playerStatus(world);
+        CHECK(status.wantedLevel == level);
+        CHECK(countLit(status) == static_cast<std::size_t>(level));
+
+        const std::array<ChaseLight, kChaseLights> lights = chaseLights(status);
+        for (std::size_t i = 0; i < lights.size(); ++i) {
+            CAPTURE(i);
+            // From the left. The first, third and fifth light are blue.
+            CHECK((lights.at(i).brightness > 0.0F) == (i < static_cast<std::size_t>(level)));
+            CHECK(lights.at(i).color == (i % 2 == 0 ? LightColor::Blue : LightColor::Red));
+        }
+    }
+}
+
+TEST_CASE("the chase row shows only while the player is wanted") {
+    World world(sampleMap());
+    const auto showsRow = [&world] {
+        const PanelRows rows = panelRows(playerStatus(world));
+        CHECK(layoutStatusPanel(rows).chase.has_value() == rows.chase);
+        return rows.chase;
+    };
+    CHECK_FALSE(showsRow());
+
+    // At level 0 the other rows may come, but never this one.
+    world.giveWeapon(kAmmoPack);
+    world.setArmor({.points = kMaxArmor});
+    world.startWanted(0);
+    CHECK_FALSE(showsRow());
+    CHECK(countLit(playerStatus(world)) == 0);
+
+    for (int level = 1; level <= kMaxLevel; ++level) {
+        CAPTURE(level);
+        world.startWanted(level);
+        CHECK(showsRow());
+    }
+    // The police go on looking for a player who lies on the ground.
+    world.setPlayerDownSteps(0);
+    CHECK(showsRow());
+}
+
+TEST_CASE("the chase row goes away in the step in which the search ends") {
+    World world;
+    world.startWanted(1);
+    Wanted nearlyOver = world.wanted();
+    nearlyOver.policeArrived = true;
+    nearlyOver.unseenSteps = atLevel(kHidingSteps, 1) - 2;
+    world.setWanted(nearlyOver);
+
+    world.update({});
+    CHECK(panelRows(playerStatus(world)).chase);
+    CHECK(countLit(playerStatus(world)) == 1);
+    world.update({});
+    CHECK(world.chasesEscaped() == 1);
+    CHECK_FALSE(panelRows(playerStatus(world)).chase);
+    CHECK(countLit(playerStatus(world)) == 0);
+}
+
+TEST_CASE("in a search the lit lights dim and brighten once a second") {
+    CHECK(chaseBrightness(ChasePhase::Search, 0) == doctest::Approx(1.0F));
+    CHECK(chaseBrightness(ChasePhase::Search, 15) == doctest::Approx(0.75F));
+    CHECK(chaseBrightness(ChasePhase::Search, 30) == doctest::Approx(0.5F));
+    CHECK(chaseBrightness(ChasePhase::Search, 45) == doctest::Approx(0.75F));
+    CHECK(chaseBrightness(ChasePhase::Search, 60) == doctest::Approx(1.0F));
+
+    // Two full seconds: never too dark, never too bright, and never a jump.
+    // A year of play later it must still be the same.
+    constexpr std::uint64_t kYear = std::uint64_t{365} * 24 * 3600 * kSimHz;
+    for (std::uint64_t tick = 0; tick < 2 * kSimHz; ++tick) {
+        CAPTURE(tick);
+        const float now = chaseBrightness(ChasePhase::Search, tick);
+        CHECK(now >= kChaseDimmest);
+        CHECK(now <= 1.0F);
+        CHECK(std::abs(chaseBrightness(ChasePhase::Search, tick + 1) - now) < 0.03F);
+        CHECK(chaseBrightness(ChasePhase::Search, tick + kYear) == now);
+        // In a chase they stay fully bright.
+        CHECK(chaseBrightness(ChasePhase::Chase, tick) == 1.0F);
+    }
+}
+
+TEST_CASE("the panel takes the brightness from the phase and the clock of the world") {
+    World world;
+    world.startWanted(3);
+    REQUIRE(world.wanted().phase == ChasePhase::Search);
+    for (int i = 0; i < kChasePulseSteps / 2; ++i) {
+        world.update({});
+    }
+    const PlayerStatus search = playerStatus(world);
+    CHECK(search.chaseBrightness == doctest::Approx(kChaseDimmest));
+    CHECK(countLit(search) == 3); // still easy to count
+    CHECK(chaseLights(search)[0].brightness == search.chaseBrightness);
+
+    Wanted seen = world.wanted();
+    seen.phase = ChasePhase::Chase;
+    world.setWanted(seen);
+    CHECK(playerStatus(world).chaseBrightness == 1.0F);
+    CHECK(countLit(playerStatus(world)) == 3);
+}
+
 TEST_CASE("the labels of the panel can be drawn") {
+    CHECK(toVisualOrder(kChaseLabel) == drawn(U"מרדף"));
+    CHECK(labelFontCanDraw(toVisualOrder(kChaseLabel)));
     CHECK(toVisualOrder(kArmorLabel) == drawn(U"שריון"));
     CHECK(labelFontCanDraw(toVisualOrder(kArmorLabel)));
     CHECK(toVisualOrder(kHealthLabel) == drawn(U"חיים"));
@@ -274,7 +390,8 @@ TEST_CASE("every part of the status panel is inside it, and none overlap") {
             parts.insert(parts.end(), row.segments.begin(), row.segments.end());
         };
         if (layout.chase) {
-            parts.push_back(*layout.chase);
+            parts.push_back(layout.chase->label);
+            parts.insert(parts.end(), layout.chase->lights.begin(), layout.chase->lights.end());
         }
         addBar(layout.health);
         if (layout.armor) {
@@ -293,6 +410,20 @@ TEST_CASE("every part of the status panel is inside it, and none overlap") {
                 CHECK(parts[i].y <= parts[k].y); // so the rows are in the right order
             }
         }
+    }
+}
+
+TEST_CASE("the chase lights are round, and stand in one row with even gaps") {
+    const std::optional<ChaseRow> row = layoutStatusPanel({.chase = true}).chase;
+    REQUIRE(row);
+    const float step = row->lights[1].x - row->lights[0].x;
+    CHECK(row->lights[0].x == row->label.x);
+    for (std::size_t i = 0; i < row->lights.size(); ++i) {
+        CAPTURE(i);
+        const HudBox& light = row->lights.at(i);
+        CHECK(light.width == light.height);
+        CHECK(light.y == row->lights[0].y);
+        CHECK(light.x == doctest::Approx(row->lights[0].x + (step * static_cast<float>(i))));
     }
 }
 
