@@ -59,6 +59,14 @@ void RepeatTimes::note(CrimeKind kind, std::uint64_t tick) {
     last_.at(indexOf(kind)) = tick;
 }
 
+void RepeatTimes::forget(const Crime& lost) {
+    // A newer crime may have started the time again. Then it goes on.
+    std::optional<std::uint64_t>& last = last_.at(indexOf(lost.kind));
+    if (last == lost.tick) {
+        last.reset();
+    }
+}
+
 std::vector<std::uint32_t> closestWitnesses(std::span<const Witness> witnesses) {
     // Always sorted, and never longer than kMaxCallers + 1. That is less work
     // than sorting everybody on the street to use only three of them.
@@ -82,26 +90,31 @@ std::vector<std::uint32_t> closestWitnesses(std::span<const Witness> witnesses) 
     return ids;
 }
 
-void Calls::add(const Crime& crime, std::span<const std::uint32_t> callers) {
+bool Calls::add(const Crime& crime, std::span<const std::uint32_t> callers) {
     if (callers.empty()) {
-        return;
+        return false;
     }
     if (calls_.size() >= kMaxCalls) {
         ++refused_;
-        return;
+        return false;
     }
     const auto first = callers.first(std::min(callers.size(), kMaxCallers));
     calls_.push_back({.crime = crime, .callers = {first.begin(), first.end()}});
+    return true;
 }
 
-void Calls::personDied(std::uint32_t id) {
+std::vector<Crime> Calls::personDied(std::uint32_t id) {
+    std::vector<Crime> lost;
     // The same person can be in more than one call.
     for (Call& call : calls_) {
         std::erase(call.callers, id);
+        if (call.callers.empty()) {
+            lost.push_back(call.crime);
+        }
     }
-    // erase_if() returns how many it removed.
-    stopped_ += static_cast<int>(
-        std::erase_if(calls_, [](const Call& call) { return call.callers.empty(); }));
+    std::erase_if(calls_, [](const Call& call) { return call.callers.empty(); });
+    stopped_ += static_cast<int>(lost.size());
+    return lost;
 }
 
 int Calls::drop(CrimeKind kind) {
@@ -149,8 +162,10 @@ CrimeFate judgeCrime(const Crime& crime, bool policeSaw, std::span<const Witness
     if (rule.known == KnownBy::PoliceOnly || witnesses.empty()) {
         return CrimeFate::Unseen; // the repeat time does not start (see note())
     }
-    calls.add(crime, closestWitnesses(witnesses));
-    repeats.note(crime.kind, crime.tick);
+    // A refused call never lands. So the next crime of this kind must count.
+    if (calls.add(crime, closestWitnesses(witnesses))) {
+        repeats.note(crime.kind, crime.tick);
+    }
     return CrimeFate::Called;
 }
 

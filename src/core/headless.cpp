@@ -3,6 +3,7 @@
 #include "core/cars.hpp"
 #include "core/combat/weapon.hpp"
 #include "core/fixed_timestep.hpp"
+#include "core/people/car_awareness.hpp"
 #include "core/player.hpp"
 #include "core/police/crime.hpp"
 #include "core/police/orders.hpp"
@@ -282,6 +283,7 @@ HeadlessReport runHeadless(World& world, std::uint64_t frames, const ExtraCheck&
         }
         report.peakPedestrians = std::max(report.peakPedestrians, world.activePedestrianCount());
         report.peakTrafficCars = std::max(report.peakTrafficCars, world.activeTrafficCount());
+        report.peakPoliceCars = std::max(report.peakPoliceCars, world.activePoliceCount());
         report.peakOfficers = std::max(report.peakOfficers, world.activeOfficerCount());
         const Wanted& wanted = world.wanted();
         report.peakWantedLevel = std::max(report.peakWantedLevel, wanted.level());
@@ -354,6 +356,8 @@ HeadlessReport runHeadless(World& world, std::uint64_t frames, const ExtraCheck&
     report.callsStopped = world.calls().stopped();
     report.wantedLevel = world.wanted().level();
     report.chasesEscaped = world.chasesEscaped();
+    report.policeCars = world.activePoliceCount();
+    report.killsByPoliceCars = world.killsBy(HarmedBy::PoliceCar);
     report.officers = world.activeOfficerCount();
     report.officersKilled = world.officersKilled();
     report.finalCameraFocus = world.cameraFocus();
@@ -386,6 +390,7 @@ std::string toJson(const HeadlessReport& report) {
         R"("crimes_reported":{},"crimes_unseen":{},"calls_stopped":{},)"
         R"("wanted_level":{},"peak_wanted_level":{},"chase_frames":{},)"
         R"("search_frames":{},"chases_escaped":{},)"
+        R"("police_cars":{},"peak_police_cars":{},"kills_by_police_cars":{},)"
         R"("officers":{},"peak_officers":{},"officers_killed":{},)"
         R"("camera":[{},{}],"player":[{},{}],"crate":{},"violations":[{}]}})",
         report.ok, report.framesRequested, report.framesRun, report.wallContactFrames,
@@ -396,7 +401,8 @@ std::string toJson(const HeadlessReport& report) {
         jsonNumber(report.armor), report.clinicVisits, report.arrests, report.fines, report.crimes,
         report.crimesSeen, report.crimesReported, report.crimesUnseen, report.callsStopped,
         report.wantedLevel, report.peakWantedLevel, report.chaseFrames, report.searchFrames,
-        report.chasesEscaped, report.officers, report.peakOfficers, report.officersKilled,
+        report.chasesEscaped, report.policeCars, report.peakPoliceCars, report.killsByPoliceCars,
+        report.officers, report.peakOfficers, report.officersKilled,
         jsonNumber(report.finalCameraFocus.x), jsonNumber(report.finalCameraFocus.y),
         jsonNumber(report.finalPlayerPosition.x), jsonNumber(report.finalPlayerPosition.y), crate,
         violations);

@@ -25,6 +25,7 @@
 #include "core/police/crime_log.hpp"
 #include "core/police/officers.hpp"
 #include "core/police/orders.hpp"
+#include "core/police/police_cars.hpp"
 #include "core/police/trail.hpp"
 #include "core/police/wanted.hpp"
 #include "core/traffic/traffic.hpp"
@@ -193,8 +194,8 @@ struct Caller {
 // The camera follows the player, or the car the player drives. Both also
 // hold a pool of kMaxTrafficCars traffic cars, all inactive at the start.
 // In a city, the traffic turns them on and drives them. A city also holds
-// kMaxPoliceCars police cars, and kMaxOfficers officers to sit in them. They
-// are inactive, and nothing turns them on yet.
+// kMaxPoliceCars police cars, and kMaxOfficers officers to sit in them. Two of
+// the police cars patrol the streets (PoliceCars). Nobody gets out of them yet.
 class World {
 public:
     // The test scene.
@@ -356,7 +357,8 @@ public:
     // In a city the traffic turns its own pool cars on and off by itself. A
     // car turned on here has no AI driver, so it stands still with its
     // parking brake on. A traffic car still leaves once it is far from the
-    // camera. A police car stays until deactivateCar().
+    // camera. A police car stays until deactivateCar(), or until the player
+    // wakes up at a clinic or a station.
     void activateCar(std::size_t i, Vec2 at, float heading, std::uint32_t look);
     void deactivateCar(std::size_t i);
 
@@ -365,7 +367,9 @@ public:
     // the two agree (see Cars::bodyProblem()).
     void setCarBodyOn(std::size_t i, bool on);
 
-    // How many police cars are in the world now.
+    // How many police cars are in the world now. In a city, kPolicePatrols of
+    // them patrol the streets around the camera while nobody looks for the
+    // player (see PoliceCars).
     [[nodiscard]] std::size_t activePoliceCount() const;
 
     // The police officers (see Officers). Only a city has them. An officer is
@@ -674,8 +678,8 @@ public:
     [[nodiscard]] const Trail& trail() const { return trail_; }
     // How many chases ended because the player hid for long enough.
     [[nodiscard]] std::uint64_t chasesEscaped() const { return chasesEscaped_; }
-    // True if some police see `point` from at most `cap` meters away. Always
-    // false: there are no police in the streets yet (#423).
+    // True if some police see `point` from at most `cap` meters away (see
+    // PoliceCars::see()). Always false in the test scene.
     [[nodiscard]] bool policeSee(Vec2 point, float cap) const;
 
     // The physics crate exists only in the test scene.
@@ -826,9 +830,9 @@ private:
     // Box2D missed them (see Cars::stopAtPeople()).
     void stopCarsAtPeople();
 
-    // The AI traffic, before the physics step: AI cars leave and appear
-    // around the camera focus, and each one's agent adds its input to
-    // `drivers`. Does nothing in the test scene.
+    // The AI traffic, before the physics step: AI cars and police patrols leave
+    // and appear around the camera focus, and each one's agent adds its input
+    // to `drivers`. Does nothing in the test scene.
     void driveTraffic(std::vector<Cars::Driver>& drivers);
 
     // Everyone the traffic must look out for, now (see TrafficSurroundings).
@@ -1031,10 +1035,11 @@ private:
     // The car the player drives. Its body is in cars_, so this is only its
     // index there.
     std::optional<std::size_t> playerCar_;
-    // Only a city has AI traffic, pedestrians and officers. The test scene
-    // leaves all three empty.
+    // Only a city has AI traffic, pedestrians, police cars and officers. The
+    // test scene leaves all four empty.
     std::optional<Traffic> traffic_;
     std::optional<Pedestrians> pedestrians_;
+    std::optional<PoliceCars> police_;
     std::optional<Officers> officers_;
     Vec2 areaMin_{-kTestAreaHalfSize, -kTestAreaHalfSize};
     Vec2 areaMax_{kTestAreaHalfSize, kTestAreaHalfSize};

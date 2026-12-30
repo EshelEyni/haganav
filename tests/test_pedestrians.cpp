@@ -165,13 +165,12 @@ std::vector<std::size_t> activePeople(const World& world) {
     return active;
 }
 
-// Turns every AI car off. Some tests need streets with no AI traffic, so
-// they know which car comes when. The traffic sees a car that was turned
-// off as gone, and a new one appears far away in the next step. Each test
-// turns them off again after every step.
+// Turns every AI car off, and the police patrols too. Some tests need streets with no AI traffic,
+// so they know which car comes when. The traffic sees a car that was turned off as gone, and a new
+// one appears far away in the next step. Each test turns them off again after every step.
 void clearTraffic(World& world) {
     for (std::size_t i = 0; i < world.carCount(); ++i) {
-        if (world.carIsTraffic(i) && world.carActive(i)) {
+        if (!world.carIsParked(i) && world.carActive(i)) {
             world.deactivateCar(i);
         }
     }
@@ -905,7 +904,7 @@ TEST_CASE("an AI car held on a crossing by its detour backs off, and the pedestr
         world.placeCamera(center, world.cameraDistance());
         world.update(InputState{});
         for (std::size_t i = 0; i < world.carCount(); ++i) {
-            if (world.carIsTraffic(i) && world.carActive(i) && i != *car) {
+            if (!world.carIsParked(i) && world.carActive(i) && i != *car) {
                 world.deactivateCar(i);
             }
         }
@@ -1326,7 +1325,7 @@ struct PileUp {
 std::vector<std::string> stepPileUp(World& world, const PileUp& scene, const InputState& input) {
     world.update(input);
     for (std::size_t i = 0; i < world.carCount(); ++i) {
-        if (world.carIsTraffic(i) && world.carActive(i) && i != scene.ai) {
+        if (!world.carIsParked(i) && world.carActive(i) && i != scene.ai) {
             world.deactivateCar(i);
         }
     }

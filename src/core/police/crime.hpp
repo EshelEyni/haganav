@@ -83,6 +83,11 @@ public:
     // a shot that nobody saw, the next shot in front of people must count.
     void note(CrimeKind kind, std::uint64_t tick);
 
+    // The call about `lost` will never land, so the police do not know of it.
+    // If it started the repeat time that runs now, that time ends. Else the
+    // police would ignore the next crime, although it is news to them.
+    void forget(const Crime& lost);
+
 private:
     // One entry for each kind: the last step that note() was told about.
     std::array<std::optional<std::uint64_t>, kCrimeKindCount> last_;
@@ -123,12 +128,15 @@ class Calls {
 public:
     // Starts a call. Only the first kMaxCallers ids call. Without any id
     // there is no call. When kMaxCalls wait already, the new one is refused.
-    void add(const Crime& crime, std::span<const std::uint32_t> callers);
+    // Returns true if the call waits now.
+    bool add(const Crime& crime, std::span<const std::uint32_t> callers);
 
     // Strikes this person from every call. A call with nobody left is lost.
     // Call it before step(). Then a caller who dies in the very step in which
     // the call would land still stops it.
-    void personDied(std::uint32_t id);
+    // Returns the crimes whose call is lost. RepeatTimes::forget() must hear of
+    // each one.
+    [[nodiscard]] std::vector<Crime> personDied(std::uint32_t id);
 
     // Removes the waiting calls about this kind of crime, because the police
     // saw one themselves. Nobody stopped these calls, so stopped() stays.

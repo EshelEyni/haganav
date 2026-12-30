@@ -19,6 +19,7 @@
 #include "core/physics_world.hpp"
 #include "core/player.hpp"
 #include "core/police/crime.hpp"
+#include "core/police/police_cars.hpp"
 #include "core/spawn.hpp"
 #include "core/spawn_ring.hpp"
 #include "core/world.hpp"
@@ -275,6 +276,11 @@ void World::wakeUp(WakeKind kind) {
     armor_ = Armor{};
     playerOut_.reset();
     clearWanted();
+    // Before refill(), so the new AI cars find the whole street free. The view is
+    // dark in this step (see below), so nobody sees the police go.
+    if (police_) {
+        PoliceCars::removeAll(physics_, cars_);
+    }
     if (freeCamera_) {
         return; // the camera stays where it is, and so do the people around it
     }
@@ -343,7 +349,9 @@ void World::removeDead() {
             crimes.push_back(CrimeKind::KillPerson);
         }
         // Also before kill(): a free slot has no id. The dead call nobody.
-        calls_.personDied(pedestrians_->id(i));
+        for (const Crime& lost : calls_.personDied(pedestrians_->id(i))) {
+            repeats_.forget(lost);
+        }
         pedestrians_->kill(physics_, i);
     }
     // The officers come second. So a dead pedestrian's cash does not depend on

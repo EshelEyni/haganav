@@ -390,13 +390,6 @@ void Traffic::despawn(PhysicsWorld& physics, Cars& cars, float viewRadius) {
 
 void Traffic::spawn(PhysicsWorld& physics, Cars& cars, const TrafficSurroundings& around,
                     const SolidTest& touchesSolid, float inner, std::size_t tries) {
-    // A new car never appears in a junction zone, or so near one that its
-    // front is past its stop line: it would stand in the way of the cars
-    // that take their turn there.
-    const auto isBlocked = [this, &cars, &around](Vec2 p) {
-        return nearNode(p) || zones_.contains(p, kStopLineGap + kCarHalfSize.x) ||
-               crowded(cars, around, p);
-    };
     // A try counts even when it finds no spot. So a step with no free lane
     // nearby never spends more than `tries` searches.
     for (std::size_t attempt = 0; attempt < tries; ++attempt) {
@@ -404,42 +397,68 @@ void Traffic::spawn(PhysicsWorld& physics, Cars& cars, const TrafficSurroundings
         if (free == nullptr) {
             return; // the pool is full
         }
-        const std::optional<SpawnSpot> spot =
-            spawnLines_.sampler.pick(spawnCenter_, inner, ring_.outer, rng_, isBlocked);
-        if (!spot) {
-            continue;
-        }
-        // Who the new car is. Each one gets its own seed, so its route does
-        // not depend on any other car's.
-        const std::uint32_t look = rng_.nextU32();
-        const std::uint32_t seed = rng_.nextU32();
-        const std::size_t edge = spawnLines_.edges[spot->line];
-        TrafficAgent agent = startAgent(routes_, edge, spot->station, seed);
-        // The car stands on its path, facing along it (see startPose()). A
-        // spawn edge is usable, so it always has a lane path. The test for a
-        // stranded agent is only a guard. The spot's own tests ran before
-        // the car moved onto its path, so they run again where it stands.
-        const std::optional<Pose> pose =
-            agent.stranded ? std::nullopt : startPose(agent, spot->point);
-        if (!pose || isBlocked(pose->point)) {
-            continue;
-        }
-        // Its whole box must be clear of the solids and of every car, parked
-        // ones too.
-        const TurnedBox box{pose->point, kCarHalfSize, pose->heading};
-        const TurnedBox roomy{
-            pose->point,
-            {kCarHalfSize.x + kTrafficSpawnBoxMargin.x, kCarHalfSize.y + kTrafficSpawnBoxMargin.y},
-            pose->heading};
-        // activate() says no to a place that is not finite.
-        if (touchesSolid(box) || cars.touchesBox(roomy) ||
-            !cars.activate(physics, free->car, pose->point, pose->heading, look)) {
-            continue;
-        }
-        // A fresh slot: everything else goes back to its start value.
-        *free = Slot{.car = free->car, .agent = std::move(agent)};
-        forgetTouches(free->car);
+        appear(*free, physics, cars, around, touchesSolid,
+               {.center = spawnCenter_, .inner = inner, .outer = ring_.outer}, rng_);
     }
+}
+
+bool Traffic::appear(Slot& slot, PhysicsWorld& physics, Cars& cars,
+                     const TrafficSurroundings& around, const SolidTest& touchesSolid,
+                     const SpawnArea& area, Mulberry32& random) {
+    // A new car never appears in a junction zone, or so near one that its
+    // front is past its stop line: it would stand in the way of the cars
+    // that take their turn there.
+    const auto isBlocked = [this, &cars, &around](Vec2 p) {
+        return nearNode(p) || zones_.contains(p, kStopLineGap + kCarHalfSize.x) ||
+               crowded(cars, around, p);
+    };
+    const std::optional<SpawnSpot> spot =
+        spawnLines_.sampler.pick(area.center, area.inner, area.outer, random, isBlocked);
+    if (!spot) {
+        return false;
+    }
+    // Who the new car is. Each one gets its own seed, so its route does
+    // not depend on any other car's.
+    const std::uint32_t look = random.nextU32();
+    const std::uint32_t seed = random.nextU32();
+    const std::size_t edge = spawnLines_.edges[spot->line];
+    TrafficAgent agent = startAgent(routes_, edge, spot->station, seed);
+    // The car stands on its path, facing along it (see startPose()). A
+    // spawn edge is usable, so it always has a lane path. The test for a
+    // stranded agent is only a guard. The spot's own tests ran before
+    // the car moved onto its path, so they run again where it stands.
+    const std::optional<Pose> pose = agent.stranded ? std::nullopt : startPose(agent, spot->point);
+    if (!pose || isBlocked(pose->point)) {
+        return false;
+    }
+    // Its whole box must be clear of the solids and of every car, parked
+    // ones too.
+    const TurnedBox box{pose->point, kCarHalfSize, pose->heading};
+    const TurnedBox roomy{
+        pose->point,
+        {kCarHalfSize.x + kTrafficSpawnBoxMargin.x, kCarHalfSize.y + kTrafficSpawnBoxMargin.y},
+        pose->heading};
+    // activate() says no to a place that is not finite.
+    if (touchesSolid(box) || cars.touchesBox(roomy) ||
+        !cars.activate(physics, slot.car, pose->point, pose->heading, look)) {
+        return false;
+    }
+    // A fresh slot: everything else goes back to its start value.
+    slot = Slot{.car = slot.car, .police = slot.police, .agent = std::move(agent)};
+    forgetTouches(slot.car);
+    return true;
+}
+
+bool Traffic::addPatrol(PhysicsWorld& physics, Cars& cars, std::size_t car, SpawnView view,
+                        const TrafficSurroundings& around, const SolidTest& touchesSolid,
+                        Mulberry32& random) {
+    Slot* const slot = slotOf(car);
+    if (slot == nullptr || !slot->police || cars.active(car)) {
+        return false;
+    }
+    const SpawnRing ring = trafficRing(view.cameraDistance);
+    return appear(*slot, physics, cars, around, touchesSolid,
+                  {.center = view.center, .inner = ring.inner, .outer = ring.outer}, random);
 }
 
 Traffic::Slot* Traffic::freeSlot(const Cars& cars) {
@@ -2138,6 +2157,11 @@ const Traffic::Slot* Traffic::slotOf(std::size_t car) const {
 Traffic::Slot* Traffic::slotOf(std::size_t car) {
     const auto found = std::ranges::lower_bound(slots_, car, {}, &Slot::car);
     return found != slots_.end() && found->car == car ? &*found : nullptr;
+}
+
+bool Traffic::drives(std::size_t car) const {
+    const Slot* slot = slotOf(car);
+    return slot != nullptr && slot->agent.has_value();
 }
 
 bool Traffic::stranded(std::size_t car) const {

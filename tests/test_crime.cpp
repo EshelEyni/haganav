@@ -160,7 +160,7 @@ TEST_CASE("each call has its own time, and the oldest lands first") {
 TEST_CASE("one dead caller of three does not stop the call") {
     Calls calls;
     calls.add(crimeOf(CrimeKind::Shooting), Ids{1, 2, 3});
-    calls.personDied(2);
+    CHECK(calls.personDied(2).empty());
     REQUIRE(calls.all().size() == 1);
     CHECK(calls.all()[0].callers == Ids{1, 3});
     CHECK(calls.stopped() == 0);
@@ -170,13 +170,13 @@ TEST_CASE("one dead caller of three does not stop the call") {
 TEST_CASE("a call is lost when all its callers are dead") {
     Calls calls;
     calls.add(crimeOf(CrimeKind::Shooting), Ids{1, 2, 3});
-    calls.personDied(1);
-    calls.personDied(3);
+    CHECK(calls.personDied(1).empty());
+    CHECK(calls.personDied(3).empty());
     CHECK(calls.stopped() == 0);
-    calls.personDied(2);
+    CHECK(calls.personDied(2).size() == 1);
     CHECK(calls.all().empty());
     CHECK(calls.stopped() == 1);
-    calls.personDied(2); // nothing is left to stop
+    CHECK(calls.personDied(2).empty()); // nothing is left to stop
     CHECK(calls.stopped() == 1);
     CHECK(runSteps(calls, 300) == 0);
 }
@@ -185,7 +185,8 @@ TEST_CASE("the last caller dies in the step in which the call would land") {
     Calls calls;
     calls.add(crimeOf(CrimeKind::Shooting), Ids{1});
     CHECK(runSteps(calls, 239) == 0);
-    calls.personDied(1); // the world removes the dead before it runs the calls
+    // The world removes the dead before it runs the calls.
+    CHECK(calls.personDied(1).size() == 1);
     CHECK(calls.step().empty());
     CHECK(calls.stopped() == 1);
 }
@@ -195,9 +196,12 @@ TEST_CASE("one death can stop more than one call, but not the calls of others") 
     calls.add(crimeOf(CrimeKind::Shooting), Ids{4});
     calls.add(crimeOf(CrimeKind::HurtPerson), Ids{4});
     calls.add(crimeOf(CrimeKind::KillPerson), Ids{4, 5});
-    calls.personDied(9); // not a caller
+    CHECK(calls.personDied(9).empty()); // not a caller
     CHECK(calls.all().size() == 3);
-    calls.personDied(4);
+    const std::vector<Crime> lost = calls.personDied(4);
+    REQUIRE(lost.size() == 2);
+    CHECK(lost[0].kind == CrimeKind::Shooting);
+    CHECK(lost[1].kind == CrimeKind::HurtPerson);
     CHECK(calls.stopped() == 2);
     REQUIRE(calls.all().size() == 1);
     CHECK(calls.all()[0].crime.kind == CrimeKind::KillPerson);
@@ -251,7 +255,7 @@ TEST_CASE("clearing the calls keeps the counts") {
     for (std::uint64_t i = 0; i < 33; ++i) { // one more than there is room for
         calls.add(crimeOf(CrimeKind::KillPerson, i), i == 0 ? Ids{1} : Ids{2});
     }
-    calls.personDied(1);
+    CHECK(calls.personDied(1).size() == 1);
     calls.clear();
     CHECK(calls.all().empty());
     CHECK(calls.refused() == 1);
@@ -272,6 +276,13 @@ struct Street {
 
     CrimeFate judge(CrimeKind kind, std::uint64_t tick, bool policeSaw = false) {
         return judgeCrime(crimeOf(kind, tick), policeSaw, witnesses, calls, repeats);
+    }
+
+    // What World::removeDead() does for each dead person.
+    void die(std::uint32_t id) {
+        for (const Crime& lost : calls.personDied(id)) {
+            repeats.forget(lost);
+        }
     }
 };
 
@@ -342,4 +353,52 @@ TEST_CASE("a killing that the police see does not wipe out the calls about other
     CHECK(street.judge(CrimeKind::KillPerson, 1) == CrimeFate::Called);
     CHECK(street.judge(CrimeKind::KillPerson, 2, true) == CrimeFate::Seen);
     CHECK(street.calls.all().size() == 2);
+}
+
+TEST_CASE("when the only caller about a shot dies, the police do not miss the next shot") {
+    Street street;
+    street.witnesses = {{.id = 1, .distance = 5.0F}};
+    REQUIRE(street.judge(CrimeKind::Shooting, 0) == CrimeFate::Called);
+    street.die(1);
+    REQUIRE(street.calls.all().empty());
+    SUBCASE("the police see it") {
+        CHECK(street.judge(CrimeKind::Shooting, 60, true) == CrimeFate::Seen);
+        // Now they know, so the 5 s run again.
+        CHECK(street.judge(CrimeKind::Shooting, 66, true) == CrimeFate::Repeated);
+    }
+    SUBCASE("somebody else sees it") {
+        street.witnesses = {{.id = 2, .distance = 5.0F}};
+        CHECK(street.judge(CrimeKind::Shooting, 60) == CrimeFate::Called);
+    }
+}
+
+TEST_CASE("one dead caller of two does not end the repeat time") {
+    Street street;
+    street.witnesses = {{.id = 1, .distance = 5.0F}, {.id = 2, .distance = 6.0F}};
+    REQUIRE(street.judge(CrimeKind::Shooting, 0) == CrimeFate::Called);
+    street.die(1);
+    CHECK(street.judge(CrimeKind::Shooting, 60) == CrimeFate::Repeated);
+}
+
+TEST_CASE("a lost call does not end the repeat time of a newer one") {
+    // A blow counts again after 2 s, and a call takes 4 s. So two calls can wait.
+    Street street;
+    street.witnesses = {{.id = 1, .distance = 5.0F}};
+    REQUIRE(street.judge(CrimeKind::HitCar, 0) == CrimeFate::Called);
+    street.witnesses = {{.id = 2, .distance = 5.0F}};
+    REQUIRE(street.judge(CrimeKind::HitCar, 120) == CrimeFate::Called);
+    street.die(1);
+    CHECK(street.judge(CrimeKind::HitCar, 130) == CrimeFate::Repeated);
+    street.die(2);
+    CHECK(street.judge(CrimeKind::HitCar, 131) == CrimeFate::Called);
+}
+
+TEST_CASE("a refused call does not start the repeat time") {
+    Street street{.calls = {}, .repeats = {}, .witnesses = kFourPeople};
+    for (std::uint64_t i = 0; i < kMaxCalls; ++i) {
+        REQUIRE(street.judge(CrimeKind::KillPerson, 0) == CrimeFate::Called);
+    }
+    CHECK(street.judge(CrimeKind::Shooting, 0) == CrimeFate::Called);
+    REQUIRE(street.calls.refused() == 1);
+    CHECK(street.judge(CrimeKind::Shooting, 6, true) == CrimeFate::Seen);
 }
