@@ -65,6 +65,9 @@ private:
 // wall touches it, and even sinks a few millimeters into it. With a strip as
 // wide as the body, their way along that wall would never be free.
 inline constexpr float kOfficerStripWidth = 2.0F * (kPedestrianRadius - 0.03F);
+// True if that strip is free, so an officer can run straight from `from` to `to`.
+[[nodiscard]] bool stripIsFree(const CollisionMap& solids, Vec2 from, Vec2 to);
+
 // An officer this close to a crumb has reached it, in meters.
 inline constexpr float kCrumbReach = 0.5F;
 // An officer without a crumb looks for a free strip to this many of the newest

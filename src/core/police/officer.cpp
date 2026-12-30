@@ -42,10 +42,14 @@ void enter(Officer& officer, OfficerState state) {
     }
 }
 
-// Drops a crumb for the way back, about one for each meter.
-void rememberWay(Officer& officer, Vec2 position) {
+// Drops a crumb for the way back: about one for each meter, and one as soon as
+// a corner hides the last one. A garden wall is only 0.3 m thick. With the
+// meters alone, two crumbs in a row could lie on its two sides, and nobody can
+// run straight from one to the other.
+void rememberWay(Officer& officer, Vec2 position, const CollisionMap& solids) {
     std::vector<Vec2>& way = officer.wayBack;
-    if (!way.empty() && lengthOf(sub(position, way.back())) < kCrumbStep) {
+    if (!way.empty() && lengthOf(sub(position, way.back())) < kCrumbStep &&
+        stripIsFree(solids, position, way.back())) {
         return;
     }
     // They have been here before: cut the loop out. Without this, somebody who
@@ -138,7 +142,7 @@ Vec2 followTrail(Officer& officer, Vec2 position, Vec2 target, const Trail& trai
     std::optional<Vec2> place = officer.crumb ? trail.at(*officer.crumb) : std::nullopt;
     const bool reached = place && lengthOf(sub(*place, position)) <= kCrumbReach;
     // At 8.5 m/s, a crumb is only 7 steps away. So an officer who reached one
-    // looks at once. Waiting for their step would make them slower than a walk.
+    // looks at once. Else they would run back and forth at the crumb until then.
     if (officer.lookIn <= 0 || reached) {
         officer.knowsWay = nextOnTrail(trail, solids, position, target, officer.crumb).has_value();
         place = officer.crumb ? trail.at(*officer.crumb) : std::nullopt;
@@ -179,6 +183,23 @@ Vec2 search(Officer& officer, const OfficerView& view, const Trail& trail,
     return standAndFace(officer, {std::cos(angle), std::sin(angle)});
 }
 
+// Takes the crumbs off that the officer has reached. Being close is not enough:
+// at the end of a garden wall, the next crumb may still be behind the wall. So
+// they run on until the way to the next one is free, or until they are right on
+// this one.
+void takeReachedCrumbs(std::vector<Vec2>& way, Vec2 position, Vec2 door,
+                       const CollisionMap& solids) {
+    while (!way.empty()) {
+        const float distance = lengthOf(sub(way.back(), position));
+        const Vec2 next = way.size() > 1 ? way[way.size() - 2] : door;
+        if (distance > kCrumbReach ||
+            (distance > kOnCrumb && !stripIsFree(solids, position, next))) {
+            return;
+        }
+        way.pop_back();
+    }
+}
+
 Vec2 goBack(Officer& officer, const OfficerView& view, const CollisionMap& solids) {
     if (!view.door) {
         officer.stuckSteps = 0;
@@ -193,15 +214,13 @@ Vec2 goBack(Officer& officer, const OfficerView& view, const CollisionMap& solid
         return {};
     }
     std::vector<Vec2>& way = officer.wayBack;
-    while (!way.empty() && lengthOf(sub(way.back(), view.position)) <= kCrumbReach) {
-        way.pop_back();
-    }
+    takeReachedCrumbs(way, view.position, *view.door, solids);
     return runTo(officer, view.position, way.empty() ? *view.door : way.back());
 }
 
 // Counts the steps without headway, and gives up when there are too many.
 // Returns true if the officer must stand still now.
-bool isStuck(Officer& officer, Vec2 position) {
+bool giveUpIfStuck(Officer& officer, Vec2 position) {
     if (!isRunning(officer.state) || officer.stuckSteps == 0 ||
         lengthOf(sub(position, officer.headwayAt)) > kOfficerHeadway) {
         officer.headwayAt = position;
@@ -266,13 +285,13 @@ Vec2 stepOfficer(Officer& officer, const OfficerView& view, const Trail& trail,
     officer.lookIn = officer.lookIn > 0 ? officer.lookIn - 1 : kOfficerLookSteps - 1;
     watchDriver(officer, view.orders);
     if (officer.state != OfficerState::Return) {
-        rememberWay(officer, view.position);
+        rememberWay(officer, view.position, solids);
     }
     if (lieDown(officer, view.knocked)) {
         return {};
     }
     decide(officer, view);
-    if (isStuck(officer, view.position)) {
+    if (giveUpIfStuck(officer, view.position)) {
         return {};
     }
     switch (officer.state) {

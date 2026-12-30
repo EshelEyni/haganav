@@ -1,3 +1,4 @@
+#include "core/cars.hpp"
 #include "core/collision_map.hpp"
 #include "core/map/garden_wall.hpp"
 #include "core/map/walls_and_lamps.hpp"
@@ -24,6 +25,10 @@ using namespace haganav::core;
 namespace {
 
 constexpr float kStep = 1.0F / 60.0F;
+// A crew gets out for a car slower than kMaxExitSpeed. The same car must be slow
+// enough to call an officer back.
+static_assert(kOfficerRejoinSpeed == kMaxExitSpeed);
+
 constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
 
 float distanceBetween(Vec2 a, Vec2 b) {
@@ -125,6 +130,56 @@ ChaseResult chaseAroundCorners(float playerSpeed) {
     return result;
 }
 
+// The player runs around the free end of a garden wall, `aside` from the middle
+// of the wall. Once the player is 3 m on, an officer runs after them. Once the
+// officer is next to the player, the chase is over. Returns true if the officer gets back to the
+// door. `start` moves the start, so the crumbs lie at other places around the end.
+bool comesHomeAroundWallEnd(float aside, float start) {
+    CollisionMap solids = openGround();
+    solids.addPolygon(wallOutline({.a = {0.0F, 0.0F}, .b = {0.0F, 30.0F}, .height = 1.0F}));
+    const std::vector<Vec2> way{
+        {-aside, 8.0F + start}, {-aside, -aside}, {aside, -aside}, {aside, 12.0F}};
+
+    PhysicsWorld physics;
+    addCityColliders(physics, solids);
+    const b2BodyId body = physics.addDynamicCircle(way[0], kPedestrianRadius);
+    REQUIRE(physics.setSafetyFactor(body, kPlayerSafetyFactor));
+
+    Officer officer = officerAtDoor(way[0], 0.0F, 0);
+    Trail trail;
+    Vec2 player = way[0];
+    std::size_t corner = 1;
+    float moved = 0.0F;
+    bool over = false;
+    for (int i = 0; i < 20 * 60 && !officer.gaveUp; ++i) {
+        if (corner < way.size()) {
+            const float left = distanceBetween(player, way[corner]);
+            const float stride = std::min(kRunSpeed * kStep, left);
+            player = left > stride ? lerp(player, way[corner], stride / left) : way[corner];
+            corner += left > stride ? 0 : 1;
+            moved += stride;
+        }
+        trail.add(player);
+        if (moved < 3.0F) {
+            continue;
+        }
+        const Vec2 from = physics.position(body);
+        over = over || canSee(solids, from, player, kOfficerStopDistance);
+        const OfficerView view{.position = from,
+                               .door = way[0],
+                               .orders = {.level = 1,
+                                          .phase = over ? ChasePhase::None : ChasePhase::Chase,
+                                          .place = player},
+                               .seesPlayer = canSee(solids, from, player, kOfficerGiveUpDistance)};
+        physics.setVelocity(body, stepOfficer(officer, view, trail, solids));
+        if (officer.state == OfficerState::InCar) {
+            return over;
+        }
+        physics.step(kStep);
+    }
+    return false;
+}
+
 } // namespace
 
 TEST_CASE("an officer catches a player who walks around two corners") {
@@ -139,6 +194,37 @@ TEST_CASE("a player who runs gets away, and the officer finds the way back to th
     CHECK_FALSE(result.caught);
     CHECK(result.wentBack);
     CHECK(result.end == OfficerState::InCar);
+}
+
+TEST_CASE("an officer finds the way back around the end of a garden wall") {
+    // A garden wall is thinner than the distance between two crumbs. So the next
+    // crumb can lie right behind the wall, and nobody can run straight to it.
+    int starts = 0;
+    int home = 0;
+    for (const float aside : {0.5F, 0.6F, 0.7F, 0.8F}) {
+        for (int i = 0; i < 25; ++i) {
+            ++starts;
+            home += comesHomeAroundWallEnd(aside, 0.05F * static_cast<float>(i)) ? 1 : 0;
+        }
+    }
+    CHECK(home == starts);
+}
+
+TEST_CASE("an officer goes on to a crumb while the next one is behind a corner") {
+    Scene scene;
+    scene.solids.addPolygon(wallOutline({.a = {0.0F, 0.0F}, .b = {0.0F, 10.0F}, .height = 1.0F}));
+    scene.view.orders = {};
+    scene.view.door = Vec2{-0.6F, 3.0F};
+    scene.officer.wayBack = {{-0.6F, 0.3F}, {0.0F, -0.5F}};
+    scene.view.position = {0.35F, -0.3F}; // 0.4 m from the last crumb, east of the wall
+    const Vec2 around = scene.step();
+    CHECK(around.x < 0.0F);
+    CHECK(around.y < 0.0F); // still to the crumb below the wall's end
+    CHECK(scene.officer.wayBack.size() == 2U);
+
+    scene.view.position = {-0.3F, -0.5F}; // the way to the next one is free
+    CHECK(scene.step().y > 0.0F);
+    CHECK(scene.officer.wayBack.size() == 1U);
 }
 
 TEST_CASE("the same chase gives the same steps") {
@@ -178,6 +264,26 @@ TEST_CASE("an officer does not stop on the other side of a garden wall") {
     scene.view.orders.place = {0.0F, -0.5F}; // 0.95 m away, behind the wall
     scene.view.seesPlayer = false;
     CHECK(speedOf(scene.step(kOfficerLookSteps)) == doctest::Approx(kOfficerRunSpeed));
+}
+
+TEST_CASE("an officer who reached a crumb runs to the next one at once") {
+    Scene scene;
+    // The trail goes east, and then north around the end of a wall.
+    scene.solids.addPolygon(wallOutline({.a = {-9.0F, 2.0F}, .b = {4.0F, 2.0F}, .height = 1.0F}));
+    for (float x = 0.0F; x <= 5.0F; x += 1.0F) {
+        scene.trail.add({x, 0.0F});
+    }
+    for (float y = 1.0F; y <= 6.0F; y += 1.0F) {
+        scene.trail.add({5.0F, y});
+    }
+    scene.view.orders.place = {0.0F, 6.0F};
+    scene.view.seesPlayer = false;
+    scene.officer.crumb = 5U; // the corner at (5, 0)
+    scene.officer.knowsWay = true;
+    scene.officer.lookIn = kOfficerLookSteps; // their own look is far away
+    scene.view.position = {4.6F, 0.0F};
+    CHECK(scene.step().y > 0.0F); // to (5, 1), and not on to (5, 0)
+    CHECK(scene.officer.crumb == 6U);
 }
 
 TEST_CASE("each officer looks for the way in another step") {
@@ -270,6 +376,49 @@ TEST_CASE("an officer searches the last seen place, looks around once, and goes 
         scene.step();
         CHECK(scene.officer.state == OfficerState::Chase);
     }
+}
+
+TEST_CASE("a second search at the same place takes the full time again") {
+    Scene scene;
+    scene.view.position = {9.5F, 0.0F}; // next to the place
+    scene.view.orders.phase = ChasePhase::Search;
+    scene.step(kOfficerSearchSteps - 1);
+    scene.view.orders.phase = ChasePhase::Chase; // the police see the player for a moment
+    scene.step();
+    scene.view.orders.phase = ChasePhase::Search;
+    scene.step(kOfficerSearchSteps - 1);
+    CHECK(scene.officer.state == OfficerState::Search);
+    scene.step();
+    CHECK(scene.officer.state == OfficerState::Return);
+}
+
+TEST_CASE("an officer searches behind a garden wall, and not in front of it") {
+    Scene scene;
+    scene.solids.addPolygon(wallOutline({.a = {-5.0F, 0.0F}, .b = {5.0F, 0.0F}, .height = 1.0F}));
+    // The player went around the east end of the wall, and was last seen behind it.
+    for (float x = 0.0F; x < 6.0F; x += 1.0F) {
+        scene.trail.add({x, 0.5F});
+    }
+    for (float x = 6.0F; x >= 0.0F; x -= 1.0F) {
+        scene.trail.add({x, -0.5F});
+    }
+    scene.view.position = {0.0F, 0.45F}; // 0.95 m from the place, but in front of the wall
+    scene.view.orders.phase = ChasePhase::Search;
+    scene.view.orders.place = {0.0F, -0.5F};
+    scene.view.seesPlayer = false;
+    scene.run(1);
+    CHECK(scene.officer.searchSteps == 0);
+    // There is no body here, so nothing would stop them at the wall. They have to
+    // go around its end on their own.
+    float east = 0.0F;
+    for (int i = 0; i < 2 * 60; ++i) {
+        scene.run(1);
+        east = std::max(east, scene.view.position.x);
+    }
+    CHECK(east > 5.0F);
+    CHECK(scene.officer.state == OfficerState::Search);
+    CHECK(scene.officer.searchSteps > 0);
+    CHECK(scene.view.position.y < 0.0F);
 }
 
 TEST_CASE("in a search, an officer does not know whether they see the player") {
@@ -489,6 +638,21 @@ TEST_CASE("a knocked officer lies as long as a pedestrian, and goes on") {
     scene.step();
     CHECK(scene.officer.state == after);
     CHECK(downAmount(scene.officer) == 0.0F);
+}
+
+TEST_CASE("a knocked officer who had given up tries the way back again") {
+    Scene scene;
+    scene.view.position = {3.0F, 0.0F}; // the body never moves
+    scene.view.orders = {};
+    scene.step(kOfficerStuckSteps + 1);
+    REQUIRE(scene.officer.gaveUp);
+    scene.view.knocked = true;
+    scene.step();
+    scene.view.knocked = false;
+    scene.step(static_cast<int>(std::lround((kDownSeconds + kGetUpSeconds) * 60.0F)));
+    CHECK(scene.officer.state == OfficerState::Return);
+    CHECK_FALSE(scene.officer.gaveUp);
+    CHECK(speedOf(scene.step()) > 0.0F);
 }
 
 TEST_CASE("a second knock while getting up starts at the same height") {

@@ -60,6 +60,7 @@ inline constexpr float kOfficerGiveUpSpeed = 5.0F; // meters per second
 inline constexpr int kOfficerGiveUpSteps = kSimHz;
 // On the way back, they turn round again only for a driver slower than this.
 // It is the speed at which a crew gets out of the car, too (kMaxExitSpeed).
+// A test checks that the two stay equal.
 inline constexpr float kOfficerRejoinSpeed = 2.0F; // meters per second
 
 // An officer this close to the door gets in.
@@ -70,8 +71,13 @@ inline constexpr float kOfficerDoorReach = 1.2F; // meters
 inline constexpr float kOfficerHeadway = 1.0F; // meters
 inline constexpr int kOfficerStuckSteps = 3 * kSimHz;
 
-// They remember this many crumbs of their way back, one for each meter.
+// They remember this many crumbs of their way back: about one for each meter,
+// and a few more around corners.
 inline constexpr std::size_t kMaxWayBack = 256;
+// On the way back, an officer this close to a crumb is right on it. One step is
+// 14 cm long. So a smaller value than half of that could be stepped over.
+inline constexpr float kOnCrumb = 0.1F; // meters
+static_assert(kOnCrumb > kOfficerRunSpeed * static_cast<float>(kSimStepSeconds) / 2.0F);
 
 // --- The officer ----------------------------------------------------------------
 
