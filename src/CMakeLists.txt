@@ -84,6 +84,7 @@ add_library(haganav_core STATIC
     core/walk_cycle.cpp
     core/world.cpp
     core/world_combat.cpp
+    core/world_police.cpp
 )
 target_include_directories(haganav_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(haganav_core PUBLIC box2d)

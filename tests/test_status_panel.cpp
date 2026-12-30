@@ -1,4 +1,5 @@
 #include "core/car.hpp"
+#include "core/combat/armor.hpp"
 #include "core/combat/cash.hpp"
 #include "core/combat/health.hpp"
 #include "core/combat/weapon.hpp"
@@ -17,6 +18,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <limits>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -46,6 +48,23 @@ Wallet walletWith(int cash) {
 bool inside(const HudBox& inner, const HudBox& outer) {
     return inner.x >= outer.x && inner.y >= outer.y && inner.right() <= outer.right() + 0.001F &&
            inner.bottom() <= outer.bottom() + 0.001F;
+}
+
+bool apart(const HudBox& a, const HudBox& b) {
+    return a.right() < b.x || b.right() < a.x || a.bottom() < b.y || b.bottom() < a.y;
+}
+
+// Every mix of the rows that come and go.
+std::vector<PanelRows> allRowMixes() {
+    std::vector<PanelRows> mixes;
+    for (const bool chase : {false, true}) {
+        for (const bool armor : {false, true}) {
+            for (const bool ammo : {false, true}) {
+                mixes.push_back({.chase = chase, .armor = armor, .ammo = ammo});
+            }
+        }
+    }
+    return mixes;
 }
 
 } // namespace
@@ -110,7 +129,33 @@ TEST_CASE("when a pack does not fit, the line says so, with cash or without") {
     CHECK_FALSE(weaponSpotLine(walletWith(kStartCash), justFits) == full);
 }
 
+TEST_CASE("below full armor, the second line sells armor for 150 shekels") {
+    const std::string line = armorSpotLine(walletWith(kArmorPrice), Armor{});
+    CHECK(line == "₪ 150-" + drawn(U"ב") + " " + drawn(U"מגן") + " " + drawn(U"אפוד") + " " +
+                      drawn(U"לקניית") + " V " + drawn(U"לחצו"));
+    CHECK(labelFontCanDraw(line));
+    // One missing point is enough.
+    CHECK(armorSpotLine(walletWith(kArmorPrice), Armor{.points = kMaxArmor - 1.0F}) == line);
+}
+
+TEST_CASE("with too little cash for armor, the second line says so and names the price") {
+    const std::string line = armorSpotLine(walletWith(kArmorPrice - 1), Armor{.points = 40.0F});
+    CHECK(line == "₪ 150 " + drawn(U"עולה") + " " + drawn(U"מגן") + " " + drawn(U"אפוד") + " :" +
+                      drawn(U"מזומן") + " " + drawn(U"מספיק") + " " + drawn(U"אין"));
+    CHECK(labelFontCanDraw(line));
+}
+
+TEST_CASE("with full armor, the second line says so, with cash or without") {
+    const std::string full = drawn(U"מלא") + " " + drawn(U"כבר") + " " + drawn(U"השריון");
+    const Armor armor{.points = kMaxArmor};
+    CHECK(armorSpotLine(walletWith(kStartCash), armor) == full);
+    CHECK(armorSpotLine(walletWith(0), armor) == full);
+    CHECK(labelFontCanDraw(full));
+}
+
 TEST_CASE("the labels of the panel can be drawn") {
+    CHECK(toVisualOrder(kArmorLabel) == drawn(U"שריון"));
+    CHECK(labelFontCanDraw(toVisualOrder(kArmorLabel)));
     CHECK(toVisualOrder(kHealthLabel) == drawn(U"חיים"));
     CHECK(toVisualOrder(kAmmoLabel) == drawn(U"תחמושת"));
     CHECK(labelFontCanDraw(toVisualOrder(kHealthLabel)));
@@ -131,6 +176,25 @@ TEST_CASE("the ammo row and the aim mark come with the gun") {
     CHECK(after.ammo == "0");
     CHECK(after.aimMark);
     CHECK(after.litSegments == 1);
+}
+
+TEST_CASE("the armor row shows only with armor above 0") {
+    World world(sampleMap());
+    CHECK_FALSE(playerStatus(world).armorSegments);
+    CHECK_FALSE(panelRows(playerStatus(world)).armor);
+
+    world.setArmor({.points = 0.5F}); // nearly gone, but still there
+    CHECK(playerStatus(world).armorSegments == 1);
+    CHECK(panelRows(playerStatus(world)).armor);
+    CHECK_FALSE(panelRows(playerStatus(world)).ammo);
+
+    world.setArmor({.points = kMaxArmor});
+    CHECK(playerStatus(world).armorSegments == kHealthSegments);
+    CHECK(playerStatus(world).litSegments == kHealthSegments); // the health has its own bar
+
+    world.giveWeapon(0);
+    CHECK(panelRows(playerStatus(world)).armor);
+    CHECK(panelRows(playerStatus(world)).ammo);
 }
 
 TEST_CASE("the aim mark hides where the gun cannot fire") {
@@ -157,97 +221,158 @@ TEST_CASE("the aim mark hides where the gun cannot fire") {
     CHECK(playerStatus(world).ammo == "60"); // the gun is still theirs
 }
 
-TEST_CASE("the line shows at a weapon spot, and follows what the player buys") {
+TEST_CASE("both lines show at a weapon spot, and follow what the player buys") {
     World world(sampleMap());
     REQUIRE_FALSE(world.weaponSpots().empty());
     const Vec2 spot = world.weaponSpots()[0];
     world.placePlayer({spot.x + kBuyReach + 0.1F, spot.y});
-    CHECK_FALSE(playerStatus(world).spotLine);
+    CHECK_FALSE(playerStatus(world).spotLines);
 
     world.placePlayer(spot);
-    CHECK(playerStatus(world).spotLine == weaponSpotLine(walletWith(kStartCash), Weapon{}));
-    // To show the line is not to buy.
+    std::optional<SpotLines> lines = playerStatus(world).spotLines;
+    REQUIRE(lines);
+    CHECK(lines->weapon == weaponSpotLine(walletWith(kStartCash), Weapon{}));
+    CHECK(lines->armor == armorSpotLine(walletWith(kStartCash), Armor{}));
+    // To show the lines is not to buy.
     CHECK(world.cash() == kStartCash);
     CHECK_FALSE(world.weapon().hasGun);
+    CHECK(world.armor().points == 0.0F);
 
+    // The armor leaves 50 shekels. So both lines change: the armor is full, and
+    // the gun costs too much now.
     InputState buy;
-    buy.buy = true;
+    buy.buyArmor = true;
     world.update(buy);
-    CHECK(playerStatus(world).cash == "₪ 100");
-    CHECK(playerStatus(world).spotLine == weaponSpotLine(walletWith(100), world.weapon()));
+    CHECK(playerStatus(world).cash == "₪ 50");
+    lines = playerStatus(world).spotLines;
+    REQUIRE(lines);
+    CHECK(lines->weapon == weaponSpotLine(walletWith(50), Weapon{}));
+    CHECK(lines->armor == armorSpotLine(walletWith(50), Armor{.points = kMaxArmor}));
 
-    // The buy key does nothing in these two, so the line offers nothing.
+    // The buy keys do nothing in these two, so the lines offer nothing.
     world.setFreeCamera(true);
-    CHECK_FALSE(playerStatus(world).spotLine);
+    CHECK_FALSE(playerStatus(world).spotLines);
     world.setFreeCamera(false);
     world.setPlayerDownSteps(0);
-    CHECK_FALSE(playerStatus(world).spotLine);
+    CHECK_FALSE(playerStatus(world).spotLines);
 }
 
 TEST_CASE("every part of the status panel is inside it, and none overlap") {
-    for (const bool withAmmo : {false, true}) {
-        CAPTURE(withAmmo);
-        const StatusPanelLayout layout = layoutStatusPanel(withAmmo);
-        std::vector<HudBox> parts(layout.segments.begin(), layout.segments.end());
-        parts.push_back(layout.healthLabel);
-        REQUIRE(layout.ammo.has_value() == withAmmo);
+    for (const PanelRows rows : allRowMixes()) {
+        CAPTURE(rows.chase);
+        CAPTURE(rows.armor);
+        CAPTURE(rows.ammo);
+        const StatusPanelLayout layout = layoutStatusPanel(rows);
+        REQUIRE(layout.chase.has_value() == rows.chase);
+        REQUIRE(layout.armor.has_value() == rows.armor);
+        REQUIRE(layout.ammo.has_value() == rows.ammo);
+
+        // From top to bottom, but the segments of a bar are side by side.
+        std::vector<HudBox> parts;
+        const auto addBar = [&parts](const BarRow& row) {
+            parts.push_back(row.label);
+            parts.insert(parts.end(), row.segments.begin(), row.segments.end());
+        };
+        if (layout.chase) {
+            parts.push_back(*layout.chase);
+        }
+        addBar(layout.health);
+        if (layout.armor) {
+            addBar(*layout.armor);
+        }
         if (layout.ammo) {
             parts.push_back(*layout.ammo);
         }
         for (std::size_t i = 0; i < parts.size(); ++i) {
             CAPTURE(i);
             CHECK(parts[i].width > 0.0F);
+            CHECK(parts[i].height > 0.0F);
             CHECK(inside(parts[i], layout.panel));
             for (std::size_t k = i + 1; k < parts.size(); ++k) {
-                const bool apart = parts[i].right() < parts[k].x || parts[k].right() < parts[i].x ||
-                                   parts[i].bottom() < parts[k].y || parts[k].bottom() < parts[i].y;
-                CHECK(apart);
+                CHECK(apart(parts[i], parts[k]));
+                CHECK(parts[i].y <= parts[k].y); // so the rows are in the right order
             }
         }
     }
 }
 
-TEST_CASE("the ammo row goes under the health bar, and the panel grows upward") {
-    const StatusPanelLayout without = layoutStatusPanel(false);
-    const StatusPanelLayout with = layoutStatusPanel(true);
-    REQUIRE(with.ammo);
-    CHECK(with.ammo->y > with.segments[0].bottom());
-    CHECK(with.panel.bottom() == doctest::Approx(without.panel.bottom()));
-    CHECK(with.panel.bottom() < kHudDesignHeight);
-    CHECK(with.panel.y < without.panel.y);
+TEST_CASE("each new row makes the panel grow upward, and the bottom edge stays") {
+    const HudBox smallest = layoutStatusPanel({}).panel;
+    CHECK(smallest.bottom() < kHudDesignHeight);
+    for (const PanelRows rows : allRowMixes()) {
+        CAPTURE(rows.chase);
+        CAPTURE(rows.armor);
+        CAPTURE(rows.ammo);
+        const HudBox panel = layoutStatusPanel(rows).panel;
+        CHECK(panel.x == smallest.x);
+        CHECK(panel.width == smallest.width);
+        CHECK(panel.bottom() == doctest::Approx(smallest.bottom()));
+        if (!rows.chase) {
+            CHECK(
+                layoutStatusPanel({.chase = true, .armor = rows.armor, .ammo = rows.ammo}).panel.y <
+                panel.y);
+        }
+        if (!rows.armor) {
+            CHECK(
+                layoutStatusPanel({.chase = rows.chase, .armor = true, .ammo = rows.ammo}).panel.y <
+                panel.y);
+        }
+        if (!rows.ammo) {
+            CHECK(layoutStatusPanel({.chase = rows.chase, .armor = rows.armor, .ammo = true})
+                      .panel.y < panel.y);
+        }
+    }
 }
 
-TEST_CASE("the line at a weapon spot keeps clear of both bottom corners") {
-    constexpr float kLineWidth = 330.0F;
-    const HudBox panel = layoutStatusPanel(true).panel;
+TEST_CASE("the lines at a weapon spot keep clear of each other and of both bottom corners") {
     // A box for the minimap, in the right corner of a window this wide.
     const auto minimapIn = [](float windowWidth) {
         return HudBox{.x = windowWidth - 199.0F, .y = 601.0F, .width = 181.0F, .height = 181.0F};
     };
-    const auto apart = [](const HudBox& a, const HudBox& b) {
-        return a.right() < b.x || b.right() < a.x || a.bottom() < b.y || b.bottom() < a.y;
-    };
-    // The normal window, 1280 x 800. The line is at the bottom, above the credit.
-    const HudBox normal = placeSpotLine(1280.0F, kLineWidth, std::array{panel, minimapIn(1280.0F)});
-    CHECK(normal.x == doctest::Approx((1280.0F - kLineWidth) / 2.0F));
-    CHECK(normal.bottom() == doctest::Approx(kHudDesignHeight - kSpotLineRise));
+    // The widths of the two texts. Either line can be the longer one.
+    for (const std::array<float, 2> widths : {std::array{330.0F, 250.0F}, {120.0F, 300.0F}}) {
+        CAPTURE(widths[0]);
+        // 800 x 1200 is 533 design pixels wide. Then the panel covers a part of both corners.
+        for (const float windowWidth : {1280.0F, 1000.0F, 900.0F, 800.0F, 533.0F}) {
+            CAPTURE(windowWidth);
+            const HudBox minimap = minimapIn(windowWidth);
+            for (const PanelRows rows : allRowMixes()) {
+                CAPTURE(rows.chase);
+                CAPTURE(rows.armor);
+                CAPTURE(rows.ammo);
+                const HudBox status = layoutStatusPanel(rows).panel;
+                const SpotLinesLayout layout =
+                    placeSpotLines(windowWidth, widths, std::array{status, minimap});
+                CHECK(apart(layout.panel, status));
+                CHECK(apart(layout.panel, minimap));
+                CHECK(layout.panel.y > kHudDesignHeight / 2.0F); // still in the lower half
+                // The map credit is in the lowest kSpotLinesRise pixels.
+                CHECK(layout.panel.bottom() <= kHudDesignHeight - kSpotLinesRise + 0.001F);
 
-    // 800 x 1200 is 533 design pixels wide. Then it covers a part of both.
-    for (const float windowWidth : {1280.0F, 1000.0F, 900.0F, 800.0F, 533.0F}) {
-        CAPTURE(windowWidth);
-        const HudBox minimap = minimapIn(windowWidth);
-        const HudBox line = placeSpotLine(windowWidth, kLineWidth, std::array{panel, minimap});
-        CHECK(line.width == kLineWidth);
-        CHECK(line.height == kSpotLineHeight);
-        CHECK(line.x == doctest::Approx((windowWidth - kLineWidth) / 2.0F));
-        CHECK(apart(line, panel));
-        CHECK(apart(line, minimap));
-        CHECK(line.y > kHudDesignHeight / 2.0F); // still in the lower half
+                CHECK(layout.lines[0].bottom() < layout.lines[1].y);
+                for (std::size_t i = 0; i < layout.lines.size(); ++i) {
+                    CAPTURE(i);
+                    CHECK(inside(layout.lines.at(i), layout.panel));
+                    CHECK(layout.lines.at(i).width == widths.at(i));
+                    CHECK(layout.lines.at(i).height == kSpotLineHeight);
+                    CHECK(layout.lines.at(i).x ==
+                          doctest::Approx((windowWidth - widths.at(i)) / 2.0F));
+                }
+            }
+        }
     }
-    // It goes no higher than it must: above the panel alone, if it only meets that.
-    const HudBox abovePanel = placeSpotLine(900.0F, kLineWidth, std::array{panel});
-    CHECK(abovePanel.bottom() < panel.y);
-    CHECK(abovePanel.bottom() > panel.y - 20.0F);
+}
+
+TEST_CASE("the lines at a weapon spot go no higher than they must") {
+    constexpr std::array<float, 2> kWidths{330.0F, 250.0F};
+    const HudBox status = layoutStatusPanel({.armor = true, .ammo = true}).panel;
+    // The normal window, 1280 x 800. There is room beside the status panel.
+    const HudBox wide = placeSpotLines(1280.0F, kWidths, std::array{status}).panel;
+    CHECK(wide.bottom() == doctest::Approx(kHudDesignHeight - kSpotLinesRise));
+    // A narrow one: just above the status panel.
+    const HudBox narrow = placeSpotLines(900.0F, kWidths, std::array{status}).panel;
+    CHECK(narrow.bottom() < status.y);
+    CHECK(narrow.bottom() > status.y - 20.0F);
 }
 
 TEST_CASE("the big cash font has every character of every amount") {

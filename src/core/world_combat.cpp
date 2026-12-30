@@ -18,6 +18,7 @@
 #include "core/people/pedestrian_size.hpp"
 #include "core/physics_world.hpp"
 #include "core/player.hpp"
+#include "core/police/crime.hpp"
 #include "core/spawn.hpp"
 #include "core/spawn_ring.hpp"
 #include "core/world.hpp"
@@ -145,12 +146,14 @@ void World::fireShot(Vec2 direction) {
     const Vec2 from = playerPosition_;
     Shot shot{.from = from,
               .to = {from.x + (direction.x * kSmgRange), from.y + (direction.y * kSmgRange)}};
+    bool firstBullet = false; // it hit a person who had full health
     if (const std::optional<RayHit> hit = physics_.castRay(shot.from, shot.to)) {
         shot.to = hit->point;
         const std::optional<std::size_t> person =
             pedestrians_ ? pedestrians_->indexOf(hit->body) : std::nullopt;
         if (person) {
             shot.target = ShotTarget::Person;
+            firstBullet = pedestrians_->health(*person).points >= kMaxHealth;
             pedestrians_->harm(*person, kBulletDamage, HarmedBy::Player);
             ++peopleHit_;
         } else if (cars_.indexOf(hit->body)) {
@@ -172,6 +175,11 @@ void World::fireShot(Vec2 direction) {
     }
     lastShotTick_ = tick_;
     ++shotsFired_;
+    noteCrime(CrimeKind::Shooting);
+    // The next bullets in the same person are part of the same crime.
+    if (firstBullet) {
+        noteCrime(CrimeKind::HurtPerson);
+    }
 }
 
 void World::harmPlayer(float damage) {
@@ -263,6 +271,7 @@ void World::removeDead() {
     if (!pedestrians_ || !solids_) {
         return; // the test scene has no pedestrians, and no CollisionMap
     }
+    int killedByPlayer = 0;
     const auto underCar = [this](Vec2 spot) { return touchesCar(spot, kPlayerRadius); };
     for (std::size_t i = 0; i < pedestrians_->count(); ++i) {
         if (!pedestrians_->active(i) || !isOut(pedestrians_->health(i))) {
@@ -274,7 +283,14 @@ void World::removeDead() {
                                   .age = stepsFallen(pedestrians_->down(i))};
         fallen_.add(person);
         cashDrops_.add(cashSpot(person, *solids_, underCar), dropAmount(cashRandom_));
+        // Ask before kill(), which forgets the cause.
+        if (pedestrians_->killedBy(i) == HarmedBy::Player) {
+            ++killedByPlayer;
+        }
         pedestrians_->kill(physics_, i);
+    }
+    for (; killedByPlayer > 0; --killedByPlayer) {
+        noteCrime(CrimeKind::KillPerson);
     }
 }
 

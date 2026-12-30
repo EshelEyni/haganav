@@ -56,6 +56,19 @@ struct Crime {
     std::uint64_t tick = 0;         // the simulation step in which it happened
 };
 
+// --- Driving into another car ----------------------------------------------------------
+
+// The player's car hits another car. It is a crime only if both of these hold.
+// The first says that the blow was hard. It is how much the velocity of the
+// player's car changed in one step. All cars weigh the same, and they do not
+// bounce. So driving into a standing car takes only half of the speed: a car at
+// 5 m/s changes by about 2.5. With 2 here, the crime starts at a bit over 4 m/s.
+inline constexpr float kCarBlowChange = 2.0F; // meters per second
+// The second says who is to blame. It is how fast the player's car drove into
+// the other one. A car that stands still, or that is hit from behind, has 0 or
+// less here.
+inline constexpr float kCarBlowSpeed = 3.0F; // meters per second
+
 // --- Crimes that repeat -------------------------------------------------------------
 
 // The gun fires ten shots a second. If each one counted, a single burst would
