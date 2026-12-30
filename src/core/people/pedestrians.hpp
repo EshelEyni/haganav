@@ -258,6 +258,11 @@ public:
     // them farther than that inside one step (#283). For everyone else, the
     // count runs down by one step.
     void notePlayerCar(const PhysicsWorld& physics, const std::optional<PlayerCar>& playerCar);
+    // That rule for one person: how many steps of the excuse are left after
+    // this one. `left` is how many there were, and the person with this body
+    // stands at `at`. Officers use it too.
+    [[nodiscard]] static int hitExcuseLeft(int left, const PhysicsWorld& physics, b2BodyId body,
+                                           Vec2 at, const std::optional<PlayerCar>& playerCar);
 
     // Takes `damage` points of health from person `i` (see harm() in
     // health.hpp). A person with none left stays in the world until kill().

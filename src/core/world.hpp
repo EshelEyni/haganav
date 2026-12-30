@@ -23,6 +23,7 @@
 #include "core/player.hpp"
 #include "core/police/crime.hpp"
 #include "core/police/crime_log.hpp"
+#include "core/police/officers.hpp"
 #include "core/police/orders.hpp"
 #include "core/police/trail.hpp"
 #include "core/police/wanted.hpp"
@@ -35,6 +36,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace haganav::core {
@@ -174,7 +176,8 @@ struct Caller {
 // The camera follows the player, or the car the player drives. Both also
 // hold a pool of kMaxTrafficCars traffic cars, all inactive at the start.
 // In a city, the traffic turns them on and drives them. A city also holds
-// kMaxPoliceCars police cars. They are inactive, and nothing turns them on yet.
+// kMaxPoliceCars police cars, and kMaxOfficers officers to sit in them. They
+// are inactive, and nothing turns them on yet.
 class World {
 public:
     // The test scene.
@@ -347,6 +350,22 @@ public:
 
     // How many police cars are in the world now.
     [[nodiscard]] std::size_t activePoliceCount() const;
+
+    // The police officers (see Officers). Only a city has them. An officer is
+    // active while they are on foot in the street.
+    [[nodiscard]] const std::optional<Officers>& officers() const { return officers_; }
+    [[nodiscard]] std::size_t activeOfficerCount() const {
+        return officers_ ? officers_->activeCount() : 0;
+    }
+    // Puts the officer of slot `slot` on the street at `at` (see
+    // Officers::place()). Like placePlayer(), it does not check for solids.
+    // Nobody gets out of a car yet, so only tests use it.
+    void placeOfficer(std::size_t slot, Vec2 at);
+    // Break an officer: turn the body on or off, or give the controls any
+    // velocity. The game never does this. Tests use them for the checks.
+    // All three throw std::out_of_range in the test scene, and for a bad slot.
+    void setOfficerBodyOn(std::size_t slot, bool on);
+    void setOfficerControl(std::size_t slot, Vec2 velocity);
 
     // The AI traffic. Only a city has it (see Traffic).
     // How many traffic cars are in the world now.
@@ -638,12 +657,16 @@ private:
     void addPlayer(Vec2 start);
 
     // Every body that moves and can push the player, now: the test scene
-    // crate, every awake car and every active pedestrian.
+    // crate, every awake car, every active pedestrian and every officer on foot.
     [[nodiscard]] std::vector<MovingBody> movingBodies() const;
 
     // The city's pedestrians. The test scene has none, so there it throws
     // std::out_of_range, as a bad index does.
     [[nodiscard]] const Pedestrians& people() const;
+
+    // The city's officers, to change one from outside. The test scene has none,
+    // so there it throws std::out_of_range.
+    [[nodiscard]] Officers& officersInCity();
 
     // The box of the car the player drives, or std::nullopt on foot.
     [[nodiscard]] std::optional<TurnedBox> playerCarBox() const;
@@ -667,6 +690,21 @@ private:
 
     // Adds the pedestrian invariants to `broken` (see checkInvariants()).
     void checkPedestrians(std::vector<std::string>& broken) const;
+
+    // The same for the officers on foot.
+    void checkOfficers(std::vector<std::string>& broken) const;
+
+    // A person on the street, for checkCarsSinkInto(): the number of their
+    // slot, and whether the player's car just hit them.
+    struct PersonOnStreet {
+        std::size_t slot = 0;
+        Vec2 at;
+        bool hitByPlayer = false;
+    };
+    // Reports every one of `people` whom a car sinks into, with the excuse of
+    // kPlayerHitExcuseSteps. `who` is their name in the message.
+    void checkCarsSinkInto(std::string_view who, std::span<const PersonOnStreet> people,
+                           std::vector<std::string>& broken) const;
 
     // Adds the gun's invariants to `broken` (see checkInvariants()).
     void checkGun(std::vector<std::string>& broken) const;
@@ -698,8 +736,10 @@ private:
     void getOut(std::size_t car);
 
     // True if a player who stands at `p` would have less than kSpawnMargin of
-    // room to a solid, a car or a pedestrian.
+    // room to a solid, a car or a person.
     [[nodiscard]] bool spotTaken(Vec2 p) const;
+    // True if a circle touches a pedestrian or an officer.
+    [[nodiscard]] bool touchesPerson(Vec2 center, float radius) const;
 
     // Where the player can get out of car `i`: beside the driver's door,
     // else beside the other front door, else the free spot closest to the
@@ -726,8 +766,8 @@ private:
     // the one place that steps physics:
     // 1. Before it, every mover gets its velocity: the player on foot (from
     //    `walk` and `run`) or the player's car (from `drive`), the AI cars,
-    //    every other car, and the pedestrians. The pedestrians see the cars
-    //    with the velocities they just got.
+    //    every other car, the officers and the pedestrians. The pedestrians
+    //    see the cars with the velocities they just got.
     // 2. Box2D moves them all at once.
     // 3. After it, each one reads where it went. The pedestrians check if
     //    a car knocked one of them down or killed one. A dead person stays
@@ -735,8 +775,8 @@ private:
     //    hurtPlayer() looks at what hit the player.
     void stepMovers(Vec2 walk, bool run, DriveInput drive);
 
-    // Right after the physics step: stops each car at the pedestrians and at
-    // the player on foot, where Box2D missed them (see Cars::stopAtPeople()).
+    // Right after the physics step: stops each car at everyone on foot, where
+    // Box2D missed them (see Cars::stopAtPeople()).
     void stopCarsAtPeople();
 
     // The AI traffic, before the physics step: AI cars leave and appear
@@ -751,6 +791,11 @@ private:
     // and its velocity and turn rate.
     [[nodiscard]] std::vector<CarView> viewCars(std::span<const std::size_t> moving) const;
 
+    // The officers on foot, before the physics step: each one's brain sets
+    // their velocity. limitPeople() may then slow it. Does nothing in the test
+    // scene.
+    void moveOfficers();
+
     // The pedestrians, before the physics step: people leave and appear
     // around the camera focus, and each one's brain sets their velocity.
     // `cars` are the cars that move in this step. Does nothing in the test
@@ -760,8 +805,9 @@ private:
     // The limit that keeps people on foot from pushing a car, for one step
     // (Cars::limitApproaches()). The pedestrians call it once their brains
     // have chosen. It slows velocities[k], for the person at centers[k].
-    // The player on foot takes part too (#239), so it may also slow the
-    // velocity that controlPlayer() gave the player's body.
+    // The player on foot takes part too (#239), and so do the officers. So it
+    // may also slow the velocities that controlPlayer() and moveOfficers()
+    // gave their bodies.
     void limitPeople(std::span<const Vec2> centers, std::span<Vec2> velocities);
 
     // The player on foot, before the physics step: the controls set the
@@ -840,8 +886,8 @@ private:
     void stepChase(std::uint64_t lastNews);
     void growTrail();
     [[nodiscard]] PoliceOrders makeOrders() const;
-    // The police forget the player: no chase, no calls, no trail, no orders.
-    // For a player who wakes up somewhere else.
+    // The police forget the player: no chase, no calls, no trail, no orders,
+    // and no officer on the street. For a player who wakes up somewhere else.
     void clearWanted();
 
     // After the last thing in a step that can hurt anyone: each person with
@@ -936,10 +982,11 @@ private:
     // The car the player drives. Its body is in cars_, so this is only its
     // index there.
     std::optional<std::size_t> playerCar_;
-    // Only a city has AI traffic and pedestrians. The test scene leaves
-    // both empty.
+    // Only a city has AI traffic, pedestrians and officers. The test scene
+    // leaves all three empty.
     std::optional<Traffic> traffic_;
     std::optional<Pedestrians> pedestrians_;
+    std::optional<Officers> officers_;
     Vec2 areaMin_{-kTestAreaHalfSize, -kTestAreaHalfSize};
     Vec2 areaMax_{kTestAreaHalfSize, kTestAreaHalfSize};
     std::uint64_t tick_ = 0;

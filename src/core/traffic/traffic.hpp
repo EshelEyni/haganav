@@ -438,7 +438,7 @@ struct TrafficPerson {
     Vec2 position;
     Vec2 velocity; // meters per second
     float radius = 0.0F;
-    // True for a pedestrian whom the moving player's car touched in the
+    // True for a person whom the moving player's car touched in the
     // last kPlayerHitExcuseSteps steps (Pedestrians::hitByPlayer()). The
     // player may have thrown them into an AI car (see kCrashExcuseSteps).
     bool hitByPlayer = false;
@@ -453,7 +453,7 @@ struct TrafficSurroundings {
     TrafficPerson player;
     // The car the player drives, or std::nullopt on foot.
     std::optional<std::size_t> playerCar;
-    // Every active pedestrian.
+    // Everyone else on foot: every active pedestrian, and every officer.
     std::vector<TrafficPerson> pedestrians;
     // The police cars that a chase drives now, as indices in Cars. Such a car
     // has no agent (see Traffic::release()). Without this list, the traffic
