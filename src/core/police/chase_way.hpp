@@ -130,6 +130,10 @@ private:
 // 0 for NaN.
 [[nodiscard]] float stopShortCap(float distance);
 
+// The point on the way that a car at `station` steers for. A faster car looks
+// farther ahead. `speed` is the forward speed. Both must be finite.
+[[nodiscard]] Vec2 steeringPoint(const ChaseWay& way, float station, float speed);
+
 // The wheel for a car that drives forward along the way, from -1 (left) to +1
 // (right), as in DriveInput::steer. `position` is the car's center, and
 // `station` is its place on the way (see ChaseWay::project()).

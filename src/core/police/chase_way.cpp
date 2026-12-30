@@ -149,15 +149,18 @@ float stopShortCap(float distance) {
     return std::min(kCarTopSpeed, std::sqrt(2.0F * kStopShortBrake * (distance - kStopShort)));
 }
 
+Vec2 steeringPoint(const ChaseWay& way, float station, float speed) {
+    return way.at(station + std::clamp(kChaseLookAheadBase + (kChaseLookAheadPerSpeed * speed),
+                                       kChaseMinLookAhead, kChaseMaxLookAhead));
+}
+
 float steerAlong(const ChaseWay& way, float station, Vec2 position, const CarMotion& motion) {
     if (way.points().empty() || !std::isfinite(station) || !isFinite(position) ||
         !isFinite(motion.velocity) || !std::isfinite(motion.heading)) {
         return 0.0F;
     }
     const float speed = forwardSpeed(motion.velocity, motion.heading);
-    const float lookAhead = std::clamp(kChaseLookAheadBase + (kChaseLookAheadPerSpeed * speed),
-                                       kChaseMinLookAhead, kChaseMaxLookAhead);
-    const Vec2 toGoal = sub(way.at(station + lookAhead), position);
+    const Vec2 toGoal = sub(steeringPoint(way, station, speed), position);
     const Vec2 nose{std::cos(motion.heading), std::sin(motion.heading)};
     const float ahead = dot(toGoal, nose);
     const float left = dot(toGoal, leftOf(nose));
