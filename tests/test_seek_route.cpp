@@ -105,7 +105,7 @@ std::optional<std::size_t> runSeek(World& world) {
 
 TEST_CASE("the seek heads for the car when the straight way is free") {
     World world(farStreetCity());
-    REQUIRE(world.carCount() > kMaxTrafficCars); // the street has parked cars
+    REQUIRE(world.parkedCarCount() > 0); // the street has parked cars
     const Vec2 car{30.0F, 40.0F};
     world.placeCar(0, car, 0.0F);
     const std::optional<Vec2> point = nextSeekPoint(world, {0.0F, 0.0F});
@@ -233,7 +233,7 @@ TEST_CASE("an AI car blocks the seek only while it stands still") {
     const Vec2 car{0.0F, 20.0F};
     world.placeCar(0, car, 0.0F);
     // An AI car across the way, halfway to the parked car.
-    const std::size_t ai = world.carCount() - kMaxTrafficCars;
+    const std::size_t ai = world.parkedCarCount(); // the first traffic car
     world.activateCar(ai, {0.0F, 10.0F}, 0.0F, 5);
     const std::optional<Vec2> around = nextSeekPoint(world, {0.0F, 0.0F});
     REQUIRE(around);
@@ -250,12 +250,60 @@ TEST_CASE("an AI car blocks the seek only while it stands still") {
     CHECK(straight->y == doctest::Approx(car.y));
 }
 
+TEST_CASE("the seek never runs to a police car, active or not") {
+    const std::size_t police = World(farStreetCity()).parkedCarCount() + kMaxTrafficCars;
+    const Vec2 near{10.0F, 0.0F};
+    const Vec2 start{0.0F, 0.0F};
+    const auto addPolice = [&](World& world, bool active) {
+        REQUIRE(world.carIsPolice(police));
+        if (active) {
+            world.activateCar(police, near, kNorth, 5);
+        } else {
+            world.placeCar(police, near, kNorth);
+        }
+    };
+    for (const bool active : {true, false}) {
+        CAPTURE(active);
+        World world(farStreetCity());
+        addPolice(world, active);
+        // With no parked car in reach, there is nothing to run to.
+        CHECK_FALSE(nextSeekPoint(world, start));
+        // A parked car farther away is the goal.
+        world.placeCar(0, {0.0F, 20.0F}, 0.0F);
+        const std::optional<Vec2> point = nextSeekPoint(world, start);
+        REQUIRE(point);
+        CHECK(point->x == 0.0F);
+        CHECK(point->y == 20.0F);
+
+        // In a closed yard, the script runs straight at the nearest parked
+        // car (see nearestCar() in headless.cpp).
+        World closed(farStreetCity(yardWalls(start, 0.0F, 0.0F)));
+        addPolice(closed, active);
+        closed.placeCar(0, {30.0F, 40.0F}, 0.0F);
+        closed.placePlayer(start);
+        const InputState input = scriptedInput(kScriptOnFootFrames + 1, closed);
+        CHECK(input.move.x == doctest::Approx(0.6F)); // 30 of 50 m
+        CHECK(input.move.y == doctest::Approx(0.8F)); // 40 of 50 m
+    }
+}
+
+TEST_CASE("a police car that stands still blocks the seek") {
+    World world(farStreetCity());
+    world.placeCar(0, {0.0F, 20.0F}, 0.0F);
+    const std::size_t police = world.parkedCarCount() + kMaxTrafficCars;
+    REQUIRE(world.carIsPolice(police));
+    world.activateCar(police, {0.0F, 10.0F}, 0.0F, 5);
+    const std::optional<Vec2> around = nextSeekPoint(world, {0.0F, 0.0F});
+    REQUIRE(around);
+    CHECK(std::abs(around->x) > kCarHalfSize.x); // past one of its ends
+}
+
 TEST_CASE("the seek takes the car with the shorter way, not the nearer one") {
     // Car 0 is nearer, but a long building stands in between. Car 1 is
     // farther, and its way is free.
     World world(
         farStreetCity({{{-60.0F, 10.0F}, {60.0F, 10.0F}, {60.0F, 14.0F}, {-60.0F, 14.0F}}}));
-    REQUIRE(world.carCount() > kMaxTrafficCars + 1);
+    REQUIRE(world.parkedCarCount() > 1);
     world.placeCar(0, {0.0F, 18.0F}, 0.0F);
     world.placeCar(1, {0.0F, -50.0F}, 0.0F);
     const std::optional<Vec2> point = nextSeekPoint(world, {0.0F, 0.0F});

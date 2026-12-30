@@ -73,8 +73,8 @@ InputState onFootInput(std::uint64_t frame, std::uint64_t t) {
 // world has none. It compares squared distances: they rank the cars the same
 // way, and they need no square root. When two cars are equally close, the
 // lower index wins, so the answer is always the same.
-// It skips every traffic car. E ignores an active one, because its AI
-// drives it, and an inactive one is not in the world at all.
+// It skips every traffic car and every police car. E ignores an active one,
+// and an inactive one is not in the world at all.
 std::optional<std::size_t> nearestCar(const World& world, Vec2 point) {
     std::optional<std::size_t> best;
     float bestSquared = 0.0F;
@@ -83,9 +83,9 @@ std::optional<std::size_t> nearestCar(const World& world, Vec2 point) {
         const float dx = car.x - point.x;
         const float dy = car.y - point.y;
         const float squared = (dx * dx) + (dy * dy);
-        // The traffic test comes last, so it runs only for a car that would
-        // be the best so far. Most cars never get that far.
-        if ((!best || squared < bestSquared) && !world.carIsTraffic(i)) {
+        // The test for a parked car comes last, so it runs only for a car
+        // that would be the best so far. Most cars never get that far.
+        if ((!best || squared < bestSquared) && world.carIsParked(i)) {
             best = i;
             bestSquared = squared;
         }

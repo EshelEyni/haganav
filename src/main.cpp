@@ -130,9 +130,9 @@ int run(int argc, char** argv) {
     std::optional<core::World> world;
     if (map) {
         world.emplace(*map, props);
-        // Every world also holds the kMaxTrafficCars traffic cars, after
-        // the parked ones. They are not parked, so they are not counted.
-        std::cerr << "placed " << world->carCount() - core::kMaxTrafficCars << " parked cars\n";
+        // carCount() would also count the traffic cars and the police cars
+        // that wait in their pools.
+        std::cerr << "placed " << world->parkedCarCount() << " parked cars\n";
     } else {
         world.emplace();
     }

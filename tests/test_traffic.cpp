@@ -574,7 +574,7 @@ TEST_CASE("among AI cars, the headless seek still steals a parked car") {
     }
     CHECK(world.activeTrafficCount() == kMaxTrafficCars);
     REQUIRE(stolen);
-    CHECK_FALSE(world.carIsTraffic(*stolen));
+    CHECK(world.carIsParked(*stolen));
 }
 
 // --- Gap keeping (#197) -----------------------------------------------------------
@@ -719,7 +719,7 @@ float bumperGap(const World& world, const LoneCar& lone, std::size_t other) {
 std::size_t spareParkedCar(const World& world, const LoneCar& lone) {
     std::optional<std::size_t> spare;
     for (std::size_t i = 0; i < world.carCount(); ++i) {
-        if (!world.carIsTraffic(i) &&
+        if (world.carIsParked(i) &&
             (!spare || distanceBetween(world.carPosition(i), lone.start) >
                            distanceBetween(world.carPosition(*spare), lone.start))) {
             spare = i;
@@ -849,7 +849,7 @@ TEST_CASE("an AI car passes the cars parked at the curb at its speed limit") {
     int passed = 0;
     for (std::size_t i = 0; i < world.carCount(); ++i) {
         const Vec2 at = world.carPosition(i);
-        if (!world.carIsTraffic(i) && std::abs(rightOfLane(lone, at) - kParkedRight) < 0.1F &&
+        if (world.carIsParked(i) && std::abs(rightOfLane(lone, at) - kParkedRight) < 0.1F &&
             alongLane(lone, at) > 0.0F && alongLane(lone, at) < driven) {
             ++passed;
         }
@@ -1093,7 +1093,7 @@ namespace {
 std::size_t getInCarOffStreet(World& world) {
     std::optional<std::size_t> parked;
     for (std::size_t i = 0; i < world.carCount() && !parked; ++i) {
-        if (!world.carIsTraffic(i)) {
+        if (world.carIsParked(i)) {
             parked = i;
         }
     }
@@ -1585,7 +1585,7 @@ TEST_CASE("the player's car hits a person into a waiting AI car, into the next: 
         const Vec2 forward = facingOf(world.carHeading(*back));
         std::optional<std::size_t> wall;
         for (std::size_t i = 0; i < world.carCount() && !wall; ++i) {
-            if (!world.carIsTraffic(i) && i != mine) {
+            if (world.carIsParked(i) && i != mine) {
                 wall = i;
             }
         }
@@ -1725,7 +1725,7 @@ namespace {
 // The first car that is not a traffic car and not in `skip`.
 std::size_t parkedCarBut(const World& world, std::initializer_list<std::size_t> skip) {
     for (std::size_t i = 0; i < world.carCount(); ++i) {
-        if (!world.carIsTraffic(i) && std::ranges::find(skip, i) == skip.end()) {
+        if (world.carIsParked(i) && std::ranges::find(skip, i) == skip.end()) {
             return i;
         }
     }
@@ -2390,7 +2390,7 @@ std::size_t stillCarAt(World& world, const LoneCar& lone, float along, float rig
                        std::optional<std::size_t> skip = std::nullopt) {
     std::optional<std::size_t> spare;
     for (std::size_t i = 0; i < world.carCount(); ++i) {
-        if (!world.carIsTraffic(i) && i != skip &&
+        if (world.carIsParked(i) && i != skip &&
             (!spare || distanceBetween(world.carPosition(i), lone.start) >
                            distanceBetween(world.carPosition(*spare), lone.start))) {
             spare = i;
@@ -2440,7 +2440,7 @@ bool touching(const World& world, std::size_t a, std::size_t b) {
 void clearParkedCarsNear(World& world, const LoneCar& lone, float near) {
     float x = -300.0F;
     for (std::size_t i = 0; i < world.carCount(); ++i) {
-        if (!world.carIsTraffic(i) && distanceBetween(world.carPosition(i), lone.start) < near) {
+        if (world.carIsParked(i) && distanceBetween(world.carPosition(i), lone.start) < near) {
             world.placeCar(i, {x, kStripDepth / 4.0F}, 0.0F);
             x += 3.0F * kCarHalfSize.x;
         }
@@ -2755,7 +2755,7 @@ std::size_t blockBehind(World& world, const LoneCar& lone, std::size_t car,
                         std::optional<std::size_t> skip = std::nullopt) {
     std::optional<std::size_t> spare;
     for (std::size_t i = 0; i < world.carCount(); ++i) {
-        if (!world.carIsTraffic(i) && i != skip &&
+        if (world.carIsParked(i) && i != skip &&
             (!spare || distanceBetween(world.carPosition(i), lone.start) >
                            distanceBetween(world.carPosition(*spare), lone.start))) {
             spare = i;

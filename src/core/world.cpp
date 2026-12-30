@@ -86,6 +86,12 @@ bool boxTouchesTestScene(std::span<const Building> buildings, const TurnedBox& b
     });
 }
 
+// How many of the cars in `pool` are in the world now.
+std::size_t countActive(const Cars& cars, std::span<const std::size_t> pool) {
+    return static_cast<std::size_t>(
+        std::ranges::count_if(pool, [&cars](std::size_t i) { return cars.active(i); }));
+}
+
 } // namespace
 
 std::vector<ParkedCar> makeTestCars() {
@@ -198,11 +204,15 @@ World::World(const CityMap& map, const CityProps& props)
     weaponSpots_ = placeWeaponSpots(map, citySolids, playerPosition_, kWeaponSpotSeed);
     clinicSpots_ = findWakeSpots(map, citySolids, playerPosition_, WakeKind::Clinic);
 
-    // The pedestrians come last, so the bodies before them keep the ids
+    // The pedestrians come after them, so the bodies before them keep the ids
     // they had before pedestrians existed. Like the traffic pool, they wait
     // turned off at the south-west corner. The walk network is built once,
     // here. Its lines are cut at every solid, trunks and poles too.
     pedestrians_.emplace(physics_, buildWalkNetwork(map, citySolids), areaMin_);
+
+    // The police cars come last, for the same reason. They wait at the same
+    // corner. The test scene has no police.
+    cars_.addPolicePool(physics_, kMaxPoliceCars, areaMin_);
 }
 
 void World::standPlayer(Vec2 at) {
@@ -266,9 +276,11 @@ std::optional<std::size_t> World::startTrafficCar(std::size_t edge, float statio
 }
 
 std::size_t World::activeTrafficCount() const {
-    const std::span<const std::size_t> pool = cars_.trafficCars();
-    return static_cast<std::size_t>(
-        std::ranges::count_if(pool, [this](std::size_t i) { return cars_.active(i); }));
+    return countActive(cars_, cars_.trafficCars());
+}
+
+std::size_t World::activePoliceCount() const {
+    return countActive(cars_, cars_.policeCars());
 }
 
 void World::placePedestrian(std::size_t i, Vec2 at) {
@@ -537,7 +549,10 @@ std::vector<CarView> World::viewCars(std::span<const std::size_t> moving) const 
         if (playerCar_ == i) {
             return HarmedBy::Player;
         }
-        // An inactive traffic car is never in `moving`: its body is off.
+        if (cars_.isPolice(i)) {
+            return HarmedBy::PoliceCar;
+        }
+        // An inactive pool car is never in `moving`: its body is off.
         return cars_.isTraffic(i) ? HarmedBy::AiCar : HarmedBy::LooseCar;
     };
     std::vector<CarView> views;
@@ -676,7 +691,8 @@ void World::ridePlayer(std::size_t car) {
 
 void World::getIn() {
     // Only a car with no driver: a parked car, or one the player left. An
-    // active traffic car always has its AI driver, so E ignores it.
+    // active traffic car always has its AI driver, so E ignores it. The
+    // player can never take a police car, not even an empty one.
     const std::optional<std::size_t> car =
         cars_.nearest(playerPosition_, kEnterRange, Cars::Find::NoAiDriver);
     if (!car) {
@@ -820,8 +836,8 @@ void World::checkCars(std::vector<std::string>& broken) const {
         if (!lost && !cars_.moved(i)) {
             continue;
         }
-        // An inactive car is out of the world. It waits, turned off, for the
-        // traffic AI, so none of these rules apply to it. This test comes
+        // An inactive car is out of the world. It waits, turned off, in its
+        // pool, so none of these rules apply to it. This test comes
         // after the cheap ones above, so the thousands of sleeping cars
         // never get here, and the check costs them nothing.
         if (!cars_.active(i)) {
@@ -839,14 +855,21 @@ void World::checkCars(std::vector<std::string>& broken) const {
             report(i, "moves faster than top speed");
         }
     }
-    // Only a traffic car's body is ever turned off or on, so only the pool
-    // needs this check. A parked car is always active, and nothing turns its
-    // body off. Asking Box2D about all 3000 parked cars in every step made a
+    // Only the body of a pool car is ever turned off or on, so only the two
+    // pools need this check. A parked car is always active, and nothing turns
+    // its body off. Asking Box2D about all 3000 parked cars in every step made a
     // headless run about 15% slower.
-    for (const std::size_t i : cars_.trafficCars()) {
-        if (const std::optional<std::string_view> problem = cars_.bodyProblem(physics_, i)) {
-            report(i, *problem);
+    for (const std::span<const std::size_t> pool : {cars_.trafficCars(), cars_.policeCars()}) {
+        for (const std::size_t i : pool) {
+            if (const std::optional<std::string_view> problem = cars_.bodyProblem(physics_, i)) {
+                report(i, *problem);
+            }
         }
+    }
+    // The pool has kMaxPoliceCars slots, so this only breaks if the pool
+    // grows by mistake.
+    if (activePoliceCount() > kMaxPoliceCars) {
+        broken.emplace_back("more than kMaxPoliceCars police cars are active");
     }
     // No car may sink into a person. Every car is a Box2D bullet, so a fast
     // car stops at a person's side, the way it stops at a wall. The player in
@@ -1046,8 +1069,8 @@ std::vector<std::string> World::checkInvariants() const {
     // City: one static body holds every solid shape, and one body for each
     // pedestrian slot.
     // Both: one more body for the player, and one for each car. That counts
-    // every traffic car and every pedestrian too: a body that is off still
-    // exists.
+    // every traffic car, police car and pedestrian too: a body that is off
+    // still exists.
     constexpr int kPlayerBodies = 1;
     const int sceneBodies = solids_ ? 1 : static_cast<int>(buildings_.size()) + 4 + 1;
     const int carBodies = static_cast<int>(cars_.count());

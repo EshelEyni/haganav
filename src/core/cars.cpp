@@ -373,6 +373,15 @@ void Cars::add(PhysicsWorld& physics, std::span<const ParkedCar> parked) {
 }
 
 void Cars::addTrafficPool(PhysicsWorld& physics, std::size_t count, Vec2 restSpot) {
+    addPool(physics, count, restSpot, CarRole::Traffic, traffic_);
+}
+
+void Cars::addPolicePool(PhysicsWorld& physics, std::size_t count, Vec2 restSpot) {
+    addPool(physics, count, restSpot, CarRole::Police, police_);
+}
+
+void Cars::addPool(PhysicsWorld& physics, std::size_t count, Vec2 restSpot, CarRole role,
+                   std::vector<std::size_t>& slots) {
     cars_.reserve(cars_.size() + count);
     for (std::size_t n = 0; n < count; ++n) {
         Car car;
@@ -380,9 +389,9 @@ void Cars::addTrafficPool(PhysicsWorld& physics, std::size_t count, Vec2 restSpo
         // spot without touching each other or anything else.
         car.body = physics.addCarBody(restSpot, 0.0F, kCarHalfSize, kCarDensity, BodyStart::Off);
         makeCarSafe(physics, car.body);
-        car.traffic = true;
+        car.role = role;
         car.active = false;
-        traffic_.push_back(cars_.size());
+        slots.push_back(cars_.size());
         keep(physics, car);
     }
 }
@@ -401,7 +410,7 @@ void Cars::keep(const PhysicsWorld& physics, Car car) {
 bool Cars::activate(PhysicsWorld& physics, std::size_t i, Vec2 at, float heading,
                     std::uint32_t look) {
     Car& car = cars_.at(i);
-    if (!car.traffic) {
+    if (car.role == CarRole::Parked) {
         return false; // a parked car is always on
     }
     // teleport() skips a value that is not finite. The car would then turn
@@ -422,7 +431,7 @@ bool Cars::activate(PhysicsWorld& physics, std::size_t i, Vec2 at, float heading
 
 void Cars::deactivate(PhysicsWorld& physics, std::size_t i) {
     Car& car = cars_.at(i);
-    if (!car.traffic) {
+    if (car.role == CarRole::Parked) {
         return; // a parked car is always on
     }
     // Turning the body off stops it too. Box2D keeps no speed for a body
@@ -698,8 +707,8 @@ std::optional<std::size_t> Cars::nearest(Vec2 point, float range, Find find) con
         if (!((dx * dx) + (dy * dy) <= reach * reach)) {
             continue;
         }
-        if (!car.active || (find == Find::NoAiDriver && car.traffic)) {
-            continue; // out of the world, or an AI drives it
+        if (!car.active || (find == Find::NoAiDriver && car.role != CarRole::Parked)) {
+            continue; // out of the world, or not free to take
         }
         const float distance =
             distanceToBox(point, TurnedBox{car.position, kCarHalfSize, car.heading});
