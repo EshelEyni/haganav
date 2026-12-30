@@ -108,11 +108,13 @@ If that spot is inside a building or another solid, the player starts at the clo
 build\debug\haganav.exe --player-at -156.8,134.7
 ```
 
-To start with the gun and full ammo (300 shots), add `--armed`:
+For now, you start with the gun and full ammo (300 shots). To start without the gun and buy it, add `--unarmed`:
 
 ```powershell
-build\debug\haganav.exe --armed
+build\debug\haganav.exe --unarmed
 ```
+
+`--headless` and `--screenshot` runs start without the gun. Add `--armed` to give it to the player there too.
 
 `--help` lists all the options.
 
