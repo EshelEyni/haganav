@@ -400,6 +400,27 @@ TEST_CASE("a car at top speed that pins the player against a wall leaves every r
     }
 }
 
+TEST_CASE("Cars::standingNear gives the boxes of the cars that stand still close by") {
+    PhysicsWorld physics;
+    Cars cars;
+    cars.add(physics,
+             std::vector{ParkedCar{.center = {0.0F, 0.0F}, .heading = 0.5F, .look = 1},
+                         ParkedCar{.center = {10.0F, 0.0F}, .heading = 0.0F, .look = 2},
+                         ParkedCar{.center = {200.0F, -50.0F}, .heading = 2.0F, .look = 3}});
+    cars.addTrafficPool(physics, 2, {5.0F, 0.0F}); // inactive, so not there
+    CHECK(cars.standingNear(physics, {}, 10.0F).size() == 2);
+    CHECK(cars.standingNear(physics, {}, 9.9F).size() == 1);
+    CHECK(cars.standingNear(physics, {kNaN, 0.0F}, 10.0F).empty());
+    // One that drives is not standing. One that creeps still is.
+    cars.place(physics, 1, {10.0F, 0.0F}, 0.0F, {kCarStopSpeed / 2.0F, 0.0F});
+    CHECK(cars.standingNear(physics, {}, 10.0F).size() == 2);
+    cars.place(physics, 1, {10.0F, 0.0F}, 0.0F, {2.0F * kCarStopSpeed, 0.0F});
+    const std::vector<TurnedBox> boxes = cars.standingNear(physics, {}, 10.0F);
+    REQUIRE(boxes.size() == 1);
+    CHECK(boxes[0].center.x == 0.0F);
+    CHECK(boxes[0].heading == doctest::Approx(0.5F));
+}
+
 TEST_CASE("Cars::overlapDepth measures how deep any circle reaches into a car") {
     PhysicsWorld physics;
     Cars cars;

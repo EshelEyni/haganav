@@ -211,10 +211,12 @@ World::World(const CityMap& map, const CityProps& props)
     // here. Its lines are cut at every solid, trunks and poles too.
     pedestrians_.emplace(physics_, buildWalkNetwork(map, citySolids), areaMin_);
 
-    // The police cars come last, for the same reason. They wait at the same
+    // The police cars come next, for the same reason. They wait at the same
     // corner. The test scene has no police.
     cars_.addPolicePool(physics_, kMaxPoliceCars, areaMin_);
     traffic.addPoliceSlots(cars_.policeCars());
+    // And their crews after them.
+    officers_.emplace(physics_, areaMin_);
 }
 
 void World::standPlayer(Vec2 at) {
@@ -457,6 +459,9 @@ void World::stepMovers(Vec2 walk, bool run, DriveInput drive) {
     const std::span<const std::size_t> awake = cars_.awakeCars();
     const std::vector<std::size_t> moving(awake.begin(), awake.end());
     std::vector<CarView> carViews = viewCars(moving);
+    // The officers first: limitPeople() runs inside movePedestrians(), and it
+    // must know what everyone on foot wants.
+    moveOfficers();
     movePedestrians(carViews);
     // A body may push the player at any moment in the step. So look for
     // pushers both before and after the step, each with its own speeds.
@@ -486,9 +491,13 @@ void World::stepMovers(Vec2 walk, bool run, DriveInput drive) {
         // them for a short while (see kPlayerHitExcuseSteps).
         pedestrians_->notePlayerCar(physics_, movingPlayerCar());
     }
+    if (officers_) {
+        officers_->afterStep(physics_, kStep);
+        officers_->notePlayerCar(physics_, movingPlayerCar());
+    }
     if (traffic_) {
-        // Everyone as the step left them. The pedestrians just read their
-        // new places above. The player reads theirs only below, so take it
+        // Everyone as the step left them. The pedestrians and officers just
+        // read their new places above. The player reads theirs only below, so take it
         // from the body. In a car, the car stands for the player.
         TrafficSurroundings after = trafficSurroundings();
         after.player.position = physics_.position(player_);
@@ -509,10 +518,16 @@ void World::stepMovers(Vec2 walk, bool run, DriveInput drive) {
 
 void World::stopCarsAtPeople() {
     std::vector<Cars::Person> people;
-    if (pedestrians_) {
-        for (const Vec2 at : pedestrians_->bodyPlaces(physics_)) {
+    const auto addAll = [&people](const std::vector<Vec2>& places) {
+        for (const Vec2 at : places) {
             people.push_back({.center = at, .radius = kPedestrianRadius});
         }
+    };
+    if (pedestrians_) {
+        addAll(pedestrians_->bodyPlaces(physics_));
+    }
+    if (officers_) {
+        addAll(officers_->bodyPlaces(physics_));
     }
     // The player in a car is that car, so only the player on foot counts.
     if (!playerCar_) {
@@ -541,19 +556,29 @@ TrafficSurroundings World::trafficSurroundings() const {
     around.player = {
         .position = playerPosition_, .velocity = playerVelocity, .radius = kPlayerRadius};
     around.playerCar = playerCar_;
-    for (std::size_t i = 0; i < pedestrianCount(); ++i) {
-        if (!pedestrianActive(i)) {
-            continue;
+    // `auto` for the parameter makes this a template: it works for any pool with
+    // these functions. The AI cars treat an officer as any other person on foot.
+    const auto addActive = [&around](const auto& pool) {
+        for (std::size_t i = 0; i < pool.count(); ++i) {
+            if (!pool.active(i)) {
+                continue;
+            }
+            // How far the person really moved in the last step, over the step's
+            // length. A person who just appeared has not moved yet: 0.
+            const Vec2 at = pool.position(i);
+            const Vec2 before = pool.previousPosition(i);
+            around.pedestrians.push_back(
+                {.position = at,
+                 .velocity = {(at.x - before.x) / kStep, (at.y - before.y) / kStep},
+                 .radius = kPedestrianRadius,
+                 .hitByPlayer = pool.hitByPlayer(i)});
         }
-        // How far the person really moved in the last step, over the step's
-        // length. A person who just appeared has not moved yet: 0.
-        const Vec2 at = pedestrianPosition(i);
-        const Vec2 before = previousPedestrianPosition(i);
-        around.pedestrians.push_back(
-            {.position = at,
-             .velocity = {(at.x - before.x) / kStep, (at.y - before.y) / kStep},
-             .radius = kPedestrianRadius,
-             .hitByPlayer = people().hitByPlayer(i)});
+    };
+    if (pedestrians_) {
+        addActive(*pedestrians_);
+    }
+    if (officers_) {
+        addActive(*officers_);
     }
     return around;
 }
@@ -586,13 +611,14 @@ void World::movePedestrians(std::span<const CarView> cars) {
     }
     // People appear and leave around the camera focus, the center of the
     // view (see SpawnView). The spot for a new person must be clear of
-    // solids, cars and the player on foot. The player in a car is the car,
-    // and touchesCar() covers it.
+    // solids, cars, officers and the player on foot. The player in a car is
+    // the car, and touchesCar() covers it.
     const auto blocked = [this](Vec2 center, float radius) {
         const bool touchesPlayer =
             !playerCar_ && std::hypot(center.x - playerPosition_.x, center.y - playerPosition_.y) <=
                                radius + kPlayerRadius;
-        return touchesPlayer || touchesSolid(center, radius) || touchesCar(center, radius);
+        return touchesPlayer || touchesSolid(center, radius) || touchesCar(center, radius) ||
+               (officers_ && officers_->touches(center, radius));
     };
     const auto limit = [this](std::span<const Vec2> centers, std::span<Vec2> velocities) {
         limitPeople(centers, velocities);
@@ -615,7 +641,7 @@ void World::movePedestrians(std::span<const CarView> cars) {
 void World::limitPeople(std::span<const Vec2> centers, std::span<Vec2> velocities) {
     const std::size_t count = std::min(centers.size(), velocities.size());
     std::vector<Cars::Person> people;
-    people.reserve(count + 1);
+    people.reserve(count + 1 + activeOfficerCount());
     for (std::size_t k = 0; k < count; ++k) {
         people.push_back(
             {.center = centers[k], .radius = kPedestrianRadius, .velocity = velocities[k]});
@@ -631,6 +657,7 @@ void World::limitPeople(std::span<const Vec2> centers, std::span<Vec2> velocitie
     // This limit can only slow it down. The solids are the same as there:
     // nothing has moved since.
     std::vector<NearSolid> solids;
+    const std::size_t player = people.size(); // the player's index, if on foot
     if (!playerCar_) {
         solids = physics_.solidsNear(playerPosition_, kPlayerRadius, kSolidLookout);
         people.push_back({.center = playerPosition_,
@@ -638,14 +665,38 @@ void World::limitPeople(std::span<const Vec2> centers, std::span<Vec2> velocitie
                           .velocity = physics_.velocity(player_),
                           .solids = solids});
     }
+    // The officers come after the player. They run at the car the player sits in.
+    // So they need the solids too: without them, a slide along a wall takes an
+    // officer into the car where the gap between the two closes up (#225).
+    const std::size_t firstOfficer = people.size();
+    std::vector<std::vector<NearSolid>> officerSolids;
+    // Each span below looks into one of these lists. If the outer vector has to
+    // grow, it moves the lists, and a moved list keeps its elements where they
+    // are. So the spans stay good.
+    for (std::size_t i = 0; officers_ && i < officers_->count(); ++i) {
+        if (officers_->active(i)) {
+            const Vec2 at = officers_->position(i);
+            officerSolids.push_back(physics_.solidsNear(at, kPedestrianRadius, kSolidLookout));
+            people.push_back({.center = at,
+                              .radius = kPedestrianRadius,
+                              .velocity = officers_->control(i),
+                              .solids = officerSolids.back()});
+        }
+    }
     cars_.limitApproaches(people, kStep);
     for (std::size_t k = 0; k < count; ++k) {
         velocities[k] = people[k].velocity;
     }
     if (!playerCar_) {
-        const Vec2 control = people.back().velocity;
+        const Vec2 control = people[player].velocity;
         physics_.setVelocity(player_, control);
         playerControlSpeed_ = speedOf(control);
+    }
+    std::size_t next = firstOfficer;
+    for (std::size_t i = 0; officers_ && i < officers_->count(); ++i) {
+        if (officers_->active(i)) {
+            officers_->setControl(physics_, i, people[next++].velocity);
+        }
     }
 }
 
@@ -666,7 +717,7 @@ void World::controlPlayer(Vec2 walk, bool run) {
     // player a Box2D bullet would not stop that: Box2D never sweeps a bullet
     // against another bullet, and every car is one.
     // This limit knows only cars and solids. In a city, limitPeople() then
-    // adds the pedestrians, so the player cannot push a car through them.
+    // adds everyone else on foot, so the player cannot push a car through them.
     const std::vector<NearSolid> solids =
         physics_.solidsNear(playerPosition_, kPlayerRadius, kSolidLookout);
     const Vec2 control = cars_.limitApproach(
@@ -742,7 +793,12 @@ bool World::spotTaken(Vec2 p) const {
     // A person on the spot counts too. Box2D would push them apart, and
     // the player would land on top of someone.
     return touchesSolid(p, kSpawnClearance) || touchesCar(p, kSpawnClearance) ||
-           (pedestrians_ && pedestrians_->touches(p, kSpawnClearance));
+           touchesPerson(p, kSpawnClearance);
+}
+
+bool World::touchesPerson(Vec2 center, float radius) const {
+    return (pedestrians_ && pedestrians_->touches(center, radius)) ||
+           (officers_ && officers_->touches(center, radius));
 }
 
 std::optional<Vec2> World::findExitSpot(std::size_t i) const {
@@ -827,6 +883,9 @@ std::vector<MovingBody> World::movingBodies() const {
     // lighter than the player, so their push is small.
     if (pedestrians_) {
         pedestrians_->addPushers(physics_, bodies);
+    }
+    if (officers_) {
+        officers_->addPushers(physics_, bodies);
     }
     return bodies;
 }
@@ -939,8 +998,7 @@ void World::checkPedestrians(std::vector<std::string>& broken) const {
     };
     // Every person in the world and where they are, for the car check at
     // the end.
-    std::vector<std::size_t> inWorld;
-    std::vector<Vec2> places;
+    std::vector<PersonOnStreet> inWorld;
     for (std::size_t i = 0; i < people.count(); ++i) {
         if (const std::optional<std::string_view> problem = people.bodyProblem(physics_, i)) {
             report(i, *problem);
@@ -953,8 +1011,7 @@ void World::checkPedestrians(std::vector<std::string>& broken) const {
             report(i, "is outside the area or not finite");
             continue;
         }
-        inWorld.push_back(i);
-        places.push_back(at);
+        inWorld.push_back({.slot = i, .at = at, .hitByPlayer = people.hitByPlayer(i)});
         // As for the player, a smaller circle lets a person rest a little
         // into a wall, as Box2D allows. Any deeper is inside a solid.
         if (touchesSolid(at, kPedestrianRadius - kSolidOverlapTolerance)) {
@@ -980,23 +1037,37 @@ void World::checkPedestrians(std::vector<std::string>& broken) const {
     // The same rule as for the player: no car may sink into a person. It
     // cannot see a hit that kills: removeDead() took that person away in the
     // same step. Slower hits are still checked.
+    checkCarsSinkInto("pedestrian", inWorld, broken);
+}
+
+void World::checkCarsSinkInto(std::string_view who, std::span<const PersonOnStreet> people,
+                              std::vector<std::string>& broken) const {
+    if (people.empty()) {
+        return;
+    }
+    std::vector<Vec2> places;
+    places.reserve(people.size());
+    for (const PersonOnStreet& person : people) {
+        places.push_back(person.at);
+    }
     // A city has thousands of cars, so all the people are checked in one pass
     // over them (see Cars::overlapDepths()).
     const std::vector<float> depths = cars_.overlapDepths(places, kPedestrianRadius);
     const std::optional<TurnedBox> playerBox = playerCarBox();
-    for (std::size_t k = 0; k < inWorld.size(); ++k) {
+    for (std::size_t k = 0; k < people.size(); ++k) {
         float depth = depths[k];
         // The player's car may have thrown this person into another car.
         // Then only the player's car counts (see kPlayerHitExcuseSteps). The
         // depth is the same as in Cars::overlapDepth(): the signed distance
         // is negative inside the box.
-        if (people.hitByPlayer(inWorld[k])) {
+        if (people[k].hitByPlayer) {
             depth =
                 playerBox ? kPedestrianRadius - signedDistanceToBox(places[k], *playerBox) : 0.0F;
         }
         // Written as "not within" on purpose: a NaN depth is reported.
         if (!(depth <= kCarOverlapTolerance)) {
-            broken.push_back("a car sinks into pedestrian " + std::to_string(inWorld[k]));
+            broken.push_back("a car sinks into " + std::string(who) + " " +
+                             std::to_string(people[k].slot));
         }
     }
 }
@@ -1073,6 +1144,7 @@ std::vector<std::string> World::checkInvariants() const {
     checkCars(broken);
     checkTraffic(broken);
     checkPedestrians(broken);
+    checkOfficers(broken);
     checkGun(broken);
     if (const std::optional<std::string_view> problem =
             fallenProblem(fallen_.all(), areaMin_, areaMax_)) {
@@ -1084,15 +1156,16 @@ std::vector<std::string> World::checkInvariants() const {
     checkWanted(broken);
     // Test scene: every building plus four walls plus the crate.
     // City: one static body holds every solid shape, and one body for each
-    // pedestrian slot.
+    // pedestrian and officer slot.
     // Both: one more body for the player, and one for each car. That counts
-    // every traffic car, police car and pedestrian too: a body that is off
-    // still exists.
+    // every traffic car, police car, pedestrian and officer too: a body that
+    // is off still exists.
     constexpr int kPlayerBodies = 1;
     const int sceneBodies = solids_ ? 1 : static_cast<int>(buildings_.size()) + 4 + 1;
     const int carBodies = static_cast<int>(cars_.count());
-    const int pedestrianBodies = static_cast<int>(pedestrianCount());
-    const int expectedBodies = sceneBodies + kPlayerBodies + carBodies + pedestrianBodies;
+    const int peopleBodies =
+        static_cast<int>(pedestrianCount() + (officers_ ? officers_->count() : 0));
+    const int expectedBodies = sceneBodies + kPlayerBodies + carBodies + peopleBodies;
     if (physics_.bodyCount() != expectedBodies) {
         broken.emplace_back("physics body count does not match the scene");
     }
@@ -1104,7 +1177,7 @@ std::vector<std::string> World::checkInvariants() const {
         solids_ ? colliders_.triangleShapes + colliders_.circleShapes + kCityEdgeBoxes : 0;
     const bool cityShapesOk = !solids_ || physics_.shapesOn(colliders_.body) == cityShapes;
     const int expectedShapes =
-        solids_ ? cityShapes + kPlayerBodies + carBodies + pedestrianBodies : expectedBodies;
+        solids_ ? cityShapes + kPlayerBodies + carBodies + peopleBodies : expectedBodies;
     if (!cityShapesOk || physics_.shapeCount() != expectedShapes) {
         broken.emplace_back("physics shape count does not match the scene");
     }

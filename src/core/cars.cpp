@@ -645,6 +645,20 @@ float Cars::overlapDepth(Vec2 center, float radius) const {
     return deepest;
 }
 
+std::vector<TurnedBox> Cars::standingNear(const PhysicsWorld& physics, Vec2 center,
+                                          float reach) const {
+    std::vector<TurnedBox> boxes;
+    for (std::size_t i = 0; i < cars_.size(); ++i) {
+        const Car& car = cars_[i];
+        // The speed comes last. It asks Box2D, and there are thousands of cars.
+        if (car.active && within(center, car.position, reach) &&
+            speed(physics, i) < kCarStopSpeed) {
+            boxes.push_back({car.position, kCarHalfSize, car.heading});
+        }
+    }
+    return boxes;
+}
+
 std::vector<float> Cars::overlapDepths(std::span<const Vec2> centers, float radius) const {
     constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
     std::vector<float> depths(centers.size(), 0.0F);

@@ -85,6 +85,9 @@ struct HeadlessReport {
     std::uint64_t chaseFrames = 0;
     std::uint64_t searchFrames = 0;
     std::uint64_t chasesEscaped = 0;
+    // The police officers on foot at the end, and the most after any frame.
+    std::size_t officers = 0;
+    std::size_t peakOfficers = 0;
     Vec2 finalCameraFocus;
     Vec2 finalPlayerPosition;
     std::optional<Vec2> finalCratePosition; // empty in city mode
