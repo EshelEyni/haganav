@@ -218,18 +218,18 @@ TEST_CASE("of two cars that hit a person, the faster hit counts") {
     const Vec2 person{kCarHalfSize.x + kPedestrianRadius, 0.0F};
     const CarView slow = carAt({}, {5.0F, 0.0F});
     CarView fast = carAt({2.0F * person.x, 0.0F}, {-12.0F, 0.0F});
-    fast.aiDriver = true;
+    fast.driver = HarmedBy::AiCar;
     // The order of the cars does not matter.
     for (const std::array<CarView, 2>& cars : {std::array{slow, fast}, std::array{fast, slow}}) {
         const std::optional<CarHit> hit = hardestHit(cars, person, {});
         REQUIRE(hit);
         CHECK(hit->speed == doctest::Approx(12.0F));
-        CHECK(hit->byAiCar);
+        CHECK(hit->by == HarmedBy::AiCar);
     }
     const std::optional<CarHit> alone = hardestHit(std::array{slow}, person, {});
     REQUIRE(alone);
     CHECK(alone->speed == doctest::Approx(5.0F));
-    CHECK_FALSE(alone->byAiCar);
+    CHECK(alone->by == HarmedBy::LooseCar); // a car with no driver of its own
     // A car with a broken speed hits nobody, and does not hide a real hit.
     const float nan = std::numeric_limits<float>::quiet_NaN();
     const CarView broken = carAt({}, {nan, nan});

@@ -533,13 +533,20 @@ TrafficSurroundings World::trafficSurroundings() const {
 }
 
 std::vector<CarView> World::viewCars(std::span<const std::size_t> moving) const {
+    const auto driverOf = [this](std::size_t i) {
+        if (playerCar_ == i) {
+            return HarmedBy::Player;
+        }
+        // An inactive traffic car is never in `moving`: its body is off.
+        return cars_.isTraffic(i) ? HarmedBy::AiCar : HarmedBy::LooseCar;
+    };
     std::vector<CarView> views;
     views.reserve(moving.size());
     for (const std::size_t i : moving) {
         views.push_back({.box = {cars_.position(i), kCarHalfSize, cars_.heading(i)},
                          .velocity = cars_.velocity(physics_, i),
                          .turnRate = physics_.angularVelocity(cars_.body(i)),
-                         .aiDriver = cars_.isTraffic(i)});
+                         .driver = driverOf(i)});
     }
     return views;
 }

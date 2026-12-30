@@ -30,6 +30,7 @@
 
 #include <box2d/box2d.h>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -194,6 +195,10 @@ public:
     [[nodiscard]] bool flees(std::size_t i) const { return slots_.at(i).walker.fleeTimer > 0.0F; }
     // Each new person starts with full health. A wounded person does not heal.
     [[nodiscard]] const Health& health(std::size_t i) const { return slots_.at(i).health; }
+    // Who person `i` is: 1 for the first person of the pool, then 2, and so on.
+    // No two people ever share an id, but a slot is used again. So remember a
+    // person by id, not by slot. A free slot gives 0, which means nobody.
+    [[nodiscard]] std::uint32_t id(std::size_t i) const { return slots_.at(i).id; }
     // The index of the person with this body, active or not. std::nullopt
     // for any other body (a car, the player), and for a body of another
     // physics world. A shot asks it whom it hit.
@@ -235,6 +240,11 @@ public:
     // in the step before.
     void afterStep(const PhysicsWorld& physics, std::span<const CarView> cars, float dt);
 
+    // The people whom the player's car knocked down in the last afterStep(),
+    // by slot. The next afterStep() changes the list. Read it in the same step:
+    // a person may die at its end, and their slot may then go to someone else.
+    [[nodiscard]] std::span<const std::size_t> knockedByPlayer() const { return knockedByPlayer_; }
+
     // The car the player drives: where it is now, and its body.
     struct PlayerCar {
         TurnedBox box;
@@ -251,7 +261,12 @@ public:
 
     // Takes `damage` points of health from person `i` (see harm() in
     // health.hpp). A person with none left stays in the world until kill().
-    void harm(std::size_t i, float damage);
+    // `by` is the cause. If this takes the last of their health, it is also the
+    // cause of death. More harm in the same step never changes that.
+    void harm(std::size_t i, float damage, HarmedBy by);
+    // What took the last of person `i`'s health. Nobody while they live, and
+    // for a free slot. So ask before kill().
+    [[nodiscard]] HarmedBy killedBy(std::size_t i) const { return slots_.at(i).killedBy; }
     // Replaces the health of person `i`. The game never does this. Tests use
     // it to kill someone at once, or to break the health rule.
     void setHealth(std::size_t i, const Health& health) { slots_.at(i).health = health; }
@@ -271,8 +286,12 @@ public:
     void kill(PhysicsWorld& physics, std::size_t i);
     // How many people have died since the pool was made.
     [[nodiscard]] std::uint64_t kills() const { return kills_; }
-    // How many of them died because an AI car hit them.
-    [[nodiscard]] std::uint64_t killsByAiCars() const { return killsByAiCars_; }
+    // How many of them died of this cause.
+    [[nodiscard]] std::uint64_t killsBy(HarmedBy cause) const {
+        return killsBy_.at(static_cast<std::size_t>(cause));
+    }
+    [[nodiscard]] std::uint64_t killsByAiCars() const { return killsBy(HarmedBy::AiCar); }
+    [[nodiscard]] std::uint64_t killsByPlayer() const { return killsBy(HarmedBy::Player); }
 
     // How many knockdowns there have been since the pool was made.
     [[nodiscard]] std::uint64_t knockdowns() const { return knockdowns_; }
@@ -318,6 +337,7 @@ private:
         // The PhysicsWorld owns the body. This is only its id.
         b2BodyId body{};
         bool active = false;
+        std::uint32_t id = 0; // see id()
         Walker walker;
         // This person's own random numbers, for the brain's choices.
         Mulberry32 rng{0};
@@ -341,8 +361,7 @@ private:
         // the moving player's car touched them (kPlayerHitExcuseSteps).
         int playerHitStepsLeft = 0;
         Health health;
-        // An AI car's hit took the last of the person's health.
-        bool killedByAiCar = false;
+        HarmedBy killedBy = HarmedBy::Nobody; // see killedBy()
         // The shooter's place, if the person heard a shot in the last step.
         // As with a knock, the brain hears of it in the next one.
         std::optional<Vec2> danger;
@@ -356,8 +375,11 @@ private:
     };
     [[nodiscard]] static SpawnLines findSpawnLines(const WalkNetwork& network);
 
-    // Forgets all that happened to the last person in the slot. What the
-    // renderer reads (the place, the facing and so on) stays as it is.
+    // Takes health from the person in `slot`. The first cause of death stays.
+    static void harmPerson(Slot& slot, float damage, HarmedBy by);
+    // Forgets the last person in the slot: their id, and all that happened to
+    // them. What the renderer reads (the place, the facing and so on) stays as
+    // it is.
     static void forgetPerson(Slot& slot);
     // Takes the person in `slot` out of the world. The slot is then free.
     static void freeSlot(PhysicsWorld& physics, Slot& slot);
@@ -385,7 +407,10 @@ private:
     bool filled_ = false; // true once a step filled the pool (see refill())
     std::uint64_t knockdowns_ = 0;
     std::uint64_t kills_ = 0;
-    std::uint64_t killsByAiCars_ = 0;
+    // The deaths of each cause. The index is the HarmedBy value.
+    std::array<std::uint64_t, kHarmedByCount> killsBy_{};
+    std::uint32_t lastId_ = 0; // the id of the newest person
+    std::vector<std::size_t> knockedByPlayer_;
     // The center and ring of the last spawn and despawn pass.
     Vec2 spawnCenter_;
     SpawnRing ring_;

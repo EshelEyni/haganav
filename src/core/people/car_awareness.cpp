@@ -209,7 +209,7 @@ std::optional<CarHit> hardestHit(std::span<const CarView> cars, Vec2 person, Vec
         // The speed to beat: the hardest hit so far, or kKnockSpeed. A NaN
         // speed beats nothing, so it is never a hit.
         if (speed && *speed > (hardest ? hardest->speed : kKnockSpeed)) {
-            hardest = CarHit{.speed = *speed, .byAiCar = car.aiDriver};
+            hardest = CarHit{.speed = *speed, .by = car.driver};
         }
     }
     return hardest;

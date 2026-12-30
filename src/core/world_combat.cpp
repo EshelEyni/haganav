@@ -150,7 +150,7 @@ void World::fireShot(Vec2 direction) {
             pedestrians_ ? pedestrians_->indexOf(hit->body) : std::nullopt;
         if (person) {
             shot.target = ShotTarget::Person;
-            pedestrians_->harm(*person, kBulletDamage);
+            pedestrians_->harm(*person, kBulletDamage, HarmedBy::Player);
             ++peopleHit_;
         } else if (cars_.indexOf(hit->body)) {
             shot.target = ShotTarget::Car;
