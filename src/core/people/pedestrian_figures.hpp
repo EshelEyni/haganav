@@ -8,6 +8,9 @@
 // back for a moment and gets up again, unhurt. A dead person lies the same
 // way, on a small dark stain, and does not get up.
 //
+// A police officer on foot is drawn the same way and at the same size, in the
+// police colors (#428). See "Officers" in docs/art-direction.md.
+//
 // Like the player, a pedestrian casts no sun shadow. A tree canopy hides a
 // pedestrian, as it hides a parked car. So there is no faint copy either.
 //
@@ -17,6 +20,7 @@
 #include "core/art/patch_mesh.hpp"
 #include "core/art/person_mesh.hpp"
 #include "core/color.hpp"
+#include "core/combat/fallen.hpp" // Outfit
 #include "core/map/city_mesh.hpp"
 #include "core/math.hpp"
 #include "core/people/pedestrian_size.hpp" // kPedestrianFigureScale: how big a person is drawn
@@ -67,6 +71,10 @@ inline constexpr Rgba kPedestrianShoeColor{0x2a, 0x2a, 0x2e, 255};
 // The trousers never match the shirt.
 [[nodiscard]] PersonColors pedestrianColors(std::uint32_t look);
 
+// The colors of an officer: kPoliceColors, with the skin that a pedestrian with
+// the same look has.
+[[nodiscard]] PersonColors officerColors(std::uint32_t look);
+
 // The stain under a dead person. It is only drawn: the simulation does not
 // know it.
 inline constexpr Rgba kStainColor{0x3b, 0x25, 0x22, 255};
@@ -91,6 +99,10 @@ struct PedestrianPose {
     float down = 0.0F;
     std::uint32_t look = 0; // picks the colors, see pedestrianColors()
     Stain stain;            // only a dead person has one
+    Outfit outfit = Outfit::Civilian;
+    // What the person holds. While `down` is above 0, the hands are empty, as
+    // the player's are.
+    Hands hands = Hands::Empty;
 };
 
 // One pedestrian's mesh in render space, kPedestrianFigureScale times the

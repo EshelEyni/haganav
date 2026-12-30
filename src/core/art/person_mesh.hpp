@@ -63,6 +63,17 @@ inline constexpr PersonColors kPlayerColors{
     .hair = {63, 49, 40, 255},      // #3f3128, dark brown
 };
 
+// The colors of a police officer. No pedestrian wears them. The cap takes the
+// place of the hair, so it needs no shape of its own. The skin is only an
+// example: each officer has their own (see officerColors()).
+inline constexpr PersonColors kPoliceColors{
+    .shirt = {127, 163, 199, 255}, // #7fa3c7, light blue
+    .trousers = {29, 39, 64, 255}, // #1d2740, dark blue
+    .shoes = {23, 24, 28, 255},    // #17181c
+    .skin = {168, 126, 96, 255},   // #a87e60
+    .hair = {29, 39, 64, 255},     // #1d2740, the cap
+};
+
 // Builds the person at `walkPhase` in the walk cycle, with the limbs
 // swinging by `stride` (see WalkState in core/walk_cycle.hpp).
 //
@@ -87,7 +98,8 @@ inline constexpr PersonColors kPlayerColors{
 // The light is baked in after the turn. So a face that now looks up is
 // drawn at full brightness, as on a standing person.
 [[nodiscard]] MeshData buildTippedPersonMesh(float walkPhase, float stride,
-                                             const PersonColors& colors, float tipBack);
+                                             const PersonColors& colors, float tipBack,
+                                             Hands hands = Hands::Empty);
 
 // What a person looks like and how it stands: the inputs of
 // buildTippedPersonMesh(), for addPlacedPerson().
@@ -96,6 +108,7 @@ struct PersonShape {
     float stride = 0.0F;
     PersonColors colors;
     float tipBack = 0.0F;
+    Hands hands = Hands::Empty;
 };
 
 // Where a person stands in the world: the inputs of placeMesh(), for

@@ -361,11 +361,12 @@ int runWindowed(core::World& world, const core::CityMap* map, const core::CityPr
     core::FixedTimestep timestep;
     // Keeps the parked cars' meshes from one frame to the next.
     core::CarFigureBuilder carFigures;
-    // The pedestrians of one frame, in one mesh. It lives outside the loop,
-    // so each frame refills the same memory instead of asking for new.
+    // The pedestrians and the officers of one frame, in one mesh. It lives
+    // outside the loop, so each frame refills the same memory instead of asking
+    // for new.
     core::MeshData pedestrians;
-    // Their GPU buffer, with room for the most pedestrians ever drawn.
-    StreamingMesh pedestrianBuffer(3 * core::kPersonTriangles * core::kMaxDrawnPedestrians);
+    // Their GPU buffer, with room for the most people ever drawn.
+    StreamingMesh pedestrianBuffer(3 * core::kMaxPeopleTriangles);
     // A frame may run no sim step at all. A press waits here for the next one.
     core::InputBuffer inputBuffer;
 
@@ -398,7 +399,7 @@ int runWindowed(core::World& world, const core::CityMap* map, const core::CityPr
         const core::MeshData figure = core::buildPlayerFigure(world, alpha);
         const core::GroundBox view = groundInView(camera);
         const core::CarFigures& cars = carFigures.build(world, alpha, view);
-        // The walkers and the dead people.
+        // The officers on foot, the walkers and the dead people.
         const std::vector<core::PedestrianPose> people =
             core::pedestriansInView(world, alpha, view);
         core::buildPedestrianFigures(people, pedestrians);

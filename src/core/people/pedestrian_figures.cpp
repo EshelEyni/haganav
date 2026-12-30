@@ -22,10 +22,11 @@ struct FigureInputs {
 };
 
 FigureInputs figureInputs(const PedestrianPose& pose) {
-    FigureInputs in{.shape = {.colors = pedestrianColors(pose.look)},
-                    .placement = {.position = pose.position,
-                                  .facing = pose.facing,
-                                  .scale = kPedestrianFigureScale}};
+    const bool police = pose.outfit == Outfit::Police;
+    FigureInputs in{
+        .shape = {.colors = police ? officerColors(pose.look) : pedestrianColors(pose.look)},
+        .placement = {
+            .position = pose.position, .facing = pose.facing, .scale = kPedestrianFigureScale}};
     // Bad input (NaN or below 0) counts as standing. The test `down > 0` is
     // false for NaN, because every comparison with NaN is false.
     const float down = pose.down > 0.0F ? std::min(pose.down, 1.0F) : 0.0F;
@@ -36,6 +37,7 @@ FigureInputs figureInputs(const PedestrianPose& pose) {
     } else {
         in.shape.walkPhase = pose.walk.phase;
         in.shape.stride = pose.walk.stride;
+        in.shape.hands = pose.hands;
     }
     return in;
 }
@@ -70,13 +72,19 @@ PersonColors pedestrianColors(std::uint32_t look) {
     };
 }
 
+PersonColors officerColors(std::uint32_t look) {
+    PersonColors colors = kPoliceColors;
+    colors.skin = pedestrianColors(look).skin;
+    return colors;
+}
+
 MeshData buildPedestrianFigure(const PedestrianPose& pose) {
     const FigureInputs in = figureInputs(pose);
     const PersonShape& shape = in.shape;
     const PersonPlacement& at = in.placement;
-    return placeMesh(
-        buildTippedPersonMesh(shape.walkPhase, shape.stride, shape.colors, shape.tipBack),
-        at.position, at.facing, at.scale);
+    return placeMesh(buildTippedPersonMesh(shape.walkPhase, shape.stride, shape.colors,
+                                           shape.tipBack, shape.hands),
+                     at.position, at.facing, at.scale);
 }
 
 MeshData buildPedestrianFigures(std::span<const PedestrianPose> poses) {
@@ -90,22 +98,22 @@ void buildPedestrianFigures(std::span<const PedestrianPose> poses, MeshData& mes
     mesh.positions.clear();
     mesh.uvs.clear();
     mesh.colors.clear();
-    for (std::size_t i = 0; i < poses.size(); ++i) {
-        const FigureInputs in = figureInputs(poses[i]);
+    // Ask for all the room once, instead of letting each vector grow step by
+    // step. reserve() does nothing when the vector already holds that much.
+    // A gun counts even in the hands of someone who falls. So this may be a
+    // little too much, but never too little.
+    const auto armed =
+        static_cast<std::size_t>(std::ranges::count(poses, Hands::Gun, &PedestrianPose::hands));
+    const std::size_t corners = 3 * ((poses.size() * kPersonTriangles) + (armed * kGunTriangles));
+    mesh.positions.reserve(corners);
+    mesh.uvs.reserve(corners);
+    mesh.colors.reserve(corners);
+    for (const PedestrianPose& pose : poses) {
+        const FigureInputs in = figureInputs(pose);
         // The figure goes straight into `mesh`, placed in the world. That
         // gives the same triangles as buildPedestrianFigure(), without the
         // two meshes it makes on the way.
         addPlacedPerson(mesh, in.shape, in.placement);
-        if (i == 0) {
-            // Every figure is built from the same parts. So the first one
-            // tells how much room they all need. reserve() asks for it once,
-            // instead of letting each vector grow step by step. It does
-            // nothing when the vector already holds that much.
-            const std::size_t corners = mesh.positions.size() * poses.size();
-            mesh.positions.reserve(corners);
-            mesh.uvs.reserve(corners);
-            mesh.colors.reserve(corners);
-        }
     }
 }
 

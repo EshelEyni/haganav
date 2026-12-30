@@ -1,16 +1,19 @@
 #include "core/people/pedestrians_in_view.hpp"
 
 #include "core/fixed_timestep.hpp"
-#include "core/player.hpp"     // lerpFacing
-#include "core/walk_cycle.hpp" // lerpWalk
+#include "core/player.hpp"        // lerpFacing
+#include "core/police/wanted.hpp" // atLevel, kMaxShooters
+#include "core/walk_cycle.hpp"    // lerpWalk
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <numbers>
+#include <optional>
 #include <span>
 #include <utility>
+#include <vector>
 
 namespace haganav::core {
 
@@ -40,7 +43,74 @@ float clampDown(float down) {
     return down > 0.0F ? std::min(down, 1.0F) : 0.0F;
 }
 
+// How someone stood after one simulation step.
+struct Stand {
+    Vec2 position;
+    float facing = 0.0F;
+    WalkState walk;
+};
+
+// A living person, `alpha` of the way from one step to the next.
+PedestrianPose blended(const Stand& before, const Stand& now, float alpha) {
+    PedestrianPose pose;
+    pose.position = lerp(before.position, now.position, alpha);
+    // The short way round, so a person never spins at the -pi/pi seam.
+    pose.facing = lerpFacing(before.facing, now.facing, alpha);
+    pose.walk = lerpWalk(before.walk, now.walk, alpha);
+    return pose;
+}
+
+// A broken (NaN) position fails every comparison, so it is never in view.
+bool inView(Vec2 feet, GroundBox view) {
+    return overlaps(pedestrianFigureBounds(feet), view);
+}
+
+// Turns a person who is down away from the walls, and puts the stain in its
+// place. Only a city has solids to keep clear of (null means none).
+PedestrianPose settled(PedestrianPose pose, const CollisionMap* solids) {
+    if (solids != nullptr) {
+        pose = keepFallClear(pose, *solids);
+    }
+    if (pose.stain.width > 0.0F) {
+        // After keepFallClear(), because that may turn the body.
+        pose.stain = placeStain(pose, pose.stain.width, solids);
+    }
+    return pose;
+}
+
+// Adds every officer on foot in view to `poses`. The test scene has none.
+void addOfficers(std::vector<PedestrianPose>& poses, const World& world, float alpha,
+                 GroundBox view, const CollisionMap* solids) {
+    const std::optional<Officers>& officers = world.officers();
+    if (!officers) {
+        return;
+    }
+    // Not policeOrders().level: the orders are empty while the player lies
+    // down, and the officers would drop their guns.
+    const Hands hands = officerHands(world.wanted().level());
+    for (std::size_t i = 0; i < officers->count(); ++i) {
+        if (!officers->active(i)) {
+            continue; // in the car
+        }
+        PedestrianPose pose = blended(
+            {officers->previousPosition(i), officers->previousFacing(i), officers->previousWalk(i)},
+            {officers->position(i), officers->facing(i), officers->walk(i)}, alpha);
+        if (!inView(pose.position, view)) {
+            continue;
+        }
+        pose.down = officers->down(i);
+        pose.look = officerLook(i);
+        pose.outfit = Outfit::Police;
+        pose.hands = hands;
+        poses.push_back(settled(pose, solids));
+    }
+}
+
 } // namespace
+
+Hands officerHands(int level) {
+    return atLevel(kMaxShooters, level) > 0 ? Hands::Gun : Hands::Empty;
+}
 
 GroundBox pedestrianFigureBounds(Vec2 feet) {
     return {{feet.x - kPedestrianFigureReach, feet.y - kPedestrianFigureReach},
@@ -128,6 +198,9 @@ std::vector<PedestrianPose> pedestriansInView(const World& world, float alpha, G
     if (view.max.y - view.min.y > kMaxPedestrianViewHeight) {
         return poses; // too far out: people would be specks, and pop in and out
     }
+    const CollisionMap* solids = world.solids() ? &*world.solids() : nullptr;
+    addOfficers(poses, world, alpha, view, solids);
+
     const Vec2 middle{(view.min.x + view.max.x) / 2.0F, (view.min.y + view.max.y) / 2.0F};
     // A person in view, and how far they are from the middle (squared: no
     // square root is needed to compare distances).
@@ -147,18 +220,14 @@ std::vector<PedestrianPose> pedestriansInView(const World& world, float alpha, G
         if (!world.pedestrianActive(i)) {
             continue;
         }
-        const Vec2 at =
-            lerp(world.previousPedestrianPosition(i), world.pedestrianPosition(i), alpha);
-        // A broken (NaN) position fails every comparison, so it is never in view.
-        if (!overlaps(pedestrianFigureBounds(at), view)) {
+        PedestrianPose pose = blended(
+            {world.previousPedestrianPosition(i), world.previousPedestrianFacing(i),
+             world.previousPedestrianWalk(i)},
+            {world.pedestrianPosition(i), world.pedestrianFacing(i), world.pedestrianWalk(i)},
+            alpha);
+        if (!inView(pose.position, view)) {
             continue;
         }
-        PedestrianPose pose;
-        pose.position = at;
-        // The short way round, so a person never spins at the -pi/pi seam.
-        pose.facing =
-            lerpFacing(world.previousPedestrianFacing(i), world.pedestrianFacing(i), alpha);
-        pose.walk = lerpWalk(world.previousPedestrianWalk(i), world.pedestrianWalk(i), alpha);
         // The world keeps no down amount from the step before, so this one
         // is not blended. A fall takes 15 steps, so the figure is at most one
         // step ahead of the rest of the pose.
@@ -169,7 +238,7 @@ std::vector<PedestrianPose> pedestriansInView(const World& world, float alpha, G
     const std::span<const FallenPerson> dead = world.fallen();
     for (std::size_t i = 0; i < dead.size(); ++i) {
         const FallenPerson& person = dead[i];
-        if (!overlaps(pedestrianFigureBounds(person.position), view)) {
+        if (!inView(person.position, view)) {
             continue;
         }
         PedestrianPose pose;
@@ -177,6 +246,7 @@ std::vector<PedestrianPose> pedestriansInView(const World& world, float alpha, G
         pose.facing = person.facing;
         pose.down = downAmount(person);
         pose.look = person.look;
+        pose.outfit = person.outfit;           // a dead officer keeps the police clothes
         pose.stain.width = stainWidth(person); // its place comes below
         see(world.pedestrianCount() + i, pose);
     }
@@ -193,17 +263,9 @@ std::vector<PedestrianPose> pedestriansInView(const World& world, float alpha, G
     }
     std::ranges::sort(seen, {}, &Seen::index);
 
-    poses.reserve(seen.size());
-    // Only a city has solids to keep clear of. The test scene has no people
-    // anyway.
-    const CollisionMap* solids = world.solids() ? &*world.solids() : nullptr;
+    poses.reserve(poses.size() + seen.size());
     for (const Seen& s : seen) {
-        PedestrianPose pose = solids != nullptr ? keepFallClear(s.pose, *solids) : s.pose;
-        if (pose.stain.width > 0.0F) {
-            // After keepFallClear(), because that may turn the body.
-            pose.stain = placeStain(pose, pose.stain.width, solids);
-        }
-        poses.push_back(pose);
+        poses.push_back(settled(s.pose, solids));
     }
     return poses;
 }

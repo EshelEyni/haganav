@@ -2,8 +2,9 @@
 
 // The pedestrians as they are drawn in one frame (#196): who is in view,
 // and how each one stands between the last two simulation steps. The dead
-// people on the street are among them. See "People on the street" and "Dead
-// people" in docs/art-direction.md.
+// people on the street and the police officers on foot (#428) are among them.
+// See "People on the street", "Dead people" and "Officers" in
+// docs/art-direction.md.
 //
 // This is pure logic with no raylib. The raylib layer turns the poses into
 // one mesh (buildPedestrianFigures()) and sends it to the GPU.
@@ -14,6 +15,7 @@
 #include "core/math.hpp"
 #include "core/people/pedestrian_figures.hpp"
 #include "core/people/pedestrian_size.hpp"
+#include "core/police/officers.hpp" // kMaxOfficers
 #include "core/world.hpp"
 
 #include <cstddef>
@@ -22,8 +24,20 @@
 namespace haganav::core {
 
 // The most people drawn in one frame, walkers and dead people together. If
-// more are in view, only the ones closest to the middle of it are drawn.
+// more are in view, only the ones closest to the middle of it are drawn. A dead
+// officer counts as a dead person. The living officers come on top: all of them
+// are drawn, because the player must see every one.
 inline constexpr std::size_t kMaxDrawnPedestrians = 60;
+
+// The most triangles that all these people can have: a full list, and every
+// officer on the street with a gun. The renderer sizes its GPU buffer with it.
+inline constexpr std::size_t kMaxPeopleTriangles =
+    (kMaxDrawnPedestrians * kPersonTriangles) + (kMaxOfficers * (kPersonTriangles + kGunTriangles));
+
+// What an officer holds at this wanted level: the gun from the first level at
+// which officers may shoot (kMaxShooters), and nothing below it. So the player
+// sees when it gets dangerous.
+[[nodiscard]] Hands officerHands(int level);
 
 // When the view is taller than this many meters, no pedestrian is drawn.
 // It is the same height as kFarCarViewHeight. A person is then under 3
@@ -90,15 +104,17 @@ inline constexpr float kStainAside = 0.4F;
 [[nodiscard]] Stain placeStain(const PedestrianPose& pose, float width, const CollisionMap* solids);
 
 // The people to draw at `alpha` of the way from the previous simulation step
-// to the current one (0 to 1): each active pedestrian, and each dead person,
-// whose figure bounds touch `view`. A pedestrian's position, facing and walk
-// are blended between the two steps. A dead person does not move, and has a
-// stain. A person who is down keeps clear of the city's solids
-// (keepFallClear()).
-// If more than `maxCount` are in view, only the ones closest to the middle
-// of `view` are kept. The poses come back in pedestrian index order, and then
-// the dead, oldest first. So the same people come in the same order every
-// frame.
+// to the current one (0 to 1): each officer on foot, each active pedestrian,
+// and each dead person, whose figure bounds touch `view`. The position, facing
+// and walk of the living are blended between the two steps. A dead person does
+// not move, and has a stain. A person who is down keeps clear of the city's
+// solids (keepFallClear()).
+// If more than `maxCount` pedestrians and dead people are in view, only the
+// ones closest to the middle of `view` are kept. The officers do not count for
+// `maxCount`, and none is ever left out.
+// The officers come first, in slot order. Then come the pedestrians in index
+// order, and then the dead, oldest first. So the same people come in the same
+// order every frame.
 // A view taller than kMaxPedestrianViewHeight gets none.
 [[nodiscard]] std::vector<PedestrianPose>
 pedestriansInView(const World& world, float alpha, GroundBox view,

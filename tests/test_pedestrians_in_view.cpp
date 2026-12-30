@@ -13,6 +13,7 @@
 #include "core/people/pedestrians_in_view.hpp"
 #include "core/player.hpp"
 #include "core/player_scale.hpp"
+#include "core/police/officers.hpp"
 #include "core/spawn_ring.hpp"
 #include "core/walk_cycle.hpp"
 #include "core/world.hpp"
@@ -570,4 +571,131 @@ TEST_CASE("a stain takes the side with no wall") {
     const float first = placeStain(pose, 0.3F, nullptr).center.y;
     pose.look = 1;
     CHECK(placeStain(pose, 0.3F, nullptr).center.y == doctest::Approx(-first));
+}
+
+namespace {
+
+// How many of the poses wear the police clothes.
+std::size_t policeIn(const std::vector<PedestrianPose>& poses) {
+    return static_cast<std::size_t>(
+        std::ranges::count(poses, Outfit::Police, &PedestrianPose::outfit));
+}
+
+} // namespace
+
+TEST_CASE("every officer in view is drawn first, also when the list is full") {
+    World world(sampleMap());
+    run(world, 1);
+    const std::vector<std::size_t> active = activePeople(world);
+    REQUIRE(active.size() >= 3);
+    // Three walkers in the middle of the view, and every officer farther out.
+    for (std::size_t k = 0; k < 3; ++k) {
+        world.placePedestrian(active[k], {kFarAway.x + static_cast<float>(k), kFarAway.y});
+    }
+    for (std::size_t i = 0; i < kMaxOfficers; ++i) {
+        world.placeOfficer(i, {kFarAway.x + static_cast<float>(i), kFarAway.y + 10.0F});
+    }
+    const GroundBox view = viewAround(kFarAway, 40.0F);
+    for (const std::size_t room : {std::size_t{0}, std::size_t{2}, kMaxDrawnPedestrians}) {
+        CAPTURE(room);
+        const std::vector<PedestrianPose> poses = pedestriansInView(world, 1.0F, view, room);
+        CHECK(poses.size() == kMaxOfficers + std::min(room, std::size_t{3}));
+        CHECK(policeIn(poses) == kMaxOfficers);
+        for (std::size_t i = 0; i < kMaxOfficers; ++i) {
+            CAPTURE(i);
+            REQUIRE(poses[i].outfit == Outfit::Police);
+            CHECK(samePlace(poses[i].position, world.officers()->position(i)));
+            CHECK(poses[i].look == officerLook(i));
+        }
+    }
+
+    // An officer out of view is not drawn, and nobody is drawn from far up.
+    CHECK(policeIn(pedestriansInView(world, 1.0F, viewAround(kFarAway, 5.0F))) == 0);
+    CHECK(pedestriansInView(world, 1.0F, viewAround(kFarAway, 160.0F)).empty());
+    // Those who sit in their cars are not drawn either.
+    World empty(sampleMap());
+    run(empty, 1);
+    CHECK(policeIn(pedestriansInView(empty, 1.0F, kWholeTown)) == 0);
+}
+
+TEST_CASE("an officer is blended between two steps") {
+    World world(sampleMap());
+    world.placePlayer(kNextToOpenSpot);
+    world.placeOfficer(3, {kOpenSpot.x, kOpenSpot.y + 10.0F});
+    // The police know where the player is, so the officer runs there.
+    world.startWanted(1);
+    Wanted wanted = world.wanted();
+    wanted.phase = ChasePhase::Chase;
+    world.setWanted(wanted);
+    run(world, 30);
+    REQUIRE(world.officers()->active(3));
+    const Vec2 before = world.officers()->previousPosition(3);
+    const Vec2 now = world.officers()->position(3);
+    REQUIRE(!samePlace(before, now));
+    const std::vector<PedestrianPose> poses =
+        pedestriansInView(world, 0.5F, viewAround(now, 20.0F));
+    REQUIRE(policeIn(poses) == 1);
+    CHECK(samePlace(poses[0].position, lerp(before, now, 0.5F)));
+    CHECK(poses[0].facing == doctest::Approx(lerpFacing(world.officers()->previousFacing(3),
+                                                        world.officers()->facing(3), 0.5F)));
+    const WalkState walk =
+        lerpWalk(world.officers()->previousWalk(3), world.officers()->walk(3), 0.5F);
+    CHECK(poses[0].walk.phase == doctest::Approx(walk.phase));
+    CHECK(poses[0].walk.stride == doctest::Approx(walk.stride));
+    CHECK(poses[0].walk.stride > 0.0F);
+}
+
+TEST_CASE("officers hold the gun from level 3") {
+    World world(sampleMap());
+    run(world, 1);
+    world.placeOfficer(0, kFarAway);
+    const GroundBox view = viewAround(kFarAway, 10.0F);
+    for (int level = 0; level <= kMaxLevel; ++level) {
+        CAPTURE(level);
+        const Hands expected = level >= 3 ? Hands::Gun : Hands::Empty;
+        CHECK(officerHands(level) == expected);
+        world.startWanted(level); // level 0 changes nothing
+        const std::vector<PedestrianPose> poses = pedestriansInView(world, 1.0F, view);
+        REQUIRE(poses.size() == 1);
+        CHECK(poses[0].hands == expected);
+    }
+    // Everyone else has empty hands, at any level.
+    for (const PedestrianPose& pose : pedestriansInView(world, 1.0F, kWholeTown)) {
+        CHECK(pose.hands == Hands::Empty);
+    }
+}
+
+TEST_CASE("a dead officer keeps the clothes and the skin, and has a stain") {
+    World world(sampleMap());
+    run(world, 1);
+    constexpr std::size_t kSlot = 5;
+    world.placePlayer(kNextToOpenSpot);
+    world.placeOfficer(kSlot, kOpenSpot);
+    const GroundBox view = viewAround(kOpenSpot, 10.0F);
+    std::vector<PedestrianPose> poses = pedestriansInView(world, 1.0F, view);
+    REQUIRE(policeIn(poses) == 1);
+    const std::uint32_t look = poses[0].look;
+
+    world.setOfficerHealth(kSlot, {.points = 0.0F});
+    run(world, 2 * kSimHz);
+    REQUIRE(world.fallen().size() == 1);
+    poses = pedestriansInView(world, 1.0F, view);
+    // The dead come last. Walkers may stand in front of them in the list.
+    REQUIRE(policeIn(poses) == 1);
+    const PedestrianPose& dead = poses.back();
+    CHECK(dead.outfit == Outfit::Police);
+    CHECK(dead.look == look);
+    CHECK(dead.down == 1.0F);
+    CHECK(dead.stain.width == kStainWidth);
+    CHECK(dead.hands == Hands::Empty);
+}
+
+TEST_CASE("the most people ever drawn fit in the renderer's buffer") {
+    // A full list, and every officer on their feet with a gun.
+    std::vector<PedestrianPose> poses(kMaxDrawnPedestrians + kMaxOfficers);
+    for (std::size_t i = 0; i < kMaxOfficers; ++i) {
+        poses[i].outfit = Outfit::Police;
+        poses[i].hands = officerHands(kMaxLevel);
+    }
+    CHECK(buildPedestrianFigures(poses).triangleCount() == kMaxPeopleTriangles);
 }

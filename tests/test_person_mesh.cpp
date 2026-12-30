@@ -251,15 +251,17 @@ TEST_CASE("addPlacedPerson adds exactly what placeMesh(buildTippedPersonMesh()) 
         const PersonShape shape{.walkPhase = 0.09F * f,
                                 .stride = (i % 3 == 0) ? 0.0F : 0.6F * static_cast<float>(i % 3),
                                 .colors = kPlayerColors,
-                                .tipBack = (i % 4 == 0) ? 0.0F : kHalfPi * 0.25F * f / 3.0F};
+                                .tipBack = (i % 4 == 0) ? 0.0F : kHalfPi * 0.25F * f / 3.0F,
+                                .hands = (i % 5 == 0) ? Hands::Gun : Hands::Empty};
         const PersonPlacement at{.position = {(3.0F * f) - 7.0F, 11.0F - f},
                                  .facing = (0.7F * f) - 2.0F,
                                  .scale = 1.0F + (0.1F * f)};
         addPlacedPerson(crowd, shape, at);
 
-        const MeshData one = placeMesh(
-            buildTippedPersonMesh(shape.walkPhase, shape.stride, shape.colors, shape.tipBack),
-            at.position, at.facing, at.scale);
+        const MeshData one =
+            placeMesh(buildTippedPersonMesh(shape.walkPhase, shape.stride, shape.colors,
+                                            shape.tipBack, shape.hands),
+                      at.position, at.facing, at.scale);
         expected.positions.insert(expected.positions.end(), one.positions.begin(),
                                   one.positions.end());
         expected.uvs.insert(expected.uvs.end(), one.uvs.begin(), one.uvs.end());
