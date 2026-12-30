@@ -7,6 +7,7 @@
 #include <format>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 using haganav::core::parseOptions;
@@ -212,7 +213,7 @@ TEST_CASE("--player-at X,Y is parsed as a ground point") {
 }
 
 TEST_CASE("--armed is parsed and is in the help text") {
-    CHECK_FALSE(parse({}).options->armed); // without it, the player has no gun
+    CHECK_FALSE(parse({}).options->armed);
     const auto result = parse({"--armed", "--test-scene"});
     REQUIRE(result.options);
     CHECK(result.options->armed);
@@ -220,4 +221,35 @@ TEST_CASE("--armed is parsed and is in the help text") {
     const std::string_view help = haganav::core::usageText();
     CHECK(help.find("--armed") != std::string_view::npos);
     CHECK(help.find(std::format("({} shots)", haganav::core::kMaxAmmo)) != std::string_view::npos);
+}
+
+TEST_CASE("--unarmed is parsed and cannot be mixed with --armed") {
+    CHECK_FALSE(parse({}).options->unarmed);
+    const auto result = parse({"--unarmed"});
+    REQUIRE(result.options);
+    CHECK(result.options->unarmed);
+    CHECK(haganav::core::usageText().find("--unarmed") != std::string_view::npos);
+
+    const auto both = parse({"--armed", "--unarmed"});
+    CHECK_FALSE(both.options);
+    CHECK(both.error.find("--unarmed") != std::string::npos);
+}
+
+TEST_CASE("only a normal game in a window starts with the gun by default") {
+    // The options for these arguments, and what startsArmed() makes of them.
+    const auto armedWith = [](std::vector<std::string_view> args) {
+        const auto result = parse(std::move(args));
+        REQUIRE(result.options);
+        return haganav::core::startsArmed(*result.options);
+    };
+    CHECK(armedWith({}) == haganav::core::kGameStartsArmed);
+    CHECK(armedWith({"--test-scene"}) == haganav::core::kGameStartsArmed);
+    CHECK_FALSE(armedWith({"--headless"}));
+    CHECK_FALSE(armedWith({"--screenshot", "shot.png"}));
+
+    // An option from the user always wins.
+    CHECK_FALSE(armedWith({"--unarmed"}));
+    CHECK(armedWith({"--armed"}));
+    CHECK(armedWith({"--headless", "--armed"}));
+    CHECK(armedWith({"--screenshot", "shot.png", "--armed"}));
 }

@@ -138,7 +138,7 @@ int run(int argc, char** argv) {
     }
     // The player first, so a camera that follows the player starts over it.
     placeStartPlayer(*world, options);
-    if (options.armed) {
+    if (core::startsArmed(options)) {
         world->giveWeapon(core::kMaxAmmo);
     }
     placeStartCamera(*world, options);

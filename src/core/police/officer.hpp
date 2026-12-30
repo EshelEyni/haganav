@@ -12,12 +12,14 @@
 #include "core/collision_map.hpp"
 #include "core/fixed_timestep.hpp"
 #include "core/math.hpp"
+#include "core/police/around_cars.hpp"
 #include "core/police/orders.hpp"
 #include "core/police/trail.hpp"
 
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <vector>
 
 namespace haganav::core {
@@ -70,6 +72,17 @@ inline constexpr float kOfficerDoorReach = 1.2F; // meters
 // kOfficerStuckSteps, is stuck.
 inline constexpr float kOfficerHeadway = 1.0F; // meters
 inline constexpr int kOfficerStuckSteps = 3 * kSimHz;
+// Before that, they try to get past whatever blocks them. Once in this many
+// steps, they run sideways for kOfficerSidestepSteps. That is 0.85 m: enough to
+// get past another officer, and too short to count as headway. Headway is then
+// measured from where the first step aside starts. So the step to the right and
+// the one to the left do not add up, and somebody who is really stuck still
+// gives up.
+inline constexpr int kOfficerSidestepEvery = kSimHz;
+inline constexpr int kOfficerSidestepSteps = 6;
+static_assert(kOfficerRunSpeed * static_cast<float>(kSimStepSeconds) *
+                  static_cast<float>(kOfficerSidestepSteps) <
+              kOfficerHeadway);
 
 // They remember this many crumbs of their way back: about one for each meter,
 // and a few more around corners.
@@ -105,12 +118,16 @@ struct Officer {
     bool knowsWay = false;
     int lookIn = 0;
 
+    // The corner of a standing car that they run around now (see around_cars.hpp).
+    std::optional<Vec2> carTurn;
+
     // Their own crumbs, from the car to here. Not a Trail: an officer picks the
     // newest crumb up again on the way back, and a Trail cannot do that.
     std::vector<Vec2> wayBack;
 
-    // The spot where they last made headway, and the steps they have wanted to
-    // run since.
+    // The spot from which headway is measured, and the steps they have wanted to
+    // run since they last made some. The spot moves once more when they first
+    // step aside.
     Vec2 headwayAt;
     int stuckSteps = 0;
     // True after they got stuck. The player they saw then is still behind the
@@ -142,7 +159,10 @@ struct OfficerView {
 
 // One simulation step. It updates `officer`, and returns the velocity they
 // want: zero, or kOfficerRunSpeed. `trail` is the player's way as the police
-// saw it. It must not grow in a search.
+// saw it. It must not grow in a search. `standingCars` are the boxes of all
+// cars close by that stand still, also the officer's own car and the one the
+// player sits in. "Close by" is kCarsInWayReach. They run around those cars in
+// every state.
 //
 // - Chase: in phase Chase, run along nextOnTrail(). Stop kOfficerStopDistance
 //   from the player, but never with a wall in between.
@@ -157,12 +177,13 @@ struct OfficerView {
 //   them back.
 // - Stuck in Chase or Search: Return. No known way counts as stuck too. Stuck
 //   in Return: stand still (`gaveUp`).
+//   Before that, they step aside once a second (kOfficerSidestepEvery).
 // - Down: they lie and get up in the same time as a pedestrian. Then they go on.
 //
 // InCar stays InCar: the world decides who gets out. An officer in a car, or a
 // place or orders that are not finite, gives a zero velocity and changes nothing.
 [[nodiscard]] Vec2 stepOfficer(Officer& officer, const OfficerView& view, const Trail& trail,
-                               const CollisionMap& solids);
+                               const CollisionMap& solids, std::span<const TurnedBox> standingCars);
 
 // How far the officer has fallen, for the figure: 0 standing, 1 lying.
 [[nodiscard]] float downAmount(const Officer& officer);

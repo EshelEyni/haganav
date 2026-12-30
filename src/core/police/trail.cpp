@@ -50,13 +50,16 @@ std::optional<std::uint64_t> firstCrumb(const Trail& trail, const CollisionMap& 
 
 } // namespace
 
-bool stripIsFree(const CollisionMap& solids, Vec2 from, Vec2 to) {
-    const TurnedBox strip{
+TurnedBox stripBetween(Vec2 from, Vec2 to, float width) {
+    return {
         .center = lerp(from, to, 0.5F),
-        .halfSize = {distanceBetween(from, to) / 2.0F, kOfficerStripWidth / 2.0F},
+        .halfSize = {distanceBetween(from, to) / 2.0F, width / 2.0F},
         .heading = std::atan2(to.y - from.y, to.x - from.x),
     };
-    return !solids.overlapsBox(strip);
+}
+
+bool stripIsFree(const CollisionMap& solids, Vec2 from, Vec2 to) {
+    return !solids.overlapsBox(stripBetween(from, to, kOfficerStripWidth));
 }
 
 void Trail::add(Vec2 place) {
