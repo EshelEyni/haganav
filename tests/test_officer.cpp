@@ -242,6 +242,57 @@ RunAroundCars runAroundCars(const std::vector<TurnedBox>& cars, Vec2 door, Vec2 
     return result;
 }
 
+// Something that an officer cannot get around.
+struct DeadEnd {
+    CollisionMap solids = openGround();
+    std::vector<TurnedBox> cars;
+    Vec2 goal; // behind it
+};
+
+// 21 parked cars with gaps of half a meter. That is too narrow, and the row is
+// longer than an officer looks.
+DeadEnd rowWithoutWayAround() {
+    DeadEnd scene{.goal = {0.0F, 1.5F}};
+    for (int i = -10; i <= 10; ++i) {
+        scene.cars.push_back(carAt({4.9F * static_cast<float>(i), 0.0F}));
+    }
+    return scene;
+}
+
+// How long an officer runs from `start` until they give up, in seconds. The
+// officer is a real body, so they slide along the obstacle. In Return, they lost
+// their crumbs, and the goal is their door. std::nullopt after 20 s.
+std::optional<float> secondsUntilGivingUp(const DeadEnd& scene, Vec2 start, OfficerState state) {
+    PhysicsWorld physics;
+    addCityColliders(physics, scene.solids);
+    for (const TurnedBox& car : scene.cars) {
+        REQUIRE(physics.addPolygonShape(physics.addStaticBody(), boxCorners(car)));
+    }
+    const b2BodyId body = physics.addDynamicCircle(start, kPedestrianRadius);
+    REQUIRE(physics.setSafetyFactor(body, kPlayerSafetyFactor));
+
+    const bool chases = state == OfficerState::Chase;
+    Officer officer = officerAtDoor(start, 0.0F, 0);
+    officer.state = state;
+    officer.wayBack.clear();
+    Trail trail;
+    trail.add(scene.goal);
+    for (int i = 0; i < 20 * 60; ++i) {
+        const OfficerView view{.position = physics.position(body),
+                               .door = chases ? start : scene.goal,
+                               .orders = {.level = 1,
+                                          .phase = chases ? ChasePhase::Chase : ChasePhase::None,
+                                          .place = scene.goal},
+                               .seesPlayer = chases};
+        physics.setVelocity(body, stepOfficer(officer, view, trail, scene.solids, scene.cars));
+        if (chases ? officer.mustLoseSight : officer.gaveUp) {
+            return static_cast<float>(i) * kStep;
+        }
+        physics.step(kStep);
+    }
+    return std::nullopt;
+}
+
 } // namespace
 
 TEST_CASE("an officer runs around a standing car to the player, and back") {
@@ -816,6 +867,35 @@ TEST_CASE("an officer who gets nowhere goes back, and then stands still") {
     CHECK(speedOf(scene.step()) > 0.0F);
     CHECK(scene.officer.state == OfficerState::Chase);
     CHECK_FALSE(scene.officer.gaveUp);
+}
+
+TEST_CASE("an officer with no way through gives up, also if they slide along the obstacle") {
+    // They step aside to the right and to the left before they give up. The two
+    // steps together must not count as headway, or they would never stop.
+    DeadEnd scene;
+    OfficerState state = OfficerState::Chase;
+    SUBCASE("in a chase, behind a row of cars") {
+        scene = rowWithoutWayAround();
+    }
+    SUBCASE("on the way back, behind a row of cars") {
+        scene = rowWithoutWayAround();
+        state = OfficerState::Return;
+    }
+    SUBCASE("on the way back, behind a long garden wall") {
+        scene.goal = {0.0F, 1.0F};
+        scene.solids.addPolygon(
+            wallOutline({.a = {-60.0F, 0.0F}, .b = {60.0F, 0.0F}, .height = 1.0F}));
+        state = OfficerState::Return;
+    }
+    for (float x = -9.0F; x <= 9.0F; x += 1.5F) {
+        for (const float y : {-3.5F, -6.0F}) {
+            CAPTURE(x);
+            CAPTURE(y);
+            const std::optional<float> seconds = secondsUntilGivingUp(scene, {x, y}, state);
+            REQUIRE(seconds.has_value());
+            CHECK(*seconds < 10.0F);
+        }
+    }
 }
 
 TEST_CASE("an officer who knows no way counts as stuck") {

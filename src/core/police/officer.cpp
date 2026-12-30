@@ -266,6 +266,13 @@ bool giveUpIfStuck(Officer& officer, Vec2 position) {
         officer.stuckSteps = 0;
     }
     if (++officer.stuckSteps <= kOfficerStuckSteps) {
+        // The first step aside starts now (see runTo()). From here on, headway
+        // is measured from here. They may have slid along the obstacle before.
+        // Without this, that slide and a step aside could add up to headway,
+        // and somebody with no way around would try for good.
+        if (officer.stuckSteps == kOfficerSidestepEvery) {
+            officer.headwayAt = position;
+        }
         return false;
     }
     if (officer.state == OfficerState::Return) {

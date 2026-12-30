@@ -132,6 +132,23 @@ TEST_CASE("a row of cars: through a wide gap, but around the end if the gaps are
     }
 }
 
+TEST_CASE("the way does not turn right next to a second car") {
+    const CollisionMap solids = openGround();
+    // The shortest way would turn at a corner of the first car that is only
+    // 16 cm from the second one.
+    const std::vector<TurnedBox> cars{carAt({-1.843F, -1.204F}, 2.748F),
+                                      carAt({2.125F, 1.325F}, 1.459F)};
+    const std::optional<WayAround> way =
+        wayAroundCars(solids, cars, {-2.79F, -8.0F}, {2.11F, 8.0F});
+    REQUIRE(way.has_value());
+    REQUIRE_FALSE(way->turns.empty());
+    for (const Vec2 turn : way->turns) {
+        for (const TurnedBox& car : cars) {
+            CHECK(distanceToBox(turn, car) > kPedestrianRadius - 0.02F);
+        }
+    }
+}
+
 TEST_CASE("the way around a car does not go through a wall") {
     CollisionMap solids = openGround();
     const std::vector<TurnedBox> cars{carAt({0.0F, 0.0F})};

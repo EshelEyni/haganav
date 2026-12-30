@@ -17,6 +17,10 @@ constexpr float kFar = std::numeric_limits<float>::infinity();
 // It is the same 3 cm as for walls (kOfficerStripWidth).
 constexpr float kLeanSlack = 0.03F; // meters
 
+// A turn lies this much farther from its own car than the way has to. In a gap
+// that is just wide enough, it may be this much closer to the other car.
+constexpr float kTurnSlack = kCarTurnDistance - kCarPassDistance; // meters
+
 float distanceBetween(Vec2 a, Vec2 b) {
     return lengthOf(sub(b, a));
 }
@@ -28,18 +32,26 @@ struct Obstacle {
     float room = kCarPassDistance;
 };
 
+// `car` as an obstacle on a way from `from` to `to`, or std::nullopt if it does
+// not matter there.
+std::optional<Obstacle> obstacleFor(const TurnedBox& car, Vec2 from, Vec2 to) {
+    if (!(distanceBetween(car.center, from) <= kCarsInWayReach)) {
+        return std::nullopt;
+    }
+    const float closest = std::min(distanceToBox(from, car), distanceToBox(to, car));
+    // Written this way, a distance that is NaN skips the car too.
+    if (!(closest > 0.0F)) {
+        return std::nullopt;
+    }
+    return Obstacle{.box = car, .room = std::clamp(closest - kLeanSlack, 0.0F, kCarPassDistance)};
+}
+
 // The cars that matter for a way from `from` to `to`.
 std::vector<Obstacle> obstaclesFor(std::span<const TurnedBox> cars, Vec2 from, Vec2 to) {
     std::vector<Obstacle> obstacles;
     for (const TurnedBox& car : cars) {
-        if (!(distanceBetween(car.center, from) <= kCarsInWayReach)) {
-            continue;
-        }
-        const float closest = std::min(distanceToBox(from, car), distanceToBox(to, car));
-        // Written this way, a distance that is NaN skips the car too.
-        if (closest > 0.0F) {
-            obstacles.push_back(
-                {.box = car, .room = std::clamp(closest - kLeanSlack, 0.0F, kCarPassDistance)});
+        if (const std::optional<Obstacle> obstacle = obstacleFor(car, from, to)) {
+            obstacles.push_back(*obstacle);
         }
     }
     return obstacles;
@@ -51,6 +63,11 @@ bool blocks(const Obstacle& car, Vec2 from, Vec2 to) {
     if (distanceBetween(lerp(from, to, 0.5F), car.box.center) >
         (distanceBetween(from, to) / 2.0F) + carReach) {
         return false;
+    }
+    // The strip has no round end. So a turn at the corner of one car could lie
+    // too close to another car that the strip just misses.
+    if (distanceToBox(to, car.box) < car.room - kTurnSlack) {
+        return true;
     }
     return boxTouchesBox(stripBetween(from, to, 2.0F * car.room), car.box);
 }
@@ -128,7 +145,10 @@ const Obstacle* firstOnWay(std::span<const Obstacle> cars, const WayAround& way,
 } // namespace
 
 bool carInWay(std::span<const TurnedBox> cars, Vec2 from, Vec2 to) {
-    return blocked(obstaclesFor(cars, from, to), from, to);
+    return std::ranges::any_of(cars, [from, to](const TurnedBox& car) {
+        const std::optional<Obstacle> obstacle = obstacleFor(car, from, to);
+        return obstacle && blocks(*obstacle, from, to);
+    });
 }
 
 bool carCovers(std::span<const TurnedBox> cars, Vec2 spot) {
@@ -147,6 +167,9 @@ std::optional<WayAround> wayAroundCars(const CollisionMap& solids, std::span<con
     // car, look for the shortest way around that one too. So the cars that are
     // not in the way cost next to nothing. Once the way hits no car, it is the
     // shortest one: more cars could only make it longer.
+    // With walls that is not quite true. The corner of one more car could be the
+    // only place to turn at the end of a wall. That is rare, and not worth a
+    // search around every car.
     std::vector<Obstacle> inWay;
     const Obstacle* hit = firstOnWay(obstacles, {}, from, goal);
     while (inWay.size() < kMaxCarsAround) {

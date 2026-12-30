@@ -74,8 +74,10 @@ inline constexpr float kOfficerHeadway = 1.0F; // meters
 inline constexpr int kOfficerStuckSteps = 3 * kSimHz;
 // Before that, they try to get past whatever blocks them. Once in this many
 // steps, they run sideways for kOfficerSidestepSteps. That is 0.85 m: enough to
-// get past another officer, and too short to count as headway. So somebody who
-// is really stuck still gives up.
+// get past another officer, and too short to count as headway. Headway is then
+// measured from where the first step aside starts. So the step to the right and
+// the one to the left do not add up, and somebody who is really stuck still
+// gives up.
 inline constexpr int kOfficerSidestepEvery = kSimHz;
 inline constexpr int kOfficerSidestepSteps = 6;
 static_assert(kOfficerRunSpeed * static_cast<float>(kSimStepSeconds) *
@@ -123,8 +125,9 @@ struct Officer {
     // newest crumb up again on the way back, and a Trail cannot do that.
     std::vector<Vec2> wayBack;
 
-    // The spot where they last made headway, and the steps they have wanted to
-    // run since.
+    // The spot from which headway is measured, and the steps they have wanted to
+    // run since they last made some. The spot moves once more when they first
+    // step aside.
     Vec2 headwayAt;
     int stuckSteps = 0;
     // True after they got stuck. The player they saw then is still behind the
