@@ -105,7 +105,13 @@ StreetNet::StreetNet(const CityMap& map, const Routes& routes)
         street.from = edge.from;
         street.to = edge.to;
         street.points = routes.lanes()[e].points;
-        street.twin = routes.reverseOf(e);
+        // A one-way street never has a twin. The check matters for a one-way
+        // loop with two nodes: there, reverseOf() can name the other half of
+        // the loop. Then the goal counted on both halves, and a way could end
+        // on the wrong side of the loop.
+        if (!map.roads[edge.road].oneway) {
+            street.twin = routes.reverseOf(e);
+        }
         float station = 0.0F;
         for (std::size_t i = 0; i < street.points.size(); ++i) {
             if (i > 0) {

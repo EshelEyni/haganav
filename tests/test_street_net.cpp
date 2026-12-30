@@ -242,6 +242,32 @@ TEST_CASE("the wrong way along a one-way street costs 1.5 times its length") {
     CHECK(field.toGoal[1] == doctest::Approx(90.0F)); // 60 m the wrong way
 }
 
+TEST_CASE("the two halves of a one-way loop are two different streets") {
+    // A closed one-way road with two nodes. Each half is 128.06 m long. The
+    // first half runs through the south, and the second one through the north.
+    CityMap map;
+    map.graph.nodes = {{0.0F, 0.0F}, {100.0F, 0.0F}};
+    addStreet(map, 0, 1,
+              {{0.0F, 0.0F}, {50.0F, -40.0F}, {100.0F, 0.0F}, {50.0F, 40.0F}, {0.0F, 0.0F}}, true);
+    const float half = 2.0F * lengthOf(Vec2{50.0F, 40.0F});
+    map.graph.edges = {{0, 1, half, 0}, {1, 0, half, 0}};
+    const StreetNet net = netOf(map);
+
+    // The goal is on the south half, a quarter of the way along it.
+    const StreetSpot goal = spotAt(net, {25.0F, -20.0F});
+    REQUIRE(goal.edge == 0);
+    const StreetField field = net.fieldTo(goal, kFar);
+    CHECK(field.toGoal[0] == doctest::Approx(0.25F * half));
+    CHECK(field.toGoal[1] == doctest::Approx(0.75F * half * kWrongWayCost));
+
+    // The car enters the north half. Its way must not end there.
+    const StreetSpot car = spotAt(net, {90.0F, 8.0F});
+    REQUIRE(car.edge == 1);
+    const std::vector<Vec2> way = net.wayAlong(field, car, 500.0F);
+    REQUIRE_FALSE(way.empty());
+    checkNear(way.back(), goal.point);
+}
+
 TEST_CASE("the goal counts from both directions of its street") {
     const StreetNet net = netOf(grid());
     // The goal is on the lane east. The car is on the lane west, 50 m away.
@@ -311,6 +337,35 @@ TEST_CASE("wayAlong() stays on a long street with a sharp bend") {
         // Off the middle of the street by less than half its width.
         CHECK(std::min(std::abs(p.y), std::abs(p.x - 200.0F)) < kWidth / 2.0F);
     }
+}
+
+TEST_CASE("wayAlong() takes the bends of a one-way street in order, also the wrong way") {
+    CityMap map;
+    map.graph.nodes = {{0.0F, 0.0F}, {120.0F, 60.0F}};
+    addStreet(map, 0, 1, {{0.0F, 0.0F}, {60.0F, 0.0F}, {60.0F, 60.0F}, {120.0F, 60.0F}}, true);
+    const StreetNet net = netOf(map);
+    const StreetSpot car = spotAt(net, {110.0F, 60.0F}, kWestward);
+    const StreetSpot goal = spotAt(net, {10.0F, 0.0F});
+    const std::vector<Vec2> way = net.wayAlong(net.fieldTo(goal, kFar), car, 500.0F);
+    REQUIRE_FALSE(way.empty());
+    checkNear(way.front(), car.point);
+    checkNear(way.back(), goal.point);
+    // 50 + 60 + 50 m, and a bit less because the two corners are rounded.
+    CHECK(lengthOfWay(way) < 160.0F);
+    CHECK(lengthOfWay(way) > 150.0F);
+    CHECK(sharpestTurn(way) < 40.0F);
+}
+
+TEST_CASE("wayAlong() reaches a goal right behind a node") {
+    const StreetNet net = netOf(grid());
+    // The goal is 2 m past node 1. That is less than the 5 m that a way
+    // leaves out after a node.
+    const StreetSpot goal = spotAt(net, {102.0F, -kHalfLane}, kEastward);
+    const StreetSpot car = spotAt(net, {40.0F, -kHalfLane}, kEastward);
+    REQUIRE(goal.edge != car.edge);
+    const std::vector<Vec2> way = net.wayAlong(net.fieldTo(goal, kFar), car, 500.0F);
+    REQUIRE_FALSE(way.empty());
+    checkNear(way.back(), goal.point);
 }
 
 TEST_CASE("wayAlong() stops after its length and after 12 streets") {
