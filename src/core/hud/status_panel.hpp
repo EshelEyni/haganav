@@ -1,12 +1,13 @@
 #pragma once
 
-// What the HUD says about the player (#352): the cash, the health, the ammo,
-// and what a weapon spot sells. The game layer (src/game/hud.cpp) only draws
-// what these functions work out.
+// What the HUD says about the player (#352): the cash, the health, the armor,
+// the ammo, and what a weapon spot sells. The game layer (src/game/hud.cpp)
+// only draws what these functions work out.
 //
 // Every place and size here is in "design pixels": pixels on a window that is
 // kHudDesignHeight tall. The game layer scales them to the real window.
 
+#include "core/combat/armor.hpp"
 #include "core/combat/cash.hpp"
 #include "core/combat/weapon.hpp"
 
@@ -28,11 +29,12 @@ inline constexpr float kHudDesignHeight = 800.0F;
 
 // --- What to show -----------------------------------------------------------------
 
-inline constexpr std::size_t kHealthSegments = 12;
+inline constexpr std::size_t kHealthSegments = 12; // the armor bar has as many
 
 // How many of the kHealthSegments are lit. It rounds up. So a player who still
 // has a little health always sees at least one lit segment, and only a player
-// with none sees an empty bar. NaN gives 0.
+// with none sees an empty bar. NaN gives 0. It works for the armor too, because
+// full armor and full health are the same number of points.
 [[nodiscard]] std::size_t litHealthSegments(float points);
 
 // The line at a weapon spot, in visual order, ready to draw. It says what the
@@ -40,16 +42,28 @@ inline constexpr std::size_t kHealthSegments = 12;
 // says why.
 [[nodiscard]] std::string weaponSpotLine(const Wallet& wallet, const Weapon& weapon);
 
+// The line under it: what the armor key buys now, or why it buys nothing.
+[[nodiscard]] std::string armorSpotLine(const Wallet& wallet, const Armor& armor);
+
 // The labels in the status panel, in logical order (see bidi.hpp).
 inline constexpr std::string_view kHealthLabel = "חיים";
+inline constexpr std::string_view kArmorLabel = "שריון";
 inline constexpr std::string_view kAmmoLabel = "תחמושת";
+
+// The two lines at a weapon spot, from top to bottom. The two keys work in the
+// same places, so there are always both lines or none.
+struct SpotLines {
+    std::string weapon; // see weaponSpotLine()
+    std::string armor;  // see armorSpotLine()
+};
 
 // Everything the HUD shows about the player, for one drawn frame.
 struct PlayerStatus {
     std::string cash; // "₪ 12,480"
     std::size_t litSegments = 0;
-    std::optional<std::string> ammo;     // the shots left, only with a gun
-    std::optional<std::string> spotLine; // only where the buy key works
+    std::optional<std::size_t> armorSegments; // only with armor above 0
+    std::optional<std::string> ammo;          // the shots left, only with a gun
+    std::optional<SpotLines> spotLines;       // only where the buy keys work
     // The mark at the cursor shows only while the gun can fire there: the
     // player is on foot, has a gun, and is in control.
     bool aimMark = false;
@@ -69,31 +83,57 @@ struct HudBox {
     [[nodiscard]] float bottom() const { return y + height; }
 };
 
-// The status panel at the bottom left. A label starts at the left edge of its
-// box, and the ammo count ends at the right edge of `ammo`.
+// Which rows the status panel has now. The health bar is always there.
+struct PanelRows {
+    bool chase = false;
+    bool armor = false;
+    bool ammo = false;
+};
+
+[[nodiscard]] PanelRows panelRows(const PlayerStatus& status);
+
+// A label with a bar under it. The label starts at the left edge of its box.
+struct BarRow {
+    HudBox label;
+    std::array<HudBox, kHealthSegments> segments;
+};
+
+// The status panel at the bottom left. A row that is not shown has no box.
 struct StatusPanelLayout {
     HudBox panel;
-    HudBox healthLabel;
-    std::array<HudBox, kHealthSegments> segments;
+    // Room for the label and, under it, the five lights. Nothing draws them
+    // yet (#420).
+    std::optional<HudBox> chase;
+    BarRow health;
+    std::optional<BarRow> armor;
+    // The label starts at the left edge, and the count ends at the right edge.
     std::optional<HudBox> ammo;
 };
 
-// The bottom edge of the panel never moves. Rows are added on top, so the
-// panel grows upward. The chase lights of M7 will go above the health bar.
-[[nodiscard]] StatusPanelLayout layoutStatusPanel(bool withAmmo);
+// From top to bottom: chase, health, armor, ammo. The bottom edge of the panel
+// never moves. So a new row makes the panel grow upward.
+[[nodiscard]] StatusPanelLayout layoutStatusPanel(PanelRows rows);
 
-// The line at a weapon spot is this tall. Its box ends kSpotLineRise above the
-// window's bottom edge, because the map credit is under it.
-inline constexpr float kSpotLineHeight = 28.0F;
-inline constexpr float kSpotLineRise = 27.0F;
+// The lines at a weapon spot. Their text is this tall.
+inline constexpr float kSpotLineHeight = 16.0F;
+// Their panel ends this far above the window's bottom edge, because the map
+// credit is under it.
+inline constexpr float kSpotLinesRise = 27.0F;
 
-// Where the line at a weapon spot goes: at the bottom, in the middle of a
-// window that is `windowWidth` design pixels wide. `lineWidth` is the width of
-// its box. `corners` holds the boxes in the bottom corners of the window: the
-// status panel and the minimap. A narrow window has no room between them, and
-// then the line goes above the ones it would cover.
-[[nodiscard]] HudBox placeSpotLine(float windowWidth, float lineWidth,
-                                   std::span<const HudBox> corners);
+// Both lines are on one panel. So they always stay together, and one can never
+// cover the other. Each box in `lines` is just as wide as its text.
+struct SpotLinesLayout {
+    HudBox panel;
+    std::array<HudBox, 2> lines; // from top to bottom
+};
+
+// Where the lines at a weapon spot go: at the bottom, in the middle of a window
+// that is `windowWidth` design pixels wide. `textWidths` are the widths of the
+// two texts, from top to bottom. `corners` holds the boxes in the bottom
+// corners of the window: the status panel and the minimap. A narrow window has
+// no room between them, and then the panel goes above the ones it would cover.
+[[nodiscard]] SpotLinesLayout placeSpotLines(float windowWidth, std::array<float, 2> textWidths,
+                                             std::span<const HudBox> corners);
 
 // The cash is at the top right. These are the distances from the window's
 // right edge to the end of the text, and from its top edge to the text box.

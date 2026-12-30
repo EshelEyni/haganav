@@ -47,6 +47,8 @@ constexpr Color kLabelText{0xe8, 0xe8, 0xee, 255};
 constexpr Color kCash{0xe3, 0xb9, 0x4a, 255};
 constexpr Color kHealthTop{0x8f, 0xc4, 0x6a, 255};
 constexpr Color kHealthBottom{0x4a, 0x8a, 0x3c, 255};
+constexpr Color kArmorTop{0x8f, 0xb4, 0xd6, 255};
+constexpr Color kArmorBottom{0x3d, 0x63, 0x90, 255};
 constexpr Color kEmptyTop{0x2b, 0x2e, 0x3a, 255};
 constexpr Color kEmptyBottom{0x22, 0x24, 0x2e, 255};
 constexpr Color kNoticeText{255, 255, 255, 255};
@@ -93,12 +95,10 @@ constexpr float kCashStroke = 1.0F;    // makes the thin font heavier
 constexpr float kCashOutline = 3.0F;   // what shows of the 6 px line around each letter
 constexpr float kCashLetterGap = 3.0F; // so the outlines do not run into the next letter
 
-// The status panel (bottom left) and the line at a weapon spot. Their places
+// The status panel (bottom left) and the lines at a weapon spot. Their places
 // are in core/hud/status_panel.hpp.
 constexpr float kLabelFontSize = 13.0F;
 constexpr float kSegmentRadius = 3.0F;
-constexpr float kSpotFontSize = 16.0F;
-constexpr float kSpotLinePadding = 14.0F;
 
 // The notice of the clinic screen.
 constexpr float kNoticeTitleSize = 24.0F;
@@ -379,11 +379,21 @@ UniqueTexture bakeStreetMap(const core::CityMap& map, const core::MinimapImage& 
     return UniqueTexture(LoadTextureFromImage(pixels.get()));
 }
 
+// The segments of a bar. The first `lit` of them run from `top` to `bottom`.
+void drawSegments(const core::BarRow& row, std::size_t lit, Color top, Color bottom, float scale) {
+    for (std::size_t i = 0; i < row.segments.size(); ++i) {
+        const bool on = i < lit;
+        drawGradientBox(toRectangle(row.segments.at(i), scale), kSegmentRadius * scale,
+                        on ? top : kEmptyTop, on ? bottom : kEmptyBottom);
+    }
+}
+
 } // namespace
 
 Hud::Hud(const core::CityMap& map, std::span<const core::Vec2> weaponSpots, HudFonts fonts)
     : font_(fonts.text), cashFont_(fonts.cash), streets_(map),
       healthLabel_(core::toVisualOrder(core::kHealthLabel)),
+      armorLabel_(core::toVisualOrder(core::kArmorLabel)),
       ammoLabel_(core::toVisualOrder(core::kAmmoLabel)),
       weaponSpots_(weaponSpots.begin(), weaponSpots.end()),
       image_(core::fitMinimapImage(map, kStreetMapPixelsPerMeter, kStreetMapMaxSize)) {
@@ -429,10 +439,10 @@ void Hud::draw(const Camera3D& camera, core::Vec2 player, float facing) const {
 void Hud::drawStatus(const core::PlayerStatus& status, std::optional<Vector2> cursor) const {
     const float scale = hudScale();
     drawCash(status.cash, scale);
-    drawStatusPanel(status, scale);
-    if (status.spotLine) {
-        drawSpotLine(*status.spotLine, core::layoutStatusPanel(status.ammo.has_value()).panel,
-                     scale);
+    const core::StatusPanelLayout layout = core::layoutStatusPanel(core::panelRows(status));
+    drawStatusPanel(status, layout, scale);
+    if (status.spotLines) {
+        drawSpotLines(*status.spotLines, layout.panel, scale);
     }
     if (status.aimMark && cursor) {
         // Last, so nothing hides where the player aims.
@@ -458,13 +468,12 @@ void Hud::drawCash(const std::string& cash, float scale) const {
     drawThickText(font, cash.c_str(), at, style, stroke, 8, kCash);
 }
 
-void Hud::drawStatusPanel(const core::PlayerStatus& status, float scale) const {
-    const core::StatusPanelLayout layout = core::layoutStatusPanel(status.ammo.has_value());
+void Hud::drawStatusPanel(const core::PlayerStatus& status, const core::StatusPanelLayout& layout,
+                          float scale) const {
     drawPanel(toRectangle(layout.panel, scale), scale);
-    for (std::size_t i = 0; i < layout.segments.size(); ++i) {
-        const bool lit = i < status.litSegments;
-        drawGradientBox(toRectangle(layout.segments.at(i), scale), kSegmentRadius * scale,
-                        lit ? kHealthTop : kEmptyTop, lit ? kHealthBottom : kEmptyBottom);
+    drawSegments(layout.health, status.litSegments, kHealthTop, kHealthBottom, scale);
+    if (status.armorSegments && layout.armor) {
+        drawSegments(*layout.armor, *status.armorSegments, kArmorTop, kArmorBottom, scale);
     }
     if (font_ == nullptr || !font_->valid()) {
         return;
@@ -474,7 +483,10 @@ void Hud::drawStatusPanel(const core::PlayerStatus& status, float scale) const {
     const auto drawLabel = [&](const std::string& text, const core::HudBox& box) {
         drawBoldText(font, text, Vector2{box.x * scale, box.y * scale}, size, kLabelText);
     };
-    drawLabel(healthLabel_, layout.healthLabel);
+    drawLabel(healthLabel_, layout.health.label);
+    if (layout.armor) {
+        drawLabel(armorLabel_, layout.armor->label);
+    }
     if (status.ammo && layout.ammo) {
         drawLabel(ammoLabel_, *layout.ammo);
         const float width = MeasureTextEx(font, status.ammo->c_str(), size, kTextSpacing).x;
@@ -484,30 +496,32 @@ void Hud::drawStatusPanel(const core::PlayerStatus& status, float scale) const {
     }
 }
 
-void Hud::drawSpotLine(const std::string& line, const core::HudBox& statusPanel,
-                       float scale) const {
+void Hud::drawSpotLines(const core::SpotLines& lines, const core::HudBox& statusPanel,
+                        float scale) const {
     if (font_ == nullptr || !font_->valid()) {
         return;
     }
     const Font& font = font_->font();
-    const float size = kSpotFontSize * scale;
-    const Vector2 extent = MeasureTextEx(font, line.c_str(), size, kTextSpacing);
-    // placeSpotLine() works in design pixels, so divide by the scale first.
+    const float size = core::kSpotLineHeight * scale;
+    // placeSpotLines() works in design pixels, so divide by the scale first.
+    const auto widthOf = [&](const std::string& text) {
+        return MeasureTextEx(font, text.c_str(), size, kTextSpacing).x / scale;
+    };
     const float windowWidth = static_cast<float>(GetScreenWidth()) / scale;
     constexpr float kRingReach = kMinimapRadius + (kRingDarkWidth / 2.0F);
     const core::HudBox minimap{.x = windowWidth - kMinimapInset - kRingReach,
                                .y = core::kHudDesignHeight - kMinimapInset - kRingReach,
                                .width = 2.0F * kRingReach,
                                .height = 2.0F * kRingReach};
-    const Rectangle box =
-        toRectangle(core::placeSpotLine(windowWidth, (extent.x / scale) + (2.0F * kSpotLinePadding),
-                                        std::array{statusPanel, minimap}),
-                    scale);
-    drawPanel(box, scale);
-    drawBoldText(
-        font, line,
-        Vector2{box.x + (kSpotLinePadding * scale), box.y + ((box.height - extent.y) / 2.0F)}, size,
-        kLabelText);
+    const core::SpotLinesLayout layout =
+        core::placeSpotLines(windowWidth, {widthOf(lines.weapon), widthOf(lines.armor)},
+                             std::array{statusPanel, minimap});
+    drawPanel(toRectangle(layout.panel, scale), scale);
+    const auto drawLine = [&](const std::string& text, const core::HudBox& box) {
+        drawBoldText(font, text, Vector2{box.x * scale, box.y * scale}, size, kLabelText);
+    };
+    drawLine(lines.weapon, layout.lines[0]);
+    drawLine(lines.armor, layout.lines[1]);
 }
 
 void Hud::drawClinicNotice(const core::ClinicNotice& notice) const {
