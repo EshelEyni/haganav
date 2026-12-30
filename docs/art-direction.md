@@ -503,6 +503,11 @@ The second line (M7) is about body armor. It says one of these, and it is a defa
 | Armor below 100, and too little cash | **אין מספיק מזומן: אפוד מגן עולה 150 ₪** |
 | Armor is full (100) | **השריון כבר מלא** |
 
+Both lines are on one panel, and each line is centered. So they stay together, also in a narrow window.
+Here is the HUD in a wide window and in a narrow one. The player has some armor and no gun:
+
+![The two lines at a weapon spot, in a wide and in a narrow window](images/hud-weapon-spot.jpg)
+
 On screen, the shekel sign always stands to the left of the number, with a space between them: in the cash and in every price.
 In the code, a price in a Hebrew sentence is written with the number first (`formatPriceInHebrew()`).
 The drawing order then puts the sign on the left.
@@ -532,7 +537,7 @@ Sizes are in pixels on a 1280 × 800 window. Scale them with the window height.
 | Area name | `#d8dbe6` (14 px) |
 | Labels (chase, health, ammo, armor) and the ammo count | `#e8e8ee` (bold, 13 px) |
 | Cash | `#e3b94a`, with a 6 px outline of `#141018` (heavy, 44 px). The letters cover half of the outline, so 3 px show. |
-| Lines at a weapon spot | `#e8e8ee` (bold, 16 px), on a panel |
+| Lines at a weapon spot | `#e8e8ee` (bold, 16 px), both on one panel |
 | Clinic notice and arrest notice (M7) | `#ffffff` (bold, 24 px), and the cost or the fine in `#e3b94a` (bold, 18 px), on a panel |
 | Chase lights (M7) | socket `rgba(18, 20, 30, 0.75)`. Lit blue: dome `#79a6ff`, glow `#3b7bff`. Lit red: dome `#ff6b6b`, glow `#ff3b3b`. Unlit dome `#3a3d4a`. |
 | Health bar | 12 segments, top-to-bottom gradient `#8fc46a` → `#4a8a3c` |

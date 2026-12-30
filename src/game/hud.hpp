@@ -48,7 +48,7 @@ public:
     // `camera` shows which ground is on screen, so the minimap can outline it.
     void draw(const Camera3D& camera, core::Vec2 player, float facing) const;
 
-    // Draws the cash, the status panel and the line at a weapon spot.
+    // Draws the cash, the status panel and the lines at a weapon spot.
     // `cursor` is where the aim mark goes, if `status` asks for one.
     void drawStatus(const core::PlayerStatus& status, std::optional<Vector2> cursor) const;
 
@@ -59,9 +59,11 @@ public:
 private:
     void drawPlate(core::Vec2 player, float scale) const;
     void drawCash(const std::string& cash, float scale) const;
-    void drawStatusPanel(const core::PlayerStatus& status, float scale) const;
-    // `statusPanel` is the panel's box, in design pixels. The line keeps clear of it.
-    void drawSpotLine(const std::string& line, const core::HudBox& statusPanel, float scale) const;
+    void drawStatusPanel(const core::PlayerStatus& status, const core::StatusPanelLayout& layout,
+                         float scale) const;
+    // `statusPanel` is the panel's box, in design pixels. The lines keep clear of it.
+    void drawSpotLines(const core::SpotLines& lines, const core::HudBox& statusPanel,
+                       float scale) const;
     void drawMinimap(const Camera3D& camera, core::Vec2 player, float facing, float scale) const;
 
     void drawMarkers(Vector2 center, core::Vec2 player, float scale) const;
@@ -74,6 +76,7 @@ private:
     std::vector<std::string> streetNames_;
     std::string areaName_;    // the city's Hebrew name, in visual order
     std::string healthLabel_; // in visual order too
+    std::string armorLabel_;
     std::string ammoLabel_;
     std::vector<core::Vec2> weaponSpots_;
     std::vector<core::Vec2> clinics_;
