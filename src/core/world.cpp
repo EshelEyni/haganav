@@ -233,6 +233,7 @@ void World::standPlayer(Vec2 at) {
 
 void World::placePlayer(Vec2 at) {
     standPlayer(at);
+    recentPlaces_.fill(playerPosition_); // nobody aims at the old place now
     if (!freeCamera_) {
         cameraFocus_ = clampToBox(playerPosition_, areaMin_, areaMax_);
         previousCameraFocus_ = cameraFocus_;
@@ -349,6 +350,7 @@ void World::addPlayer(Vec2 start) {
     physics_.setSafetyFactor(player_, kPlayerSafetyFactor);
     playerPosition_ = physics_.position(player_);
     previousPlayerPosition_ = playerPosition_;
+    recentPlaces_.fill(playerPosition_);
     cameraFocus_ = clampToBox(playerPosition_, areaMin_, areaMax_);
     previousCameraFocus_ = cameraFocus_;
 }
@@ -400,6 +402,7 @@ void World::update(const InputState& input) {
     if (input.buyArmor && playerHasControl()) {
         buyArmorAtSpot();
     }
+    enforceLaw();
 
     // The driven car's velocity after the step. On foot and in free camera
     // it counts as zero. The camera then aims right at the player, and the
@@ -1078,6 +1081,7 @@ std::vector<std::string> World::checkInvariants() const {
     checkCash(broken);
     checkPlayerHealth(broken);
     checkCrimes(broken);
+    checkWanted(broken);
     // Test scene: every building plus four walls plus the crate.
     // City: one static body holds every solid shape, and one body for each
     // pedestrian slot.

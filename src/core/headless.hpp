@@ -68,6 +68,23 @@ struct HeadlessReport {
     std::uint64_t clinicVisits = 0;
     // How many crimes the player committed, seen or not (see World::crimeLog()).
     std::uint64_t crimes = 0;
+    // What became of them. The police learned at once of `crimesSeen`, and by
+    // phone of `crimesReported`. Nobody who tells the police saw `crimesUnseen`.
+    // The rest repeated an earlier crime (see RepeatTimes), or their call never
+    // landed. `callsStopped` calls ended because all their callers died.
+    std::uint64_t crimesSeen = 0;
+    std::uint64_t crimesReported = 0;
+    std::uint64_t crimesUnseen = 0;
+    int callsStopped = 0;
+    // The wanted level at the end, and the highest one after any frame.
+    int wantedLevel = 0;
+    int peakWantedLevel = 0;
+    // The frames that ended in a chase, and those that ended in a search. Then
+    // how many chases the player got away from by hiding. The clinic ends a
+    // chase too, but that is no escape.
+    std::uint64_t chaseFrames = 0;
+    std::uint64_t searchFrames = 0;
+    std::uint64_t chasesEscaped = 0;
     Vec2 finalCameraFocus;
     Vec2 finalPlayerPosition;
     std::optional<Vec2> finalCratePosition; // empty in city mode
