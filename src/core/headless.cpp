@@ -4,6 +4,9 @@
 #include "core/combat/weapon.hpp"
 #include "core/fixed_timestep.hpp"
 #include "core/player.hpp"
+#include "core/police/crime.hpp"
+#include "core/police/orders.hpp"
+#include "core/police/wanted.hpp"
 #include "core/seek_route.hpp"
 
 #include <algorithm>
@@ -279,6 +282,10 @@ HeadlessReport runHeadless(World& world, std::uint64_t frames, const ExtraCheck&
         }
         report.peakPedestrians = std::max(report.peakPedestrians, world.activePedestrianCount());
         report.peakTrafficCars = std::max(report.peakTrafficCars, world.activeTrafficCount());
+        const Wanted& wanted = world.wanted();
+        report.peakWantedLevel = std::max(report.peakWantedLevel, wanted.level());
+        report.chaseFrames += wanted.phase == ChasePhase::Chase ? 1 : 0;
+        report.searchFrames += wanted.phase == ChasePhase::Search ? 1 : 0;
         auto broken = world.checkInvariants();
         // An empty std::function is "false", so this only runs when a check was given.
         if (extraCheck) {
@@ -338,6 +345,12 @@ HeadlessReport runHeadless(World& world, std::uint64_t frames, const ExtraCheck&
     report.armor = world.armor().points;
     report.clinicVisits = world.clinicVisits();
     report.crimes = world.crimeLog().total();
+    report.crimesSeen = world.crimeLog().count(CrimeFate::Seen);
+    report.crimesReported = world.crimeLog().callsLanded();
+    report.crimesUnseen = world.crimeLog().count(CrimeFate::Unseen);
+    report.callsStopped = world.calls().stopped();
+    report.wantedLevel = world.wanted().level();
+    report.chasesEscaped = world.chasesEscaped();
     report.finalCameraFocus = world.cameraFocus();
     report.finalPlayerPosition = world.playerPosition();
     report.finalCratePosition = world.cratePosition();
@@ -356,25 +369,30 @@ std::string toJson(const HeadlessReport& report) {
                                   ? std::format("[{},{}]", jsonNumber(report.finalCratePosition->x),
                                                 jsonNumber(report.finalCratePosition->y))
                                   : std::string("null");
-    return std::format(R"({{"ok":{},"frames_requested":{},"frames_run":{},)"
-                       R"("wall_contact_frames":{},"drive_frames":{},)"
-                       R"("pedestrians":{},"peak_pedestrians":{},)"
-                       R"("traffic_cars":{},"peak_traffic_cars":{},"knockdowns":{},)"
-                       R"("traffic_contacts":{},"junction_timeouts":{},"shots_fired":{},)"
-                       R"("people_hit":{},"kills":{},"kills_by_ai_cars":{},"kills_by_player":{},)"
-                       R"("cash":{},"player_health":{},"armor":{},)"
-                       R"("clinic_visits":{},"crimes":{},)"
-                       R"("camera":[{},{}],"player":[{},{}],"crate":{},"violations":[{}]}})",
-                       report.ok, report.framesRequested, report.framesRun,
-                       report.wallContactFrames, report.driveFrames, report.pedestrians,
-                       report.peakPedestrians, report.trafficCars, report.peakTrafficCars,
-                       report.knockdowns, report.trafficContacts, report.junctionTimeouts,
-                       report.shotsFired, report.peopleHit, report.kills, report.killsByAiCars,
-                       report.killsByPlayer, report.cash, jsonNumber(report.playerHealth),
-                       jsonNumber(report.armor), report.clinicVisits, report.crimes,
-                       jsonNumber(report.finalCameraFocus.x), jsonNumber(report.finalCameraFocus.y),
-                       jsonNumber(report.finalPlayerPosition.x),
-                       jsonNumber(report.finalPlayerPosition.y), crate, violations);
+    return std::format(
+        R"({{"ok":{},"frames_requested":{},"frames_run":{},)"
+        R"("wall_contact_frames":{},"drive_frames":{},)"
+        R"("pedestrians":{},"peak_pedestrians":{},)"
+        R"("traffic_cars":{},"peak_traffic_cars":{},"knockdowns":{},)"
+        R"("traffic_contacts":{},"junction_timeouts":{},"shots_fired":{},)"
+        R"("people_hit":{},"kills":{},"kills_by_ai_cars":{},"kills_by_player":{},)"
+        R"("cash":{},"player_health":{},"armor":{},)"
+        R"("clinic_visits":{},"crimes":{},"crimes_seen":{},)"
+        R"("crimes_reported":{},"crimes_unseen":{},"calls_stopped":{},)"
+        R"("wanted_level":{},"peak_wanted_level":{},"chase_frames":{},)"
+        R"("search_frames":{},"chases_escaped":{},)"
+        R"("camera":[{},{}],"player":[{},{}],"crate":{},"violations":[{}]}})",
+        report.ok, report.framesRequested, report.framesRun, report.wallContactFrames,
+        report.driveFrames, report.pedestrians, report.peakPedestrians, report.trafficCars,
+        report.peakTrafficCars, report.knockdowns, report.trafficContacts, report.junctionTimeouts,
+        report.shotsFired, report.peopleHit, report.kills, report.killsByAiCars,
+        report.killsByPlayer, report.cash, jsonNumber(report.playerHealth),
+        jsonNumber(report.armor), report.clinicVisits, report.crimes, report.crimesSeen,
+        report.crimesReported, report.crimesUnseen, report.callsStopped, report.wantedLevel,
+        report.peakWantedLevel, report.chaseFrames, report.searchFrames, report.chasesEscaped,
+        jsonNumber(report.finalCameraFocus.x), jsonNumber(report.finalCameraFocus.y),
+        jsonNumber(report.finalPlayerPosition.x), jsonNumber(report.finalPlayerPosition.y), crate,
+        violations);
 }
 
 } // namespace haganav::core

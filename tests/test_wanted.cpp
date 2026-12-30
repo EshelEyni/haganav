@@ -264,6 +264,29 @@ TEST_CASE("the hiding time starts after 30 s without police") {
     CHECK(stepsUntilFree(wanted, {}) == 599);
 }
 
+TEST_CASE("a newer crime makes the search wait for the police again") {
+    Wanted wanted;
+    learnOf(wanted, crimeAt({}, 1000));
+    runSteps(wanted, 1000, {});
+    REQUIRE(wanted.arrivalSteps == 1000);
+    learnOf(wanted, crimeAt({50.0F, 0.0F}, 2000));
+    CHECK(wanted.lastSeen.x == 50.0F);
+    CHECK(wanted.arrivalSteps == 0);
+    runSteps(wanted, 1799, {});
+    CHECK_FALSE(wanted.policeArrived); // the full 30 s, from the newer crime
+    stepWanted(wanted, {});
+    CHECK(wanted.policeArrived);
+}
+
+TEST_CASE("police at the scene count also while no more police can come") {
+    Wanted wanted;
+    learnOf(wanted, crimeAt({}, 1000));
+    stepWanted(wanted, {.policeAtScene = true, .policeBlocked = true});
+    CHECK(wanted.policeArrived);
+    CHECK(wanted.unseenSteps == 0); // but the hiding time still waits
+    CHECK(stepsUntilFree(wanted, {}) == 600);
+}
+
 TEST_CASE("no clock of a search runs while no police can come") {
     Wanted wanted;
     learnOf(wanted, crimeAt({}, 1000));

@@ -165,6 +165,28 @@ TEST_CASE("the crime log counts each kind and all of them") {
     CHECK(log.total() == 3);
 }
 
+TEST_CASE("the crime log adds up the points of a chase") {
+    CrimeLog log;
+    log.settle(CrimeKind::Shooting, CrimeFate::Unseen);
+    log.settle(CrimeKind::Shooting, CrimeFate::Called);
+    log.settle(CrimeKind::Shooting, CrimeFate::Repeated);
+    CHECK(log.chasePoints() == 0); // the police know of none of them
+    log.settle(CrimeKind::KillPerson, CrimeFate::Seen);
+    CHECK(log.chasePoints() == 30);
+    log.callLanded(CrimeKind::Shooting);
+    CHECK(log.chasePoints() == 40);
+    CHECK(log.callsLanded() == 1);
+    for (const CrimeFate fate :
+         {CrimeFate::Seen, CrimeFate::Called, CrimeFate::Unseen, CrimeFate::Repeated}) {
+        CHECK(log.count(fate) == 1);
+    }
+    log.endChase();
+    CHECK(log.chasePoints() == 0);
+    CHECK(log.callsLanded() == 1); // the counts are about the whole game
+    log.startChase(120);
+    CHECK(log.chasePoints() == 120);
+}
+
 TEST_CASE("taking a parked car is a crime once for each car") {
     World world;
     CHECK(getIn(world, kMyCar) == Kinds{CrimeKind::StealCar});
@@ -364,11 +386,13 @@ TEST_CASE("crimes that did not happen are reported") {
     REQUIRE(world.checkInvariants().empty());
     CrimeLog killing;
     killing.note(CrimeKind::KillPerson);
+    killing.settle(CrimeKind::KillPerson, CrimeFate::Unseen);
     world.setCrimeLog(killing);
     CHECK(world.checkInvariants() ==
           std::vector<std::string>{"the player is blamed for a death they did not cause"});
     CrimeLog shooting;
     shooting.note(CrimeKind::Shooting);
+    shooting.settle(CrimeKind::Shooting, CrimeFate::Unseen);
     world.setCrimeLog(shooting);
     CHECK(world.checkInvariants() == std::vector<std::string>{"more shootings than shots"});
     // The other way round is fine: a death may come while the player lies down.
