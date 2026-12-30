@@ -126,8 +126,39 @@ Vec2 standAndFace(Officer& officer, Vec2 direction) {
     return {};
 }
 
-Vec2 runTo(Officer& officer, Vec2 position, Vec2 goal) {
-    const Vec2 way = sub(goal, position);
+// Where to run now to get to `goal`: straight there, or first to the corner of a
+// standing car that is in the way.
+Vec2 aroundCars(Officer& officer, Vec2 position, Vec2 goal, const CollisionMap& solids,
+                std::span<const TurnedBox> cars) {
+    if (!carInWay(cars, position, goal)) {
+        officer.carTurn.reset();
+        return goal;
+    }
+    if (officer.carTurn && lengthOf(sub(*officer.carTurn, position)) <= kOnCrumb) {
+        // They reached the corner, and have to know at once where to go from
+        // there. Look from the corner itself. From a few centimeters beside it,
+        // the way on may just not be free, and they would turn back to it.
+        officer.carTurn = nextTurnAroundCars(solids, cars, *officer.carTurn, goal, std::nullopt);
+    } else if (officer.lookIn <= 0) {
+        // This search takes time. So it waits for the officer's own step, as the
+        // look along the trail does.
+        officer.carTurn = nextTurnAroundCars(solids, cars, position, goal, officer.carTurn);
+    }
+    // With no way around, they run at the car. If that does not help, they are
+    // stuck, and go back.
+    return officer.carTurn.value_or(goal);
+}
+
+Vec2 runTo(Officer& officer, Vec2 position, Vec2 goal, const CollisionMap& solids,
+           std::span<const TurnedBox> cars) {
+    Vec2 way = sub(aroundCars(officer, position, goal, solids, cars), position);
+    // Two officers who run straight at each other push with the same force, and
+    // neither gets anywhere. So both step to their right, like people who meet on
+    // a sidewalk. If that does not help, they step to their left a second later.
+    const int tries = officer.stuckSteps / kOfficerSidestepEvery;
+    if (tries > 0 && officer.stuckSteps % kOfficerSidestepEvery < kOfficerSidestepSteps) {
+        way = scaled(leftOf(way), tries % 2 == 1 ? -1.0F : 1.0F);
+    }
     const float distance = lengthOf(way);
     if (!(distance > 0.0F)) {
         return {}; // already there, and dividing by 0 gives no direction
@@ -138,7 +169,7 @@ Vec2 runTo(Officer& officer, Vec2 position, Vec2 goal) {
 
 // Runs toward `target` over the player's trail.
 Vec2 followTrail(Officer& officer, Vec2 position, Vec2 target, const Trail& trail,
-                 const CollisionMap& solids) {
+                 const CollisionMap& solids, std::span<const TurnedBox> cars) {
     std::optional<Vec2> place = officer.crumb ? trail.at(*officer.crumb) : std::nullopt;
     const bool reached = place && lengthOf(sub(*place, position)) <= kCrumbReach;
     // At 8.5 m/s, a crumb is only 7 steps away. So an officer who reached one
@@ -150,31 +181,34 @@ Vec2 followTrail(Officer& officer, Vec2 position, Vec2 target, const Trail& trai
     if (!officer.knowsWay) {
         return {};
     }
+    while (place && carCovers(cars, *place)) {
+        place = trail.at(++*officer.crumb); // a car stopped on it: on to the next one
+    }
     // No crumb means straight to the target. Between two looks it moves, so
     // the officer runs to where it is now.
-    return runTo(officer, position, place.value_or(target));
+    return runTo(officer, position, place.value_or(target), solids, cars);
 }
 
 Vec2 chase(Officer& officer, const OfficerView& view, const Trail& trail,
-           const CollisionMap& solids) {
+           const CollisionMap& solids, std::span<const TurnedBox> cars) {
     const Vec2 player = view.orders.place;
     // The free line matters: a garden wall is thin enough to stand 1 m from
     // the player on its other side.
     if (canSee(solids, view.position, player, kOfficerStopDistance)) {
         return standAndFace(officer, sub(player, view.position));
     }
-    return followTrail(officer, view.position, player, trail, solids);
+    return followTrail(officer, view.position, player, trail, solids, cars);
 }
 
 Vec2 search(Officer& officer, const OfficerView& view, const Trail& trail,
-            const CollisionMap& solids) {
+            const CollisionMap& solids, std::span<const TurnedBox> cars) {
     const Vec2 place = view.orders.place;
     if (lengthOf(sub(place, officer.searchPlace)) > 0.0F) {
         officer.searchPlace = place; // a new place: look around there for the full time
         officer.searchSteps = 0;
     }
     if (!canSee(solids, view.position, place, kOfficerStopDistance)) {
-        return followTrail(officer, view.position, place, trail, solids);
+        return followTrail(officer, view.position, place, trail, solids, cars);
     }
     if (++officer.searchSteps >= kOfficerSearchSteps) {
         enter(officer, OfficerState::Return);
@@ -186,10 +220,14 @@ Vec2 search(Officer& officer, const OfficerView& view, const Trail& trail,
 // Takes the crumbs off that the officer has reached. Being close is not enough:
 // at the end of a garden wall, the next crumb may still be behind the wall. So
 // they run on until the way to the next one is free, or until they are right on
-// this one.
-void takeReachedCrumbs(std::vector<Vec2>& way, Vec2 position, Vec2 door,
-                       const CollisionMap& solids) {
+// this one. A crumb under a car goes too, because nobody can reach it.
+void takeReachedCrumbs(std::vector<Vec2>& way, Vec2 position, Vec2 door, const CollisionMap& solids,
+                       std::span<const TurnedBox> cars) {
     while (!way.empty()) {
+        if (carCovers(cars, way.back())) {
+            way.pop_back();
+            continue;
+        }
         const float distance = lengthOf(sub(way.back(), position));
         const Vec2 next = way.size() > 1 ? way[way.size() - 2] : door;
         if (distance > kCrumbReach ||
@@ -200,7 +238,8 @@ void takeReachedCrumbs(std::vector<Vec2>& way, Vec2 position, Vec2 door,
     }
 }
 
-Vec2 goBack(Officer& officer, const OfficerView& view, const CollisionMap& solids) {
+Vec2 goBack(Officer& officer, const OfficerView& view, const CollisionMap& solids,
+            std::span<const TurnedBox> cars) {
     if (!view.door) {
         officer.stuckSteps = 0;
         return {}; // the car is gone
@@ -214,8 +253,8 @@ Vec2 goBack(Officer& officer, const OfficerView& view, const CollisionMap& solid
         return {};
     }
     std::vector<Vec2>& way = officer.wayBack;
-    takeReachedCrumbs(way, view.position, *view.door, solids);
-    return runTo(officer, view.position, way.empty() ? *view.door : way.back());
+    takeReachedCrumbs(way, view.position, *view.door, solids, cars);
+    return runTo(officer, view.position, way.empty() ? *view.door : way.back(), solids, cars);
 }
 
 // Counts the steps without headway, and gives up when there are too many.
@@ -276,7 +315,7 @@ Officer officerAtDoor(Vec2 door, float facing, std::size_t number) {
 }
 
 Vec2 stepOfficer(Officer& officer, const OfficerView& view, const Trail& trail,
-                 const CollisionMap& solids) {
+                 const CollisionMap& solids, std::span<const TurnedBox> standingCars) {
     if (officer.state == OfficerState::InCar || isBroken(view)) {
         return {};
     }
@@ -296,13 +335,13 @@ Vec2 stepOfficer(Officer& officer, const OfficerView& view, const Trail& trail,
     }
     switch (officer.state) {
     case OfficerState::Chase:
-        return chase(officer, view, trail, solids);
+        return chase(officer, view, trail, solids, standingCars);
     case OfficerState::Aim:
         return standAndFace(officer, sub(view.orders.aim, view.position));
     case OfficerState::Search:
-        return search(officer, view, trail, solids);
+        return search(officer, view, trail, solids, standingCars);
     case OfficerState::Return:
-        return goBack(officer, view, solids);
+        return goBack(officer, view, solids, standingCars);
     default:
         return {};
     }

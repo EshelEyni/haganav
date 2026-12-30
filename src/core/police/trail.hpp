@@ -60,6 +60,9 @@ private:
     std::uint64_t next_ = 0;
 };
 
+// The strip of ground `width` meters wide from `from` to `to`, as a box.
+[[nodiscard]] TurnedBox stripBetween(Vec2 from, Vec2 to, float width);
+
 // The strip that must be free for an officer to run straight: 0.54 m wide.
 // That is 3 cm less than their body on each side. An officer who slides along a
 // wall touches it, and even sinks a few millimeters into it. With a strip as
