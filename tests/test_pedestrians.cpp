@@ -191,7 +191,7 @@ std::size_t getInParkedCar(World& world) {
     for (std::size_t i = 0; i < world.carCount(); ++i) {
         const bool closer =
             !car || std::abs(world.carPosition(i).x) < std::abs(world.carPosition(*car).x);
-        if (!world.carIsTraffic(i) && closer) {
+        if (world.carIsParked(i) && closer) {
             car = i;
         }
     }
@@ -867,7 +867,7 @@ TEST_CASE("an AI car held on a crossing by its detour backs off, and the pedestr
 
     // The still car stands in the lane, 6 m before the strip.
     const std::size_t still = 0;
-    REQUIRE_FALSE(world.carIsTraffic(still));
+    REQUIRE(world.carIsParked(still));
     constexpr float kLane = 1.5F; // meters right of the center line
     constexpr float kStillBack = (kCrossingStripWidth / 2.0F) + 6.0F + kCarHalfSize.x;
     world.placeCar(still,
@@ -877,7 +877,7 @@ TEST_CASE("an AI car held on a crossing by its detour backs off, and the pedestr
     // Until the AI car is there, a second car stands beside the road, over
     // the far end of the crossing. It keeps the pedestrian at the curb.
     const std::size_t blocker = 1;
-    REQUIRE_FALSE(world.carIsTraffic(blocker));
+    REQUIRE(world.carIsParked(blocker));
     const Vec2 blockerHome = world.carPosition(blocker);
     const float blockerHeading = world.carHeading(blocker);
     const Vec2 near = world.pedestrianPosition(person);
@@ -1565,6 +1565,17 @@ TEST_CASE("a car kills at 12 m/s, knocks down at 8 and pushes at 2, whoever driv
     }
 }
 
+namespace {
+
+// A car that drives east at `speed` into the west side of a person at `at`.
+CarView carInto(Vec2 at, float speed, HarmedBy driver) {
+    return CarView{.box = {{at.x - kPedestrianRadius - kCarHalfSize.x, at.y}, kCarHalfSize, 0.0F},
+                   .velocity = {speed, 0.0F},
+                   .driver = driver};
+}
+
+} // namespace
+
 TEST_CASE("a hit kills only above 10 m/s, and the dead stay until the end of the step") {
     const CityMap map = gridCity();
     PhysicsWorld physics;
@@ -1574,15 +1585,10 @@ TEST_CASE("a hit kills only above 10 m/s, and the dead stay until the end of the
     while (!people.active(person)) {
         ++person;
     }
-    // A car drives east into the person's west side.
     const auto hitAt = [&](float speed, HarmedBy driver) {
         const Vec2 at = people.position(person);
-        const CarView car{
-            .box = {{at.x - kPedestrianRadius - kCarHalfSize.x, at.y}, kCarHalfSize, 0.0F},
-            .velocity = {speed, 0.0F},
-            .driver = driver};
         people.place(physics, person, at); // they stand still
-        people.afterStep(physics, std::array{car}, kStep);
+        people.afterStep(physics, std::array{carInto(at, speed, driver)}, kStep);
     };
     hitAt(9.9F, HarmedBy::AiCar);
     CHECK(people.knockdowns() == 1);
@@ -1609,17 +1615,6 @@ TEST_CASE("a hit kills only above 10 m/s, and the dead stay until the end of the
     CHECK(people.kills() == 2);
     CHECK(people.killsByAiCars() == 1);
 }
-
-namespace {
-
-// A car that drives east at `speed` into the west side of a person at `at`.
-CarView carInto(Vec2 at, float speed, HarmedBy driver) {
-    return CarView{.box = {{at.x - kPedestrianRadius - kCarHalfSize.x, at.y}, kCarHalfSize, 0.0F},
-                   .velocity = {speed, 0.0F},
-                   .driver = driver};
-}
-
-} // namespace
 
 TEST_CASE("each death has one cause: the first thing that took all the health") {
     const CityMap map = gridCity();
@@ -1772,7 +1767,7 @@ TEST_CASE("the player is not to blame for a car that they shove into a person") 
     std::size_t shoved = 0;
     HarmedBy cause = HarmedBy::Nobody;
     SUBCASE("a parked car") {
-        while (world.carIsTraffic(shoved) || shoved == scene.car) {
+        while (!world.carIsParked(shoved) || shoved == scene.car) {
             ++shoved;
         }
         cause = HarmedBy::LooseCar;
@@ -1823,7 +1818,7 @@ TEST_CASE("the player's car throws a person into another car inside one step: no
     const Vec2 person{spot.x + kCarHalfSize.y + kPastCorner, spot.y + reach};
     std::optional<std::size_t> parked;
     for (std::size_t i = 0; i < world.carCount() && !parked; ++i) {
-        if (!world.carIsTraffic(i) && i != scene.car) {
+        if (world.carIsParked(i) && i != scene.car) {
             parked = i;
         }
     }
@@ -1944,7 +1939,7 @@ TEST_CASE("an AI car that presses a knocked-down person into a parked car is rep
     // car cannot stop in 0.3 m, so it presses them into the parked car.
     std::optional<std::size_t> parked;
     for (std::size_t i = 0; i < world.carCount() && !parked; ++i) {
-        if (!world.carIsTraffic(i) && i != scene.car &&
+        if (world.carIsParked(i) && i != scene.car &&
             distanceBetween(world.carPosition(i), world.carPosition(scene.ai)) > 50.0F) {
             parked = i;
         }
@@ -2011,7 +2006,7 @@ TEST_CASE("the player on foot cannot move a car through a person, nor a person t
         // bumper 3 m ahead of them.
         std::optional<std::size_t> car;
         for (std::size_t i = 0; i < world.carCount() && !car; ++i) {
-            if (!world.carIsTraffic(i)) {
+            if (world.carIsParked(i)) {
                 car = i;
             }
         }
@@ -2155,7 +2150,7 @@ TEST_CASE("in a world, a hit 38 m away scares the people next to it, and a miss 
     const Vec2 player{0.0F, 50.0F};
     world.placePlayer(player);
     std::size_t car = 0;
-    while (world.carIsTraffic(car)) {
+    while (!world.carIsParked(car)) {
         ++car;
     }
     world.placeCar(car, {hits ? 0.0F : 8.0F, player.y + 38.0F + kCarHalfSize.y}, 0.0F);

@@ -37,10 +37,11 @@ inline constexpr float kSeekReach = 150.0F;
 // the way:
 // - Every solid that stops a person: buildings, garden walls, trunks, poles
 //   and the city edge. They never move.
-// - An AI car that stands still. It may stand there for long, and the
-//   player can neither take it nor push it.
+// - An AI car or a police car that stands still. It may stand there for
+//   long, and the player can neither take it nor push it.
 // These do not:
-// - A moving AI car. It is gone by the time the player gets there.
+// - A moving AI car or police car. It is gone by the time the player gets
+//   there.
 // - A parked car, or a car the player left. The player can take it, so the
 //   way simply ends there.
 // - A pedestrian. People walk on, and a runner slides past a small circle.

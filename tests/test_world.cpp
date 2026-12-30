@@ -488,8 +488,8 @@ TEST_CASE("a city world has the parked cars from placeParkedCars(), and they pas
     const std::vector<ParkedCar> expected =
         placeParkedCars(map, makeCollisionMap(map, {}), kCarHalfSize, kParkedCarSeed);
     REQUIRE_FALSE(expected.empty());
-    // The traffic pool comes after the parked cars.
-    REQUIRE(world.carCount() == expected.size() + kMaxTrafficCars);
+    // The traffic pool and the police pool come after the parked cars.
+    REQUIRE(world.carCount() == expected.size() + kMaxTrafficCars + kMaxPoliceCars);
     for (std::size_t i = 0; i < expected.size(); ++i) {
         CAPTURE(i);
         CHECK(world.carPosition(i).x == doctest::Approx(expected[i].center.x));
@@ -551,7 +551,7 @@ TEST_CASE("a city with too many parked cars keeps the one closest to the player'
     REQUIRE(city);
 
     const World world(*city);
-    REQUIRE(world.carCount() == kMaxParkedCars + kMaxTrafficCars);
+    REQUIRE(world.parkedCarCount() == kMaxParkedCars);
     bool found = false;
     for (std::size_t i = 0; i < kMaxParkedCars; ++i) {
         found = found || distanceBetween(world.carPosition(i), closest) < 0.01F;
@@ -595,7 +595,7 @@ TEST_CASE("carTouchesSolid finds buildings and walls, in the test scene and in a
 
 TEST_CASE("a car teleported into a city building is reported") {
     World world(sampleMap());
-    REQUIRE_FALSE(world.carIsTraffic(0));    // car 0 is a parked car
+    REQUIRE(world.carIsParked(0));           // car 0 is a parked car
     world.placeCar(0, {15.0F, 10.0F}, 0.0F); // the middle of the square house
     const std::vector<std::string> broken = world.checkInvariants();
     CHECK(reports(broken, "car 0 is inside a solid"));
@@ -1009,34 +1009,39 @@ std::vector<std::string> walkSouth(World& world, float seconds) {
 
 } // namespace
 
-TEST_CASE("every world holds the traffic pool after its parked cars, all inactive") {
-    const auto checkPool = [](World& world, std::size_t parked) {
-        REQUIRE(world.carCount() == parked + kMaxTrafficCars);
+TEST_CASE("every world holds the traffic pool after its parked cars, and a city the police pool") {
+    const auto checkPool = [](World& world, std::size_t parked, std::size_t police) {
+        const std::size_t firstPolice = parked + kMaxTrafficCars;
+        REQUIRE(world.carCount() == firstPolice + police);
+        CHECK(world.parkedCarCount() == parked);
+        CHECK(world.activePoliceCount() == 0);
         for (std::size_t i = 0; i < world.carCount(); ++i) {
             CAPTURE(i);
-            CHECK(world.carIsTraffic(i) == (i >= parked));
+            CHECK(world.carIsParked(i) == (i < parked));
+            CHECK(world.carIsTraffic(i) == (i >= parked && i < firstPolice));
+            CHECK(world.carIsPolice(i) == (i >= firstPolice));
             CHECK(world.carActive(i) == (i < parked));
         }
-        // The pool waits at the area's south-west corner, where nothing
+        // The pools wait at the area's south-west corner, where nothing
         // touches it.
         const Vec2 rest = world.carPosition(parked);
         CHECK(rest.x == doctest::Approx(world.areaMin().x));
         CHECK(rest.y == doctest::Approx(world.areaMin().y));
         CHECK_FALSE(world.touchesCar(rest, 1.0F));
-        // The body and shape counts include the pool's bodies, which are off.
+        // The body and shape counts include the pools' bodies, which are off.
         CHECK(world.checkInvariants().empty());
         CHECK(runChecked(world, InputState{}, kSimHz).empty());
     };
     SUBCASE("the test scene") {
         World world;
-        checkPool(world, makeTestCars().size());
+        checkPool(world, makeTestCars().size(), 0);
     }
     SUBCASE("a city") {
         const CityMap map = sampleMap();
         World world(map);
         const std::vector<ParkedCar> parked =
             placeParkedCars(map, makeCollisionMap(map, {}), kCarHalfSize, kParkedCarSeed);
-        checkPool(world, parked.size());
+        checkPool(world, parked.size(), kMaxPoliceCars);
     }
 }
 
@@ -1117,6 +1122,97 @@ TEST_CASE("an AI car whose body disagrees with its active flag is reported") {
     CHECK(world.checkInvariants().empty());
     world.setCarBodyOn(kFirstTraffic, false);
     CHECK(reports(world.checkInvariants(), car + " is active, but its body is turned off"));
+}
+
+// --- The police pool ---------------------------------------------------------
+
+namespace {
+
+// The first police car of a city.
+std::size_t firstPolice(const World& world) {
+    return world.parkedCarCount() + kMaxTrafficCars;
+}
+
+// Open ground in the sample map, away from its streets and houses.
+constexpr Vec2 kOpenGround{60.0F, 40.0F};
+
+} // namespace
+
+TEST_CASE("the police cars have the last body ids") {
+    // Box2D numbers its bodies 1, 2, 3 and so on. In a city, the one static
+    // body comes first, then the parked cars, the traffic, the player and the
+    // pedestrians. So a pool that is made last changes none of their numbers.
+    const World world(sampleMap());
+    const std::size_t police = firstPolice(world);
+    REQUIRE(world.carCount() == police + kMaxPoliceCars);
+    const auto number = [&world](std::size_t car) {
+        return static_cast<std::size_t>(world.carBody(car).index1);
+    };
+    for (std::size_t i = 0; i < police; ++i) {
+        CAPTURE(i);
+        CHECK(number(i) == i + 2);
+    }
+    const std::size_t olderBodies = 1 + police + 1 + world.pedestrianCount();
+    for (std::size_t k = 0; k < kMaxPoliceCars; ++k) {
+        CAPTURE(k);
+        CHECK(number(police + k) == olderBodies + k + 1);
+    }
+}
+
+TEST_CASE("E next to a police car does nothing, active or not") {
+    World world(sampleMap());
+    const std::size_t police = firstPolice(world);
+    // 1 m west of its side: close enough to get in, if it were free.
+    const Vec2 beside{kOpenGround.x - kCarHalfSize.y - 1.0F, kOpenGround.y};
+    world.placePlayer(beside);
+    REQUIRE_FALSE(world.touchesCar(beside, kEnterRange));
+    SUBCASE("active") {
+        world.activateCar(police, kOpenGround, kNorth, 5);
+        CHECK(world.activePoliceCount() == 1);
+        CHECK(world.activeTrafficCount() == 0);
+        REQUIRE(world.touchesCar(beside, kEnterRange));
+    }
+    SUBCASE("inactive") {
+        world.placeCar(police, kOpenGround, kNorth);
+    }
+    const std::size_t parked = world.parkedCarCount();
+    world.update(pressE());
+    CHECK_FALSE(world.playerCar().has_value());
+    CHECK(world.parkedCarCount() == parked);
+    CHECK(world.checkInvariants().empty());
+    // A parked car on the player's other side still works.
+    world.placeCar(0, {beside.x - kCarHalfSize.y - 1.0F, beside.y}, kNorth);
+    world.update(pressE());
+    CHECK(world.playerCar() == 0U);
+}
+
+TEST_CASE("a police car whose body disagrees with its active flag is reported") {
+    World world(sampleMap());
+    // The last one, so a check that forgets part of the pool fails too.
+    const std::size_t police = world.carCount() - 1;
+    REQUIRE(world.carIsPolice(police));
+    const std::string car = "car " + std::to_string(police);
+    // Inactive, but its body is on.
+    world.setCarBodyOn(police, true);
+    CHECK(reports(world.checkInvariants(), car + " is inactive, but its body is turned on"));
+    world.setCarBodyOn(police, false);
+    CHECK(world.checkInvariants().empty());
+    // Active, but its body is off.
+    world.activateCar(police, kOpenGround, kNorth, 5);
+    CHECK(world.checkInvariants().empty());
+    world.setCarBodyOn(police, false);
+    CHECK(reports(world.checkInvariants(), car + " is active, but its body is turned off"));
+}
+
+TEST_CASE("an active police car gets the usual car checks, and an inactive one gets none") {
+    World world(sampleMap());
+    const std::size_t police = firstPolice(world);
+    const Vec2 inHouse{15.0F, 10.0F}; // the middle of the square house
+    world.placeCar(police, inHouse, 0.0F);
+    CHECK(world.checkInvariants().empty()); // inactive: out of the world
+    world.activateCar(police, inHouse, 0.0F, 5);
+    const std::string car = "car " + std::to_string(police);
+    CHECK(reports(world.checkInvariants(), car + " is inside a solid"));
 }
 
 TEST_CASE("the test scene has no pedestrians") {

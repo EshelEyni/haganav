@@ -32,7 +32,7 @@ enum class HarmedBy : std::uint8_t {
     Nobody,    // nothing yet
     Player,    // the player's bullet, or the car the player drives
     AiCar,     // an AI car, also one that somebody shoved
-    PoliceCar, // a police car. The game has none yet (#409).
+    PoliceCar, // a police car, also one with nobody in it
     LooseCar,  // a car that nobody drives, such as a parked car that was shoved
 };
 // How many values HarmedBy has. LooseCar must stay the last one.

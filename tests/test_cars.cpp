@@ -763,6 +763,54 @@ TEST_CASE("activate() and deactivate() do nothing to a parked car") {
     CHECK(physics.enabled(cars.body(0)));
 }
 
+TEST_CASE("the police pool comes after the traffic pool, and every car has one role") {
+    PhysicsWorld physics;
+    Cars cars;
+    addTwoParkedAndPool(physics, cars, 3);
+    CHECK(kMaxPoliceCars == 16);
+    cars.addPolicePool(physics, kMaxPoliceCars, kRestSpot);
+    constexpr std::size_t kFirstPolice = kParked + 3;
+    REQUIRE(cars.count() == kFirstPolice + kMaxPoliceCars);
+    CHECK(cars.parkedCount() == kParked);
+    CHECK(cars.trafficCars().size() == 3); // the police cars are not in this list
+    REQUIRE(cars.policeCars().size() == kMaxPoliceCars);
+    for (std::size_t i = 0; i < cars.count(); ++i) {
+        CAPTURE(i);
+        CHECK(cars.isParked(i) == (i < kParked));
+        CHECK(cars.isTraffic(i) == (i >= kParked && i < kFirstPolice));
+        CHECK(cars.isPolice(i) == (i >= kFirstPolice));
+        CHECK(cars.active(i) == (i < kParked));
+        CHECK(physics.enabled(cars.body(i)) == (i < kParked));
+        CHECK(physics.bullet(cars.body(i))); // the same sweep as every car
+        if (i >= kFirstPolice) {
+            CHECK(cars.policeCars()[i - kFirstPolice] == i);
+        }
+    }
+}
+
+TEST_CASE("activate() works for a police car, but it is never free to take") {
+    PhysicsWorld physics;
+    Cars cars;
+    addTwoParkedAndPool(physics, cars, 1);
+    cars.addPolicePool(physics, 2, kRestSpot);
+    const std::size_t police = cars.policeCars().front();
+    constexpr Vec2 kSpot{30.0F, 0.0F};
+    REQUIRE(cars.activate(physics, police, kSpot, 0.0F, 7));
+    CHECK(cars.active(police));
+    CHECK(physics.enabled(cars.body(police)));
+    CHECK(cars.nearest(kSpot, kEnterRange) == police);
+    // It has no driver here, and still the player may not have it.
+    CHECK_FALSE(cars.nearest(kSpot, kEnterRange, Cars::Find::NoAiDriver).has_value());
+    CHECK(cars.nearest(kSpot, 100.0F, Cars::Find::NoAiDriver) == 0U);
+    // An active police car is not a parked car.
+    CHECK(cars.parkedCount() == kParked);
+
+    cars.deactivate(physics, police);
+    CHECK_FALSE(cars.active(police));
+    CHECK_FALSE(physics.enabled(cars.body(police)));
+    CHECK_FALSE(cars.nearest(kSpot, kEnterRange).has_value());
+}
+
 TEST_CASE("bodyProblem reports an inactive car with its body on, and an active car with it off") {
     PhysicsWorld physics;
     Cars cars;
