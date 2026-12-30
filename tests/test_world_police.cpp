@@ -358,13 +358,10 @@ void takeOut(World& world, WakeKind goesTo) {
 }
 
 TEST_CASE("a player who lies down or is under arrest commits no crime, whatever their car hits") {
-    WakeKind goesTo = WakeKind::Clinic;
-    SUBCASE("lying down") {
-    }
-    SUBCASE("under arrest") {
-        goesTo = WakeKind::Station;
-    }
-    SUBCASE("a person") {
+    // A loop, not SUBCASEs: doctest does not combine two groups of SUBCASEs that
+    // follow each other. So "under arrest" would never meet a person or a car.
+    for (const WakeKind goesTo : {WakeKind::Clinic, WakeKind::Station}) {
+        CAPTURE(goesTo == WakeKind::Station);
         for (const float speed : {9.0F, 20.0F}) {
             CAPTURE(speed);
             PersonScene scene(true);
@@ -374,8 +371,6 @@ TEST_CASE("a player who lies down or is under arrest commits no crime, whatever 
             CHECK(play(world, kSimHz / 2).empty());
             CHECK(world.killsByPlayer() + world.knockdowns() == 1);
         }
-    }
-    SUBCASE("a car") {
         World world;
         getIn(world, kMyCar);
         takeOut(world, goesTo);

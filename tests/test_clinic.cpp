@@ -209,7 +209,7 @@ TEST_CASE("a police station is a place to wake up, but never a clinic") {
     CHECK(samePoint(none[0], kStart));
 }
 
-TEST_CASE("the closest clinic spot wins") {
+TEST_CASE("the closest wake spot wins") {
     const std::vector<Vec2> spots{{-10.0F, 0.0F}, {10.0F, 0.0F}, {0.0F, 30.0F}};
     CHECK(samePoint(closestWakeSpot(spots, {1.0F, 0.0F}), spots[1]));
     CHECK(samePoint(closestWakeSpot(spots, {0.0F, 29.0F}), spots[2]));
