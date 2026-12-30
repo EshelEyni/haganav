@@ -14,11 +14,13 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 
 namespace haganav::core {
 
 // How tall a car is drawn, in meters. It is for drawing only: physics sees
-// a car as a flat box on the ground.
+// a car as a flat box on the ground. The light bar of a police car stands
+// on the roof, so it comes on top of this.
 inline constexpr float kCarBodyHeight = 1.45F;
 
 // Many cars can be on screen at once, so one car stays small.
@@ -50,18 +52,37 @@ inline constexpr Rgba kCarTailLight{0xd2, 0x30, 0x30, 255};
 // same orange as the player's shirt, so the player is easy to spot.
 inline constexpr Rgba kPlayerCarStripe{0xc8, 0x64, 0x1c, 255};
 
-// The colors of one car. Only the body changes from car to car.
+// The colors of a police car, from "Police cars" in docs/art-direction.md.
+// The two lamps of the light bar are dark here. Left and right are as the
+// driver sees them.
+inline constexpr Rgba kPoliceCarBody{0xf2, 0xf4, 0xf7, 255};
+inline constexpr Rgba kPoliceCarStripe{0x1f, 0x4f, 0xd1, 255};
+inline constexpr Rgba kLightBarLeftDark{0x12, 0x2b, 0x66, 255};
+inline constexpr Rgba kLightBarRightDark{0x66, 0x18, 0x18, 255};
+
+// The colors of one car, and whether it has a light bar.
 struct CarColors {
     Rgba body;
+    // A stripe of the car's own, along the middle of the hood, the roof and
+    // the trunk. Without a value, the car has none.
+    std::optional<Rgba> stripe = std::nullopt;
+    // Two dark lamps side by side on the roof. When they flash, that light
+    // is a mesh of its own. So a car that stands still keeps its mesh.
+    bool lightBar = false;
 };
 
-// Picks a parked car's colors from its `look`, a random number the car
-// keeps for its whole life. The same look always gives the same colors.
+// Every police car looks like this. Its `look` changes nothing.
+inline constexpr CarColors kPoliceCarColors{
+    .body = kPoliceCarBody, .stripe = kPoliceCarStripe, .lightBar = true};
+
+// Picks the colors of a parked car or an AI car from its `look`, a random
+// number the car keeps for its whole life. The same look always gives the
+// same colors.
 [[nodiscard]] CarColors carColors(std::uint32_t look);
 
 // Builds a car that fills a box of `halfSize` (x: half the length, y: half
 // the width) and kCarBodyHeight. The wheels poke out about 2 cm past the
-// sides, so they show a little from above.
+// sides, so they show a little from above. A light bar adds 12 cm of height.
 // Both parts of halfSize must be above 0 and the heading must be a real
 // number. If not, the mesh is empty.
 //
@@ -77,8 +98,9 @@ struct CarColors {
 // turns. Pass the same heading to placeMesh().
 //
 // With `playerAccent`, a kPlayerCarStripe stripe runs along the middle of
-// the hood and the roof. It is the car the player drives. Only the colors
-// change: the triangles are the same with or without the stripe.
+// the hood and the roof. It is the car the player drives. A car with a
+// stripe of its own never shows it: `colors.stripe` wins. A stripe only
+// changes colors: the triangles are the same with or without it.
 [[nodiscard]] MeshData buildCarMesh(Vec2 halfSize, float heading, const CarColors& colors,
                                     bool playerAccent);
 
@@ -88,7 +110,8 @@ struct CarColors {
 // and the cabin with its leaning dark windows and its roof. That is about
 // 20 triangles, not about 220, so hundreds of far cars stay cheap to draw.
 // Everything else works as in buildCarMesh(): the same space, sizes,
-// heading rule and sun shading. It has no stripe.
+// heading rule and sun shading. It shows `colors.stripe`, so a police car
+// is still white and blue. It has no light bar and no player's stripe.
 [[nodiscard]] MeshData buildFarCarMesh(Vec2 halfSize, float heading, const CarColors& colors);
 
 } // namespace haganav::core

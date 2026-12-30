@@ -1,6 +1,5 @@
 #include "core/car_figures.hpp"
 
-#include "core/art/car_mesh.hpp"
 #include "core/art/person_mesh.hpp" // placeMesh
 #include "core/car.hpp"             // kCarHalfSize
 #include "core/map/sun_shadow.hpp"
@@ -50,14 +49,13 @@ void clearMesh(MeshData& mesh) {
 
 } // namespace
 
-CarFigure buildCarFigure(Vec2 position, float heading, std::uint32_t look, bool playerAccent,
+CarFigure buildCarFigure(Vec2 position, float heading, const CarColors& colors, bool playerAccent,
                          CarDetail detail) {
     // The same heading goes to both calls. The car mesh only uses it to
     // light the sides that face the sun, and placeMesh() turns the car to it.
     // The scale is 1: the car is drawn life size, like its physics box.
     // (The car mesh does not stretch heights with the size, so a scale
     // would bend the car's shape anyway.)
-    const CarColors colors = carColors(look);
     const MeshData mesh = detail == CarDetail::Far
                               ? buildFarCarMesh(kCarHalfSize, heading, colors)
                               : buildCarMesh(kCarHalfSize, heading, colors, playerAccent);
@@ -70,7 +68,9 @@ CarFigure buildCarFigure(Vec2 position, float heading, std::uint32_t look, bool 
 GroundBox carFigureBounds(Vec2 position) {
     // The farthest a corner gets from the center, at any heading.
     const float reach = std::hypot(kCarHalfSize.x, kCarHalfSize.y + kWheelMargin);
-    // The shadow of the roof's corner lands farthest to the north-east.
+    // The shadow of the roof's corner lands farthest to the north-east. A
+    // light bar is a little higher than the roof. But it stands near the
+    // middle of the car, so its shadow stays inside this box too.
     const Vec2 shadow = shadowPoint({}, kCarHeight);
     return {{position.x - reach, position.y - reach},
             {position.x + reach + shadow.x, position.y + reach + shadow.y}};
@@ -122,6 +122,10 @@ std::vector<std::size_t> carsInView(const World& world, float alpha, GroundBox v
     return cars;
 }
 
+CarColors carColorsOf(const World& world, std::size_t car) {
+    return world.carIsPolice(car) ? kPoliceCarColors : carColors(world.carLook(car));
+}
+
 const CarFigures& CarFigureBuilder::build(const World& world, float alpha, GroundBox view) {
     const std::optional<std::size_t> playerCar = world.playerCar();
     const bool farView = view.max.y - view.min.y > kFarCarViewHeight;
@@ -155,7 +159,7 @@ const CarFigures& CarFigureBuilder::build(const World& world, float alpha, Groun
                              .accent = accent,
                              .detail = detail,
                              .figure = buildCarFigure(pose.position, pose.heading,
-                                                      world.carLook(car), accent, detail)});
+                                                      carColorsOf(world, car), accent, detail)});
             ++figures_.built;
         }
     }
