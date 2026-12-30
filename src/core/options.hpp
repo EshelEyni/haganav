@@ -27,7 +27,19 @@ struct Options {
     // Where the player starts. Empty means the usual start.
     std::optional<Vec2> playerAt; // --player-at X,Y: ground point in map meters
     bool armed = false;           // --armed: the player starts with the gun and full ammo
+    bool unarmed = false;         // --unarmed: the player starts without the gun
 };
+
+// For now, a normal game in a window starts with the gun and full ammo, so
+// that everything is easy to try. Set this to false and the player has to
+// buy the gun again (#459).
+inline constexpr bool kGameStartsArmed = true;
+
+// Whether the player starts with the gun and full ammo. --armed and --unarmed
+// decide it. Without them, only a normal game in a window follows
+// kGameStartsArmed. Headless runs and screenshots start without the gun, so
+// that their results stay comparable with older ones.
+[[nodiscard]] bool startsArmed(const Options& options);
 
 // --bench draws at most this many timed frames. The cap stops a typo such
 // as 1000000000 from running for hours, and it keeps the count in an int.
@@ -42,7 +54,7 @@ struct ParseResult {
 // Parses the arguments AFTER the program name.
 // Supported: --headless, --frames N, --map PATH, --test-scene, --screenshot PATH,
 // --look-at X,Y, --camera-height H, --bench N, --player-at X,Y, --armed,
-// --help.
+// --unarmed, --help.
 [[nodiscard]] ParseResult parseOptions(std::span<const std::string_view> args);
 
 [[nodiscard]] std::string_view usageText();

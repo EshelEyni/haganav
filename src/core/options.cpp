@@ -62,6 +62,8 @@ ParseResult parseOptions(std::span<const std::string_view> args) {
             options.testScene = true;
         } else if (arg == "--armed") {
             options.armed = true;
+        } else if (arg == "--unarmed") {
+            options.unarmed = true;
         } else if (arg == "--map") {
             if (i + 1 >= args.size() || args[i + 1].empty()) {
                 return {std::nullopt, "--map needs a file path"};
@@ -147,6 +149,9 @@ ParseResult parseOptions(std::span<const std::string_view> args) {
     if (options.testScene && !options.mapPath.empty()) {
         return {std::nullopt, "--map and --test-scene cannot be used together"};
     }
+    if (options.armed && options.unarmed) {
+        return {std::nullopt, "--armed and --unarmed cannot be used together"};
+    }
     if (framesGiven && !options.headless) {
         return {std::nullopt, "--frames only works with --headless"};
     }
@@ -156,9 +161,18 @@ ParseResult parseOptions(std::span<const std::string_view> args) {
     return {options, {}};
 }
 
+bool startsArmed(const Options& options) {
+    if (options.armed || options.unarmed) {
+        return options.armed;
+    }
+    const bool normalGame = !options.headless && options.screenshotPath.empty();
+    return normalGame && kGameStartsArmed;
+}
+
 std::string_view usageText() {
     return "Usage: haganav [--map PATH | --test-scene] [--headless [--frames N]]\n"
-           "               [--look-at X,Y] [--camera-height H] [--player-at X,Y] [--armed]\n"
+           "               [--look-at X,Y] [--camera-height H] [--player-at X,Y]\n"
+           "               [--armed | --unarmed]\n"
            "               [--screenshot PATH [--bench N]] [--help]\n"
            "\n"
            "  --headless   Run the simulation without a window.\n"
@@ -177,7 +191,9 @@ std::string_view usageText() {
            "               meters. Without it, a city starts the player on a sidewalk\n"
            "               near its center.\n"
            "  --armed      Start the player with the gun and full ammo (300 shots).\n"
-           "               Without it, the player must buy the gun at a weapon spot.\n"
+           "               For now, a normal game in a window always starts like this.\n"
+           "  --unarmed    Start the player without the gun. They must buy it at a\n"
+           "               weapon spot. --headless and --screenshot start like this.\n"
            "  --screenshot PATH\n"
            "               Open a hidden window, save one frame as a PNG file, and quit.\n"
            "  --bench N    With --screenshot: turn vsync off and time N frames before\n"
