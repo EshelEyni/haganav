@@ -1,5 +1,6 @@
 #include "game/window_app.hpp"
 
+#include "core/art/phone_mesh.hpp"
 #include "core/art/pickup_mesh.hpp"
 #include "core/art/shot_mesh.hpp"
 #include "core/camera_rig.hpp"
@@ -402,6 +403,7 @@ int runWindowed(core::World& world, const core::CityMap* map, const core::CityPr
             core::pedestriansInView(world, alpha, view);
         core::buildPedestrianFigures(people, pedestrians);
         const core::MeshData shots = core::buildShotMesh(world.shots(), wallColors);
+        const core::MeshData phones = core::buildPhoneMesh(core::phonePlaces(world, alpha), view);
         const core::MeshData pickups = core::buildPickupMesh(weaponCrates, world.cashDrops(), view);
 
         BeginDrawing();
@@ -422,6 +424,7 @@ int runWindowed(core::World& world, const core::CityMap* map, const core::CityPr
             drawTriangles(cars.playerCar);
             drawHiddenPlayer(figure);
             drawTriangles(figure);
+            drawTriangles(phones); // a tree canopy hides them, as it hides the callers
             // See-through, so after all that is solid.
             drawTriangles(shots);
             // Last, as it wipes the depth buffer. Where the car is in plain

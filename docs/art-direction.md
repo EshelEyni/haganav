@@ -398,8 +398,13 @@ So the player understands why the chase lights come on.
 - It is a plain phone with no brand: a dark body, `#141018`, and a pale screen, `#8fd0ff`.
 - It is 0.5 m wide and 0.9 m high. A life-size phone would be too small to see.
 - It lies flat over the head and faces the camera. It always stands upright on the screen, whichever way the person walks.
+- People also call from the ground, after a car knocked them down. The phone is over their head then too.
+  It stays higher than a car, so the car that hit them does not hide it.
+- A tree canopy hides it, as it hides the caller.
 - It shows from the crime until the call lands (4 s) or the caller dies. One person has at most one phone.
 - When the view is taller than 300 m, it is not drawn, as the people are not.
+
+![Three callers: two on their feet, and one whom a car knocked down](images/phone-over-caller.jpg)
 
 ### The arrest ring
 

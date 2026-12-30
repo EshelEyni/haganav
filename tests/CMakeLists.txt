@@ -43,6 +43,7 @@ add_executable(haganav_tests
     test_pedestrians.cpp
     test_pedestrians_in_view.cpp
     test_person_mesh.cpp
+    test_phone_mesh.cpp
     test_physics_world.cpp
     test_pickup_mesh.cpp
     test_plants.cpp
