@@ -8,9 +8,26 @@
 
 namespace haganav::core {
 
-std::vector<Vec2> findClinicSpots(const CityMap& map, const CollisionMap& solids, Vec2 start) {
+std::optional<WakeKind> wakeKindOf(PlaceKind place) {
+    // No `default` case on purpose. When somebody adds a PlaceKind and forgets
+    // it here, clang then stops the build and names the missing kind.
+    switch (place) {
+    case PlaceKind::Clinic:
+    case PlaceKind::Hospital:
+        return WakeKind::Clinic;
+    case PlaceKind::Police:
+        return WakeKind::Station;
+    }
+    return std::nullopt;
+}
+
+std::vector<Vec2> findWakeSpots(const CityMap& map, const CollisionMap& solids, Vec2 start,
+                                WakeKind kind) {
     std::vector<Vec2> spots;
     for (const MapPlace& place : map.places) {
+        if (wakeKindOf(place.kind) != kind) {
+            continue;
+        }
         if (const std::optional<Vec2> spot = findSpawnPoint(map, solids, place.point)) {
             spots.push_back(*spot);
         }
