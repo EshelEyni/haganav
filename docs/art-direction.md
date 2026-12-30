@@ -483,7 +483,15 @@ The status panel:
   - It shows only while the player is wanted. When the chase ends, it goes away with no notice.
   - In a chase, the lit lights are fully bright. While the police search, the lit lights dim and brighten once a second.
     They never go below half of their brightness. So a screenshot always shows the level.
+    A dimmed dome is a mix of its lit color and the unlit color. The glow gets more see-through.
+  - Each light is a dome 14 px wide on a flat foot of 18 × 4 px, in a round dark socket 24 px wide.
+    There are 6 px between two sockets. The glow is 36 px wide, so it reaches a little past the socket.
 - **Armor row** (M7): 12 segments, the same as the health bar, and rounded up in the same way. It shows only with armor above 0.
+
+Top: level 3 in a wide window. Bottom left: level 5 in a narrow window.
+Bottom right: level 3 in a search, with the lights at half and at full brightness:
+
+![The chase lights in a wide and in a narrow window, dim and bright](images/hud-chase-lights.jpg)
 
 The place of the ammo count, the aim mark, the chase row and the armor row are defaults. The user can change them.
 

@@ -2,17 +2,22 @@
 
 #include "core/combat/health.hpp"
 #include "core/combat/weapon_spots.hpp"
+#include "core/police/orders.hpp"
 #include "core/text/bidi.hpp"
 #include "core/world.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <format>
+#include <numbers>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace haganav::core {
 
@@ -29,12 +34,13 @@ constexpr float kLabelHeight = 14.0F;
 constexpr float kLabelGap = 4.0F; // between the label and its bar
 constexpr float kBarHeight = 16.0F;
 constexpr float kSegmentGap = 3.0F;
-constexpr float kRowGap = 9.0F;       // between two rows
-constexpr float kLightHeight = 24.0F; // the dark socket of a chase light
+constexpr float kRowGap = 9.0F;     // between two rows
+constexpr float kLightSize = 24.0F; // the dark socket of a chase light
+constexpr float kLightGap = 6.0F;   // between two sockets
 constexpr float kRowLeft = kPanelLeft + kPadSide;
 constexpr float kRowWidth = kPanelWidth - (2.0F * kPadSide);
 constexpr float kBarRowHeight = kLabelHeight + kLabelGap + kBarHeight;
-constexpr float kChaseRowHeight = kLabelHeight + kLabelGap + kLightHeight;
+constexpr float kChaseRowHeight = kLabelHeight + kLabelGap + kLightSize;
 
 // The panel with the lines at a weapon spot.
 constexpr float kSpotPadSide = 14.0F;  // between the panel's edge and the longer line
@@ -74,6 +80,19 @@ BarRow barRowAt(float y) {
     return row;
 }
 
+// The chase label and its lights, with the top edge at `y`.
+ChaseRow chaseRowAt(float y) {
+    ChaseRow row;
+    row.label = {.x = kRowLeft, .y = y, .width = kRowWidth, .height = kLabelHeight};
+    float x = kRowLeft;
+    for (HudBox& light : row.lights) {
+        light = {
+            .x = x, .y = y + kLabelHeight + kLabelGap, .width = kLightSize, .height = kLightSize};
+        x += kLightSize + kLightGap;
+    }
+    return row;
+}
+
 } // namespace
 
 std::size_t litHealthSegments(float points) {
@@ -83,6 +102,20 @@ std::size_t litHealthSegments(float points) {
     }
     const float part = std::min(points / kMaxHealth, 1.0F);
     return static_cast<std::size_t>(std::ceil(part * static_cast<float>(kHealthSegments)));
+}
+
+float chaseBrightness(ChasePhase phase, std::uint64_t tick) {
+    if (phase != ChasePhase::Search) {
+        return 1.0F;
+    }
+    // Take the rest of the division first, while the number is whole. A float
+    // cannot hold a big tick exactly, so the pulse would get jumpy after hours.
+    const auto step = static_cast<float>(tick % kChasePulseSteps);
+    const float angle = 2.0F * std::numbers::pi_v<float> * step / kChasePulseSteps;
+    // The cosine runs from 1 down to -1 and back. This moves it to 1 down to
+    // kChaseDimmest and back.
+    constexpr float kMiddle = (1.0F + kChaseDimmest) / 2.0F;
+    return kMiddle + ((1.0F - kMiddle) * std::cos(angle));
 }
 
 std::string weaponSpotLine(const Wallet& wallet, const Weapon& weapon) {
@@ -139,6 +172,8 @@ PlayerStatus playerStatus(const World& world) {
     const Weapon& weapon = world.weapon();
     PlayerStatus status{
         .cash = formatCash(world.cash()),
+        .wantedLevel = world.wanted().level(),
+        .chaseBrightness = chaseBrightness(world.wanted().phase, world.tick()),
         .litSegments = litHealthSegments(world.playerHealth().points),
         .aimMark = inControl && weapon.hasGun && !world.playerCar(),
     };
@@ -155,10 +190,20 @@ PlayerStatus playerStatus(const World& world) {
     return status;
 }
 
+std::array<ChaseLight, kChaseLights> chaseLights(const PlayerStatus& status) {
+    std::array<ChaseLight, kChaseLights> lights;
+    for (std::size_t i = 0; i < lights.size(); ++i) {
+        const bool lit = std::cmp_less(i, status.wantedLevel);
+        lights.at(i) = {.color = i % 2 == 0 ? LightColor::Blue : LightColor::Red,
+                        .brightness = lit ? status.chaseBrightness : 0.0F};
+    }
+    return lights;
+}
+
 PanelRows panelRows(const PlayerStatus& status) {
-    // The wanted level does not reach the HUD yet, so there is no chase row (#420).
-    return {
-        .chase = false, .armor = status.armorSegments.has_value(), .ammo = status.ammo.has_value()};
+    return {.chase = status.wantedLevel > 0,
+            .armor = status.armorSegments.has_value(),
+            .ammo = status.ammo.has_value()};
 }
 
 StatusPanelLayout layoutStatusPanel(PanelRows rows) {
@@ -180,7 +225,7 @@ StatusPanelLayout layoutStatusPanel(PanelRows rows) {
     layout.health = barRowAt(y);
     if (rows.chase) {
         y -= kRowGap + kChaseRowHeight;
-        layout.chase = HudBox{.x = kRowLeft, .y = y, .width = kRowWidth, .height = kChaseRowHeight};
+        layout.chase = chaseRowAt(y);
     }
     y -= kPadTop;
     layout.panel = {.x = kPanelLeft, .y = y, .width = kPanelWidth, .height = kPanelBottom - y};

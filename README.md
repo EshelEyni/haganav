@@ -118,6 +118,7 @@ build\debug\haganav.exe --unarmed
 
 To start a chase at once, add `--wanted N` with a level from 1 to 5. The police then search for the player at the start.
 It works with a window and with `--headless`. A level of 0 does nothing.
+The chase lights at the bottom left show the level. They dim and brighten while the police search.
 
 ```powershell
 build\debug\haganav.exe --wanted 3

@@ -74,8 +74,9 @@ private:
     // Per road: its Hebrew name in visual order, ready to draw, or empty.
     // Worked out once here, so drawing a frame does no text reordering.
     std::vector<std::string> streetNames_;
-    std::string areaName_;    // the city's Hebrew name, in visual order
-    std::string healthLabel_; // in visual order too
+    std::string areaName_;   // the city's Hebrew name, in visual order
+    std::string chaseLabel_; // in visual order too
+    std::string healthLabel_;
     std::string armorLabel_;
     std::string ammoLabel_;
     std::vector<core::Vec2> weaponSpots_;
