@@ -1,7 +1,9 @@
 #include "core/police/officers.hpp"
 
 #include "core/collision_map.hpp"
+#include "core/combat/health.hpp"
 #include "core/math.hpp"
+#include "core/people/car_awareness.hpp"
 #include "core/people/pedestrian_size.hpp"
 #include "core/people/pedestrians.hpp"
 #include "core/people/walker.hpp"
@@ -17,6 +19,7 @@
 #include <cmath>
 #include <cstddef>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -54,8 +57,8 @@ void Officers::place(PhysicsWorld& physics, std::size_t i, Vec2 at) {
     physics.teleport(slot.body, at);
     physics.setEnabled(slot.body, true);
     const Vec2 position = physics.position(slot.body);
-    // Everything that is not listed starts anew: no control, no excuse, and the
-    // neutral pose.
+    // Everything that is not listed starts anew: no control, no excuse, full
+    // health and the neutral pose.
     slot = Slot{.body = slot.body,
                 .officer = officerAtDoor(position, slot.officer.facing, i),
                 .position = position,
@@ -94,7 +97,9 @@ void Officers::beforeStep(PhysicsWorld& physics, const PoliceOrders& orders, con
                                .orders = orders,
                                .seesPlayer =
                                    orders.phase == ChasePhase::Chase &&
-                                   canSee(solids, slot.position, orders.place, kOfficerSight)};
+                                   canSee(solids, slot.position, orders.place, kOfficerSight),
+                               .knocked = slot.knocked};
+        slot.knocked = false; // the brain hears of a knock once
         const Vec2 wanted =
             stepOfficer(slot.officer, view, trail, solids, standingCars(slot.position));
         if (isOut(slot)) {
@@ -111,7 +116,8 @@ void Officers::setControl(PhysicsWorld& physics, std::size_t i, Vec2 velocity) {
     physics.setVelocity(slot.body, velocity);
 }
 
-void Officers::afterStep(const PhysicsWorld& physics, float dt) {
+void Officers::afterStep(const PhysicsWorld& physics, std::span<const CarView> cars, float dt) {
+    knockedByPlayer_ = 0;
     for (Slot& slot : slots_) {
         if (!isOut(slot)) {
             continue;
@@ -122,7 +128,45 @@ void Officers::afterStep(const PhysicsWorld& physics, float dt) {
         const float moved = std::hypot(slot.position.x - slot.previousPosition.x,
                                        slot.position.y - slot.previousPosition.y);
         slot.walk = advanceWalk(slot.walk, moved, dt, kPedestrianGait);
+        // The motion is still the one from the step before. See
+        // Pedestrians::afterStep() for the reason.
+        if (const std::optional<CarHit> hit = hardestHit(cars, slot.position, slot.motion)) {
+            if (hit->speed > kCarKillSpeed) {
+                harmOfficer(slot, kMaxHealth, hit->by);
+            } else if (canBeKnockedDown(slot.officer)) {
+                slot.knocked = true;
+                ++knockdowns_;
+                knockedByPlayer_ += hit->by == HarmedBy::Player ? 1 : 0;
+            }
+        }
+        if (dt > 0.0F) {
+            slot.motion = {(slot.position.x - slot.previousPosition.x) / dt,
+                           (slot.position.y - slot.previousPosition.y) / dt};
+        }
     }
+}
+
+void Officers::harm(std::size_t i, float damage, HarmedBy by) {
+    harmOfficer(slots_.at(i), damage, by);
+}
+
+void Officers::harmOfficer(Slot& slot, float damage, HarmedBy by) {
+    const bool lived = !core::isOut(slot.health);
+    // core:: is needed here. Inside the class, the plain names mean the member
+    // functions.
+    core::harm(slot.health, damage);
+    if (lived && core::isOut(slot.health)) {
+        slot.killedBy = by; // the first cause of death stays
+    }
+}
+
+void Officers::kill(PhysicsWorld& physics, std::size_t i) {
+    if (!active(i)) {
+        return;
+    }
+    ++killsBy_.at(static_cast<std::size_t>(killedBy(i)));
+    ++kills_;
+    remove(physics, i); // it keeps the health, so the slot still says "dead"
 }
 
 void Officers::notePlayerCar(const PhysicsWorld& physics,

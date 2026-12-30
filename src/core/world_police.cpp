@@ -2,6 +2,7 @@
 // does about them (#416), and the officers on foot (#419). World's functions
 // already fill world.cpp and world_combat.cpp, so these got a file of their own.
 
+#include "core/combat/health.hpp"
 #include "core/people/car_awareness.hpp"
 #include "core/people/pedestrian_size.hpp"
 #include "core/people/pedestrians.hpp"
@@ -47,6 +48,10 @@ void World::setOfficerControl(std::size_t slot, Vec2 velocity) {
     officersInCity().setControl(physics_, slot, velocity);
 }
 
+void World::setOfficerHealth(std::size_t slot, const Health& health) {
+    officersInCity().setHealth(slot, health);
+}
+
 void World::moveOfficers() {
     if (!officers_ || !solids_) {
         return; // the test scene has no officers, and no CollisionMap
@@ -73,11 +78,12 @@ void World::noteStolenCar(std::size_t car) {
 }
 
 void World::noteKnockdowns() {
-    if (!pedestrians_) {
-        return; // the test scene has no pedestrians
-    }
-    for (std::size_t n = pedestrians_->knockedByPlayer().size(); n > 0; --n) {
+    // The test scene has neither pedestrians nor officers.
+    for (std::size_t n = pedestrians_ ? pedestrians_->knockedByPlayer().size() : 0; n > 0; --n) {
         noteCrime(CrimeKind::HurtPerson);
+    }
+    for (std::size_t n = officers_ ? officers_->knockedByPlayer() : 0; n > 0; --n) {
+        noteCrime(CrimeKind::HurtOfficer);
     }
 }
 
@@ -304,14 +310,24 @@ void World::checkOfficers(std::vector<std::string>& broken) const {
         if (!(std::hypot(control.x, control.y) <= kOfficerRunSpeed + kPedestrianSpeedTolerance)) {
             report(i, "controls ask for more than a run");
         }
+        // NaN fails both compares, so broken health is reported too.
+        const float health = officers_->health(i).points;
+        const bool alive = health > 0.0F && health <= kMaxHealth;
+        if (!alive) {
+            report(i, "is dead but still walks");
+        }
     }
     checkCarsSinkInto("officer", onStreet, broken);
 }
 
 void World::checkCrimes(std::vector<std::string>& broken) const {
-    // Pedestrians counts the deaths and turnAndFire() counts the shots. The
-    // log can be lower: nothing is noted while the player is out.
-    if (crimeLog_.count(CrimeKind::KillPerson) > killsByPlayer()) {
+    // Pedestrians and Officers count the deaths, and turnAndFire() counts the
+    // shots. The log can be lower: nothing is noted while the player is out.
+    // Each pool on its own, so a mix-up of the two shows.
+    const std::uint64_t people = pedestrians_ ? pedestrians_->killsByPlayer() : 0;
+    const std::uint64_t police = officers_ ? officers_->killsBy(HarmedBy::Player) : 0;
+    if (crimeLog_.count(CrimeKind::KillPerson) > people ||
+        crimeLog_.count(CrimeKind::KillOfficer) > police) {
         broken.emplace_back("the player is blamed for a death they did not cause");
     }
     if (crimeLog_.count(CrimeKind::Shooting) > shotsFired_) {

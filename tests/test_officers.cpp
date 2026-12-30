@@ -3,20 +3,28 @@
 
 #include "core/car.hpp"
 #include "core/cars.hpp"
+#include "core/combat/cash.hpp"
+#include "core/combat/cash_spot.hpp"
+#include "core/combat/fallen.hpp"
 #include "core/combat/health.hpp"
+#include "core/combat/weapon.hpp"
 #include "core/fixed_timestep.hpp"
 #include "core/headless.hpp"
 #include "core/input.hpp"
 #include "core/map/city_map.hpp"
 #include "core/math.hpp"
+#include "core/people/car_awareness.hpp"
 #include "core/people/pedestrian_size.hpp"
 #include "core/people/pedestrians.hpp"
 #include "core/physics_world.hpp"
 #include "core/player.hpp"
+#include "core/police/crime.hpp"
+#include "core/police/crime_log.hpp"
 #include "core/police/officer.hpp"
 #include "core/police/officers.hpp"
 #include "core/police/orders.hpp"
 #include "core/police/wanted.hpp"
+#include "core/walk_cycle.hpp"
 #include "core/world.hpp"
 
 #include <doctest/doctest.h>
@@ -24,6 +32,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <numbers>
 #include <optional>
@@ -102,9 +111,25 @@ InputState brakes() {
     return input;
 }
 
+InputState fireAt(Vec2 point) {
+    InputState input;
+    input.fire = true;
+    input.aimPoint = point;
+    return input;
+}
+
 Vec2 officerAt(const World& world, std::size_t slot = kCop) {
     REQUIRE(world.officers());
     return world.officers()->position(slot);
+}
+
+// Fires one shot at `point`.
+void shootOnce(World& world, Vec2 point) {
+    const std::uint64_t before = world.shotsFired();
+    for (int i = 0; world.shotsFired() == before; ++i) {
+        REQUIRE(i < kSimHz);
+        step(world, 1, fireAt(point));
+    }
 }
 
 OfficerState stateOf(const World& world, std::size_t slot = kCop) {
@@ -201,6 +226,58 @@ TEST_CASE("the player's car excuses an officer for 0.5 s after it touched them")
     CHECK_FALSE(officers.hitByPlayer(kCop));
 }
 
+TEST_CASE("an officer who runs away from a car softens the hit") {
+    // They run at 8.5 m/s, and the car comes from behind.
+    struct Hit {
+        float speed = 0.0F;
+        bool falls = false;
+        bool dies = false;
+    };
+    for (const Hit& hit : {Hit{.speed = 11.0F}, Hit{.speed = 12.0F, .falls = true},
+                           Hit{.speed = 19.0F, .dies = true}}) {
+        CAPTURE(hit.speed);
+        PhysicsWorld physics;
+        Officers officers(physics, {});
+        officers.place(physics, kCop, {10.0F, 20.0F});
+        const auto run = [&](const std::vector<CarView>& cars) {
+            officers.setControl(physics, kCop, {kOfficerRunSpeed, 0.0F});
+            physics.step(static_cast<float>(kSimStepSeconds));
+            officers.afterStep(physics, cars, static_cast<float>(kSimStepSeconds));
+        };
+        run({});
+        const float behind = kPedestrianRadius + kCarHalfSize.x;
+        // The officer gets 14 cm ahead in the step. The car is there too.
+        const float x = officers.position(kCop).x +
+                        (kOfficerRunSpeed * static_cast<float>(kSimStepSeconds)) - behind;
+        run({{.box = {{x, 20.0F}, kCarHalfSize, 0.0F},
+              .velocity = {hit.speed, 0.0F},
+              .driver = HarmedBy::AiCar}});
+        CHECK(officers.knockdowns() == (hit.falls ? 1 : 0));
+        CHECK(officers.knockedByPlayer() == 0);
+        CHECK(isOut(officers.health(kCop)) == hit.dies);
+        CHECK(officers.killedBy(kCop) == (hit.dies ? HarmedBy::AiCar : HarmedBy::Nobody));
+    }
+}
+
+TEST_CASE("whoever takes the last health of an officer killed them") {
+    PhysicsWorld physics;
+    Officers officers(physics, {});
+    officers.place(physics, kCop, {10.0F, 20.0F});
+    officers.harm(kCop, 60.0F, HarmedBy::Player);
+    CHECK(officers.killedBy(kCop) == HarmedBy::Nobody);
+    officers.harm(kCop, 60.0F, HarmedBy::PoliceCar);
+    officers.harm(kCop, 60.0F, HarmedBy::Player); // it only hits a dead officer
+    CHECK(officers.killedBy(kCop) == HarmedBy::PoliceCar);
+    CHECK(officers.active(kCop)); // until kill()
+    officers.kill(physics, kCop);
+    officers.kill(physics, kCop); // nobody is there any more
+    CHECK_FALSE(officers.active(kCop));
+    CHECK_FALSE(physics.enabled(officers.body(kCop)));
+    CHECK(officers.kills() == 1);
+    CHECK(officers.killsBy(HarmedBy::PoliceCar) == 1);
+    CHECK(officers.killsBy(HarmedBy::Player) == 0);
+}
+
 TEST_CASE("an officer who runs stops at a wall") {
     // A step of the run is 14 cm long. Without the sweep (kPlayerSafetyFactor),
     // Box2D would let some of these officers end a step deep in the wall.
@@ -216,7 +293,7 @@ TEST_CASE("an officer who runs stops at a wall") {
             officers.setControl(physics, k, {kOfficerRunSpeed, 0.0F});
         }
         physics.step(static_cast<float>(kSimStepSeconds));
-        officers.afterStep(physics, static_cast<float>(kSimStepSeconds));
+        officers.afterStep(physics, {}, static_cast<float>(kSimStepSeconds));
         for (std::size_t k = 0; k < officers.count(); ++k) {
             REQUIRE(officers.position(k).x < -0.1F - kPedestrianRadius + kSolidOverlapTolerance);
         }
@@ -229,8 +306,12 @@ TEST_CASE("the test scene has no officers") {
     CHECK_FALSE(world.officers().has_value());
     CHECK(world.activeOfficerCount() == 0);
     CHECK_THROWS_AS(world.placeOfficer(0, {}), std::out_of_range);
+    CHECK_THROWS_AS(world.setOfficerHealth(0, {}), std::out_of_range);
     world.startWanted(5);
-    step(world, kSimHz);
+    world.giveWeapon(kAmmoPack);
+    step(world, kSimHz, fireAt({30.0F, 0.0F}));
+    CHECK(world.shotsFired() > 5);
+    CHECK(world.officersKilled() == 0);
 }
 
 TEST_CASE("a city has kMaxOfficers officers, and theirs are the last bodies") {
@@ -249,6 +330,32 @@ TEST_CASE("a city has kMaxOfficers officers, and theirs are the last bodies") {
 }
 
 // --- On the street ----------------------------------------------------------------------
+
+TEST_CASE("an officer who is placed anew did not run there") {
+    // The AI cars and the renderer look at the place one step ago. An old one
+    // would be a run across the map in a single step.
+    World world(ringCity());
+    world.placePlayer(kYard);
+    world.placeOfficer(kCop, {kYard.x - 25.0F, kYard.y});
+    for (int i = 0; i < kSimHz; ++i) {
+        keepChasing(world);
+        step(world);
+    }
+    const Officers& officers = *world.officers();
+    const WalkState before = officers.walk(kCop);
+    REQUIRE(before.stride > 0.0F);
+    keepChasing(world);
+    step(world);
+    CHECK(officers.previousWalk(kCop).phase == before.phase);
+    CHECK(officers.walk(kCop).phase != before.phase);
+    const Vec2 there{kYard.x + 30.0F, kYard.y};
+    world.placeOfficer(kCop, there);
+    CHECK(distanceBetween(officers.position(kCop), there) < 0.001F);
+    CHECK(distanceBetween(officers.previousPosition(kCop), there) < 0.001F);
+    CHECK(officers.previousFacing(kCop) == officers.facing(kCop));
+    CHECK(officers.walk(kCop).stride == 0.0F);
+    CHECK(officers.previousWalk(kCop).stride == 0.0F);
+}
 
 TEST_CASE("an officer runs to a player the police see, and stands still after the chase") {
     World world(ringCity());
@@ -406,7 +513,7 @@ TEST_CASE("an AI car brakes for an officer") {
 }
 
 TEST_CASE("a car stops at an officer's side, at any speed") {
-    // The officer runs at the car.
+    // The officer runs at the car. The fast one kills them, but it stops there too.
     for (const float speed : {2.0F, 9.0F, 25.0F}) {
         for (int k = 0; k < 12; ++k) {
             const float gap = 0.03F * static_cast<float>(k);
@@ -422,9 +529,18 @@ TEST_CASE("a car stops at an officer's side, at any speed") {
             world.placeCar(0, kYard, 0.0F, {speed, 0.0F});
             for (int i = 0; i < kSimHz / 2; ++i) {
                 keepChasing(world);
-                step(world); // it checks that the car sinks into nobody
+                // This checks that the car sinks into nobody who lives. A dead
+                // officer's place stays where they fell.
+                step(world);
+                if (world.officersKilled() > 0) {
+                    CHECK(depthInto(world, 0) <= kCarOverlapTolerance);
+                    break;
+                }
             }
-            CHECK(officerAt(world).x > kYard.x + ahead); // the hit moved them
+            CHECK(world.officersKilled() == (speed > kCarKillSpeed ? 1 : 0));
+            if (speed < kCarKillSpeed) {
+                CHECK(officerAt(world).x > kYard.x + ahead); // the hit moved them
+            }
         }
     }
 }
@@ -433,7 +549,7 @@ TEST_CASE("a car stops at an officer whom another car shoved into its way") {
     // Box2D's sweep misses these hits (see Cars::stopAtPeople()). In a scratch
     // program with random cars, a car sank 15 cm and more into an officer in
     // these three scenes, as long as World did not name the officers there.
-    // With it, no car sinks in deeper than 2 cm.
+    // The cars are slower than kCarKillSpeed: a dead officer is gone at once.
     struct Moving {
         Vec2 from;
         float heading;
@@ -446,18 +562,18 @@ TEST_CASE("a car stops at an officer whom another car shoved into its way") {
         Moving b;
     };
     const std::vector<Scene> scenes{
-        {.first = {-0.53F, 100.38F},
-         .second = {0.43F, 100.48F},
-         .a = {.from = {-3.09F, 106.21F}, .heading = 5.35F, .speed = 18.3F},
-         .b = {.from = {3.68F, 95.77F}, .heading = 2.08F, .speed = 11.1F}},
-        {.first = {-0.92F, 99.45F},
-         .second = {-0.14F, 100.51F},
-         .a = {.from = {-3.75F, 102.94F}, .heading = 5.70F, .speed = 12.3F},
-         .b = {.from = {3.10F, 103.28F}, .heading = 3.76F, .speed = 10.6F}},
-        {.first = {-0.86F, 100.45F},
-         .second = {0.16F, 101.00F},
-         .a = {.from = {-3.93F, 106.72F}, .heading = 5.22F, .speed = 19.2F},
-         .b = {.from = {3.01F, 102.03F}, .heading = 3.36F, .speed = 8.2F}},
+        {.first = {-0.40F, 100.20F},
+         .second = {0.49F, 99.71F},
+         .a = {.from = {-3.09F, 98.69F}, .heading = 0.44F, .speed = 7.5F},
+         .b = {.from = {2.86F, 102.18F}, .heading = 3.82F, .speed = 8.8F}},
+        {.first = {-0.22F, 99.53F},
+         .second = {0.88F, 99.22F},
+         .a = {.from = {-2.98F, 98.56F}, .heading = 0.61F, .speed = 9.4F},
+         .b = {.from = {3.73F, 100.94F}, .heading = 3.20F, .speed = 9.2F}},
+        {.first = {-0.73F, 99.55F},
+         .second = {0.57F, 101.00F},
+         .a = {.from = {-1.06F, 103.59F}, .heading = 4.89F, .speed = 9.9F},
+         .b = {.from = {-0.48F, 96.12F}, .heading = 1.65F, .speed = 8.4F}},
     };
     for (std::size_t k = 0; k < scenes.size(); ++k) {
         CAPTURE(k);
@@ -479,13 +595,15 @@ TEST_CASE("a car stops at an officer whom another car shoved into its way") {
             keepChasing(world);
             step(world); // it checks that no car sinks into them
         }
+        CHECK(world.officersKilled() == 0);
     }
 }
 
 TEST_CASE("the player's car throws an officer into another car: no rule fails") {
-    // The scene of #228, with an officer. Two parked cars, side to nose.
+    // The scene of #228, with an officer. Two parked cars, side to nose. The hit
+    // must not kill them, or nobody is left to throw.
     float deepest = 0.0F;
-    for (const float speed : {8.0F, 15.0F, 25.0F}) {
+    for (const float speed : {8.0F, 8.7F, 9.4F}) {
         CAPTURE(speed);
         World world(ringCity());
         const Vec2 other{kYard.x + 8.0F, kYard.y};
@@ -499,6 +617,7 @@ TEST_CASE("the player's car throws an officer into another car: no rule fails") 
             deepest = std::max(deepest, depthInto(world, 1));
             CHECK(depthInto(world, 0) <= kCarOverlapTolerance); // the excuse is not for this car
         }
+        CHECK(world.officersKilled() == 0);
     }
     CHECK(deepest > kCarOverlapTolerance); // so it needed the excuse
 }
@@ -628,6 +747,257 @@ TEST_CASE("an officer who bumps into the player is a push, not a broken rule") {
     CHECK(world.playerPosition().x > kYard.x + 1.0F);
 }
 
+// --- Hurt and killed ----------------------------------------------------------------------
+
+TEST_CASE("three bullets kill a lone officer behind a house: level 3 in the same step") {
+    World world(ringCity());
+    // East of the house, 28 m from the player, stands the only person near. The
+    // house is between them, so nobody sees or calls anything.
+    const Vec2 west{kInHouse.x - 14.0F, kInHouse.y};
+    world.giveWeapon(kAmmoPack);
+    world.placePlayer(west);
+    step(world);
+    std::size_t person = 0;
+    while (!world.pedestrianActive(person)) {
+        ++person;
+    }
+    world.placePedestrian(person, {west.x + 28.0F, west.y});
+    const Vec2 at{west.x - 4.0F, west.y};
+    world.placeOfficer(kCop, at);
+
+    for (int bullet = 1; bullet <= 2; ++bullet) {
+        CAPTURE(bullet);
+        shootOnce(world, at);
+        CHECK(world.shots().back().target == ShotTarget::Person);
+        CHECK(world.officers()->health(kCop).points ==
+              kMaxHealth - (static_cast<float>(bullet) * kBulletDamage));
+        // The first bullet is the crime. The second one adds nothing.
+        CHECK(world.crimeLog().count(CrimeKind::HurtOfficer) == 1);
+        CHECK(world.wanted().level() == 2);
+    }
+    CHECK(world.activeOfficerCount() == 1);
+    CHECK(world.kills() == 0);
+
+    shootOnce(world, at);
+    CHECK(world.crimes().back().kind == CrimeKind::KillOfficer);
+    CHECK(world.wanted().level() == 3);
+    CHECK(world.wanted().points == 160);
+    CHECK(world.wanted().phase == ChasePhase::Search);
+    CHECK(distanceBetween(world.wanted().lastSeen, west) < 0.001F);
+    // Nobody saw the shots, and nobody called.
+    CHECK(world.crimeLog().count(CrimeFate::Unseen) == 3);
+    CHECK(world.calls().all().empty());
+
+    CHECK(world.officersKilled() == 1);
+    CHECK(world.kills() == 1);
+    CHECK(world.killsByPlayer() == 1);
+    CHECK(world.peopleHit() == 3);
+    // They lie there in their uniform, next to some cash. The body is off, so
+    // the next shot flies over the spot.
+    REQUIRE(world.fallen().size() == 1);
+    const FallenPerson fallen = world.fallen().front();
+    CHECK(fallen.outfit == Outfit::Police);
+    CHECK(distanceBetween(fallen.position, at) < 0.001F);
+    CHECK(fallen.facing == world.officers()->facing(kCop));
+    CHECK(fallen.age == 0);
+    REQUIRE(world.cashDrops().size() == 1);
+    CHECK(world.cashDrops().front().amount >= kMinDrop);
+    CHECK(world.cashDrops().front().amount <= kMaxDrop);
+    CHECK(distanceBetween(world.cashDrops().front().position, at) == doctest::Approx(kCashAside));
+    CHECK(world.activeOfficerCount() == 0);
+    CHECK(isOut(world.officers()->health(kCop))); // the seat stays empty
+    shootOnce(world, at);
+    CHECK(world.shots().back().target != ShotTarget::Person);
+    CHECK(world.wanted().points == 160);
+
+    // The next officer of this slot is a new one, with full health.
+    world.placeOfficer(kCop, at);
+    CHECK(world.officers()->health(kCop).points == kMaxHealth);
+    CHECK(world.officers()->killedBy(kCop) == HarmedBy::Nobody);
+    step(world);
+    CHECK(world.officersKilled() == 1);
+}
+
+TEST_CASE("the second dead officer means level 4, and the third one level 5") {
+    World world(ringCity());
+    world.giveWeapon(kAmmoPack);
+    world.placePlayer(kYard);
+    const Vec2 at{kYard.x + 4.0F, kYard.y};
+    for (std::size_t k = 0; k < 3; ++k) {
+        CAPTURE(k);
+        world.placeOfficer(kCop + k, at);
+        for (int bullet = 0; bullet < 3; ++bullet) {
+            shootOnce(world, at);
+        }
+        CHECK(world.officersKilled() == k + 1);
+        CHECK(world.wanted().level() == static_cast<int>(k) + 3);
+    }
+}
+
+TEST_CASE("officers who are run over in one hit count only for their death") {
+    // 120 points each, and no bullet or knockdown before that. So the third one
+    // is still level 4, which starts at 240. Level 5 starts at 400.
+    World world(ringCity());
+    drive(world, 0, kYard, 0.0F);
+    const float ahead = kCarHalfSize.x + kPedestrianRadius + 0.02F;
+    for (const int level : {3, 4, 4, 5}) {
+        CAPTURE(level);
+        world.placeOfficer(kCop, {kYard.x + ahead, kYard.y});
+        world.placeCar(0, kYard, 0.0F, {12.0F, 0.0F});
+        step(world);
+        CHECK(world.wanted().level() == level);
+    }
+    CHECK(world.officersKilled() == 4);
+}
+
+TEST_CASE("the player's car pushes an officer, knocks them down or kills them") {
+    struct Hit {
+        float speed = 0.0F;
+        std::vector<CrimeKind> crimes;
+        int level = 0;
+    };
+    const std::vector<Hit> hits{
+        {.speed = 2.0F, .crimes = {}, .level = 0},
+        {.speed = 8.0F, .crimes = {CrimeKind::HurtOfficer}, .level = 2},
+        {.speed = 12.0F, .crimes = {CrimeKind::KillOfficer}, .level = 3},
+    };
+    for (const Hit& hit : hits) {
+        CAPTURE(hit.speed);
+        World world(ringCity());
+        drive(world, 0, kYard, 0.0F);
+        const float ahead = kCarHalfSize.x + kPedestrianRadius + 0.02F;
+        world.placeOfficer(kCop, {kYard.x + ahead, kYard.y});
+        world.placeCar(0, kYard, 0.0F, {hit.speed, 0.0F});
+        step(world);
+        std::vector<CrimeKind> crimes;
+        for (const Crime& crime : world.crimes()) {
+            crimes.push_back(crime.kind);
+        }
+        CHECK(crimes == hit.crimes);
+        CHECK(world.wanted().level() == hit.level);
+        CHECK(world.knockdowns() == (hit.level == 2 ? 1 : 0));
+        CHECK(world.officersKilled() == (hit.level == 3 ? 1 : 0));
+        CHECK(world.killsByPlayer() == world.officersKilled());
+
+        const std::uint64_t before = world.crimeLog().total();
+        step(world, kSimHz, brakes());
+        CHECK(world.crimeLog().total() == before); // one hit counts once
+        if (hit.level == 2) {
+            CHECK(stateOf(world) == OfficerState::Down);
+            CHECK(world.officers()->down(kCop) == 1.0F);
+            CHECK(world.officers()->health(kCop).points == kMaxHealth);
+            step(world, 3 * kSimHz, brakes());
+            CHECK(stateOf(world) != OfficerState::Down);
+            CHECK(world.officers()->down(kCop) == 0.0F);
+        }
+    }
+}
+
+TEST_CASE("a car that hits an officer who lies down: only a very fast one counts") {
+    for (const float speed : {8.0F, 12.0F}) {
+        CAPTURE(speed);
+        World world(ringCity());
+        drive(world, 0, kYard, 0.0F);
+        const auto hit = [&world](float hitSpeed) {
+            const Vec2 at = officerAt(world);
+            const float back = kCarHalfSize.x + kPedestrianRadius + 0.02F;
+            world.placeCar(0, {at.x - back, at.y}, 0.0F, {hitSpeed, 0.0F});
+            step(world);
+        };
+        world.placeOfficer(kCop, {kYard.x + 10.0F, kYard.y});
+        for (int i = 0; i < 10; ++i) {
+            keepChasing(world); // they turn toward the player
+            step(world, 1, brakes());
+        }
+        hit(8.0F);
+        step(world, kSimHz, brakes());
+        REQUIRE(stateOf(world) == OfficerState::Down);
+        const float facing = world.officers()->facing(kCop);
+        REQUIRE(std::abs(facing) > 0.5F);
+        hit(speed);
+        CHECK(world.knockdowns() == 1);
+        CHECK(world.crimeLog().count(CrimeKind::HurtOfficer) == 1);
+        CHECK(world.officersKilled() == (speed > kCarKillSpeed ? 1 : 0));
+        if (speed > kCarKillSpeed) {
+            REQUIRE(world.fallen().size() == 1);
+            CHECK(downAmount(world.fallen().front()) == 1.0F); // they do not fall again
+            CHECK(world.fallen().front().facing == facing);
+        }
+    }
+}
+
+TEST_CASE("one car can hit two officers in one step: two crimes") {
+    for (const float speed : {8.0F, 12.0F}) {
+        CAPTURE(speed);
+        World world(ringCity());
+        drive(world, 0, kYard, 0.0F);
+        const float ahead = kCarHalfSize.x + kPedestrianRadius + 0.02F;
+        world.placeOfficer(kCop, {kYard.x + ahead, kYard.y - 0.4F});
+        world.placeOfficer(kCop + 1, {kYard.x + ahead, kYard.y + 0.4F});
+        world.placeCar(0, kYard, 0.0F, {speed, 0.0F});
+        step(world);
+        const bool dies = speed > kCarKillSpeed;
+        CHECK(world.crimeLog().count(dies ? CrimeKind::KillOfficer : CrimeKind::HurtOfficer) == 2);
+        CHECK(world.crimeLog().total() == 3); // with the theft of the car
+        CHECK(world.wanted().level() == (dies ? 4 : 2));
+    }
+}
+
+TEST_CASE("an officer whom another car hits is not the player's crime") {
+    for (const float speed : {8.0F, 12.0F}) {
+        for (const HarmedBy by : {HarmedBy::AiCar, HarmedBy::PoliceCar, HarmedBy::LooseCar}) {
+            CAPTURE(speed);
+            CAPTURE(static_cast<int>(by));
+            World world(ringCity());
+            world.placePlayer({kYard.x, kYard.y + 20.0F});
+            step(world);
+            std::size_t car = 0; // a parked car: nobody drives it
+            if (by == HarmedBy::PoliceCar) {
+                car = world.carCount() - kMaxPoliceCars;
+            } else if (by == HarmedBy::AiCar) {
+                car = world.carCount() - kMaxPoliceCars - 1; // the last one of the traffic
+                REQUIRE(world.carIsTraffic(car));
+                REQUIRE_FALSE(world.carActive(car));
+            }
+            world.activateCar(car, kYard, 0.0F, 0); // it does nothing to a parked car
+            const float ahead = kCarHalfSize.x + kPedestrianRadius + 0.02F;
+            world.placeOfficer(kCop, {kYard.x + ahead, kYard.y});
+            // The parking brake takes some speed before the hit.
+            const float brake = kCarParkingBrake / static_cast<float>(kSimHz);
+            world.placeCar(car, kYard, 0.0F, {speed + brake, 0.0F});
+            step(world, kSimHz / 2);
+            const bool dies = speed > kCarKillSpeed;
+            CHECK(world.officersKilled() == (dies ? 1 : 0));
+            CHECK(world.killsBy(by) == (dies ? 1 : 0));
+            CHECK(world.knockdowns() == (dies ? 0 : 1));
+            CHECK(world.crimeLog().total() == 0);
+            CHECK(world.wanted().phase == ChasePhase::None);
+            // They lie there and drop cash all the same.
+            REQUIRE(world.fallen().size() == (dies ? 1 : 0));
+            CHECK(world.cashDrops().size() == (dies ? 1 : 0));
+            if (dies) {
+                CHECK(world.fallen().front().outfit == Outfit::Police);
+            }
+        }
+    }
+}
+
+TEST_CASE("a dead pedestrian lies there as a civilian") {
+    World world(ringCity());
+    world.placePlayer({0.0F, 20.0F});
+    step(world);
+    std::size_t person = 0;
+    while (!world.pedestrianActive(person)) {
+        ++person;
+    }
+    world.setPedestrianHealth(person, {.points = 0.0F});
+    step(world);
+    REQUIRE(world.fallen().size() == 1);
+    CHECK(world.fallen().front().outfit == Outfit::Civilian);
+    CHECK(world.kills() == 1);
+    CHECK(world.officersKilled() == 0);
+}
+
 // --- The checks -------------------------------------------------------------------------
 
 TEST_CASE("the officer rules catch a broken officer") {
@@ -671,6 +1041,32 @@ TEST_CASE("the officer rules catch a broken officer") {
         CHECK(world.checkInvariants() ==
               Messages{officer + " is on the street, but its body is turned off"});
     }
+    SUBCASE("no health left, or too much of it") {
+        for (const float points : {0.0F, -1.0F, kMaxHealth + 1.0F, std::nanf("")}) {
+            CAPTURE(points);
+            world.setOfficerHealth(kCop, {.points = points});
+            CHECK(world.checkInvariants() == Messages{officer + " is dead but still walks"});
+        }
+    }
+    SUBCASE("a death that the player did not cause") {
+        // A pedestrian whom the player killed does not make up for it.
+        std::size_t person = 0;
+        while (!world.pedestrianActive(person)) {
+            ++person;
+        }
+        world.giveWeapon(kAmmoPack);
+        world.placePedestrian(person, {kYard.x, kYard.y + 4.0F});
+        for (int bullet = 0; bullet < 3; ++bullet) {
+            shootOnce(world, world.pedestrianPosition(person));
+        }
+        REQUIRE(world.killsByPlayer() == 1);
+        CrimeLog log = world.crimeLog();
+        log.note(CrimeKind::KillOfficer);
+        log.settle(CrimeKind::KillOfficer, CrimeFate::Unseen);
+        world.setCrimeLog(log);
+        CHECK(world.checkInvariants() ==
+              Messages{"the player is blamed for a death they did not cause"});
+    }
     SUBCASE("a car sinks into them") {
         const Vec2 car{kYard.x + 20.0F, kYard.y};
         world.placeCar(0, car, 0.0F);
@@ -691,5 +1087,35 @@ TEST_CASE("the headless report counts the officers on foot") {
     CHECK(report.officers == 2);
     CHECK(report.peakOfficers == 2);
     report.officers = 1;
-    CHECK(toJson(report).find("\"officers\":1,\"peak_officers\":2,") != std::string::npos);
+    report.officersKilled = 3;
+    CHECK(toJson(report).find("\"officers\":1,\"peak_officers\":2,\"officers_killed\":3,") !=
+          std::string::npos);
+}
+
+TEST_CASE("the headless report tells the most officers from the last count") {
+    World world(ringCity());
+    world.placeOfficer(0, kYard);
+    world.placeOfficer(1, {kYard.x + 3.0F, kYard.y});
+    world.placeOfficer(2, {kYard.x + 6.0F, kYard.y});
+    SUBCASE("a car that nobody drives kills one") {
+        const float ahead = kCarHalfSize.x + kPedestrianRadius + 0.02F;
+        const Vec2 at = officerAt(world, 2);
+        world.placeCar(0, {at.x, at.y - ahead}, kNorth, {0.0F, 13.0F});
+        const HeadlessReport report = runHeadless(world, 10);
+        CHECK(report.ok);
+        CHECK(report.officers == 2);
+        CHECK(report.officersKilled == 1);
+        CHECK(report.kills == 1);
+        CHECK(report.killsByPlayer == 0);
+    }
+    SUBCASE("all of them leave when the player wakes up at the clinic") {
+        world.setPlayerHealth({.points = 0.0F});
+        const HeadlessReport report =
+            runHeadless(world, static_cast<std::uint64_t>(kPlayerDownSteps) + 10);
+        CHECK(report.ok);
+        CHECK(report.clinicVisits == 1);
+        CHECK(report.officers == 0);
+        CHECK(report.peakOfficers == 3);
+        CHECK(report.officersKilled == 0);
+    }
 }

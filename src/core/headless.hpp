@@ -92,6 +92,8 @@ struct HeadlessReport {
     // The police officers on foot at the end, and the most after any frame.
     std::size_t officers = 0;
     std::size_t peakOfficers = 0;
+    // How many officers died, whoever killed them. `kills` counts them too.
+    std::uint64_t officersKilled = 0;
     Vec2 finalCameraFocus;
     Vec2 finalPlayerPosition;
     std::optional<Vec2> finalCratePosition; // empty in city mode

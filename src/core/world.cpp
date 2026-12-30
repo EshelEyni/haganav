@@ -493,7 +493,7 @@ void World::stepMovers(Vec2 walk, bool run, DriveInput drive) {
         pedestrians_->notePlayerCar(physics_, movingPlayerCar());
     }
     if (officers_) {
-        officers_->afterStep(physics_, kStep);
+        officers_->afterStep(physics_, carViews, kStep);
         officers_->notePlayerCar(physics_, movingPlayerCar());
     }
     if (traffic_) {

@@ -146,15 +146,27 @@ void World::fireShot(Vec2 direction) {
     const Vec2 from = playerPosition_;
     Shot shot{.from = from,
               .to = {from.x + (direction.x * kSmgRange), from.y + (direction.y * kSmgRange)}};
-    bool firstBullet = false; // it hit a person who had full health
+    // Set if it hit someone who had full health.
+    std::optional<CrimeKind> firstBullet;
     if (const std::optional<RayHit> hit = physics_.castRay(shot.from, shot.to)) {
         shot.to = hit->point;
-        const std::optional<std::size_t> person =
-            pedestrians_ ? pedestrians_->indexOf(hit->body) : std::nullopt;
-        if (person) {
+        // Hurts whoever of `pool` was hit: the pedestrians, or the officers.
+        // Returns true if it was one of them.
+        const auto hitsOneOf = [&](auto& pool, CrimeKind crime) {
+            const std::optional<std::size_t> person =
+                pool ? pool->indexOf(hit->body) : std::nullopt;
+            if (!person) {
+                return false;
+            }
+            if (pool->health(*person).points >= kMaxHealth) {
+                firstBullet = crime;
+            }
+            pool->harm(*person, kBulletDamage, HarmedBy::Player);
+            return true;
+        };
+        if (hitsOneOf(pedestrians_, CrimeKind::HurtPerson) ||
+            hitsOneOf(officers_, CrimeKind::HurtOfficer)) {
             shot.target = ShotTarget::Person;
-            firstBullet = pedestrians_->health(*person).points >= kMaxHealth;
-            pedestrians_->harm(*person, kBulletDamage, HarmedBy::Player);
             ++peopleHit_;
         } else if (cars_.indexOf(hit->body)) {
             shot.target = ShotTarget::Car;
@@ -178,7 +190,7 @@ void World::fireShot(Vec2 direction) {
     noteCrime(CrimeKind::Shooting);
     // The next bullets in the same person are part of the same crime.
     if (firstBullet) {
-        noteCrime(CrimeKind::HurtPerson);
+        noteCrime(*firstBullet);
     }
 }
 
@@ -281,6 +293,29 @@ void World::wakeUp(WakeKind kind) {
     }
 }
 
+// These four look into an optional pool that the test scene leaves empty. They
+// are not in the header, because there MSVC put officersKilled() right into a
+// test and read the count first, and only then asked if there is a pool. That
+// is harmless, because it threw the number away. But AddressSanitizer stops
+// at any read inside an empty optional.
+std::uint64_t World::officersKilled() const {
+    return officers_ ? officers_->kills() : 0;
+}
+
+std::uint64_t World::knockdowns() const {
+    return (pedestrians_ ? pedestrians_->knockdowns() : 0) +
+           (officers_ ? officers_->knockdowns() : 0);
+}
+
+std::uint64_t World::kills() const {
+    return (pedestrians_ ? pedestrians_->kills() : 0) + officersKilled();
+}
+
+std::uint64_t World::killsBy(HarmedBy cause) const {
+    return (pedestrians_ ? pedestrians_->killsBy(cause) : 0) +
+           (officers_ ? officers_->killsBy(cause) : 0);
+}
+
 void World::removeDead() {
     // First the ones who lay there before, and the cash from before. So the
     // new ones do not lose the first step of their time.
@@ -289,28 +324,45 @@ void World::removeDead() {
     if (!pedestrians_ || !solids_) {
         return; // the test scene has no pedestrians, and no CollisionMap
     }
-    int killedByPlayer = 0;
+    std::vector<CrimeKind> crimes;
     const auto underCar = [this](Vec2 spot) { return touchesCar(spot, kPlayerRadius); };
+    const auto layDown = [this, &underCar](const FallenPerson& person) {
+        fallen_.add(person);
+        cashDrops_.add(cashSpot(person, *solids_, underCar), dropAmount(cashRandom_));
+    };
     for (std::size_t i = 0; i < pedestrians_->count(); ++i) {
         if (!pedestrians_->active(i) || !isOut(pedestrians_->health(i))) {
             continue;
         }
-        const FallenPerson person{.position = pedestrians_->position(i),
-                                  .facing = pedestrians_->facing(i),
-                                  .look = pedestrians_->look(i),
-                                  .age = stepsFallen(pedestrians_->down(i))};
-        fallen_.add(person);
-        cashDrops_.add(cashSpot(person, *solids_, underCar), dropAmount(cashRandom_));
+        layDown({.position = pedestrians_->position(i),
+                 .facing = pedestrians_->facing(i),
+                 .look = pedestrians_->look(i),
+                 .age = stepsFallen(pedestrians_->down(i))});
         // Ask before kill(), which forgets the cause.
         if (pedestrians_->killedBy(i) == HarmedBy::Player) {
-            ++killedByPlayer;
+            crimes.push_back(CrimeKind::KillPerson);
         }
         // Also before kill(): a free slot has no id. The dead call nobody.
         calls_.personDied(pedestrians_->id(i));
         pedestrians_->kill(physics_, i);
     }
-    for (; killedByPlayer > 0; --killedByPlayer) {
-        noteCrime(CrimeKind::KillPerson);
+    // The officers come second. So a dead pedestrian's cash does not depend on
+    // an officer who dies in the same step.
+    for (std::size_t i = 0; officers_ && i < officers_->count(); ++i) {
+        if (!officers_->active(i) || !isOut(officers_->health(i))) {
+            continue;
+        }
+        layDown({.position = officers_->position(i),
+                 .facing = officers_->facing(i),
+                 .age = stepsFallen(officers_->down(i)),
+                 .outfit = Outfit::Police});
+        if (officers_->killedBy(i) == HarmedBy::Player) {
+            crimes.push_back(CrimeKind::KillOfficer);
+        }
+        officers_->kill(physics_, i);
+    }
+    for (const CrimeKind crime : crimes) {
+        noteCrime(crime);
     }
 }
 
