@@ -282,6 +282,7 @@ HeadlessReport runHeadless(World& world, std::uint64_t frames, const ExtraCheck&
         }
         report.peakPedestrians = std::max(report.peakPedestrians, world.activePedestrianCount());
         report.peakTrafficCars = std::max(report.peakTrafficCars, world.activeTrafficCount());
+        report.peakOfficers = std::max(report.peakOfficers, world.activeOfficerCount());
         const Wanted& wanted = world.wanted();
         report.peakWantedLevel = std::max(report.peakWantedLevel, wanted.level());
         report.chaseFrames += wanted.phase == ChasePhase::Chase ? 1 : 0;
@@ -353,6 +354,7 @@ HeadlessReport runHeadless(World& world, std::uint64_t frames, const ExtraCheck&
     report.callsStopped = world.calls().stopped();
     report.wantedLevel = world.wanted().level();
     report.chasesEscaped = world.chasesEscaped();
+    report.officers = world.activeOfficerCount();
     report.finalCameraFocus = world.cameraFocus();
     report.finalPlayerPosition = world.playerPosition();
     report.finalCratePosition = world.cratePosition();
@@ -383,6 +385,7 @@ std::string toJson(const HeadlessReport& report) {
         R"("crimes_reported":{},"crimes_unseen":{},"calls_stopped":{},)"
         R"("wanted_level":{},"peak_wanted_level":{},"chase_frames":{},)"
         R"("search_frames":{},"chases_escaped":{},)"
+        R"("officers":{},"peak_officers":{},)"
         R"("camera":[{},{}],"player":[{},{}],"crate":{},"violations":[{}]}})",
         report.ok, report.framesRequested, report.framesRun, report.wallContactFrames,
         report.driveFrames, report.pedestrians, report.peakPedestrians, report.trafficCars,
@@ -392,9 +395,10 @@ std::string toJson(const HeadlessReport& report) {
         jsonNumber(report.armor), report.clinicVisits, report.arrests, report.fines, report.crimes,
         report.crimesSeen, report.crimesReported, report.crimesUnseen, report.callsStopped,
         report.wantedLevel, report.peakWantedLevel, report.chaseFrames, report.searchFrames,
-        report.chasesEscaped, jsonNumber(report.finalCameraFocus.x),
-        jsonNumber(report.finalCameraFocus.y), jsonNumber(report.finalPlayerPosition.x),
-        jsonNumber(report.finalPlayerPosition.y), crate, violations);
+        report.chasesEscaped, report.officers, report.peakOfficers,
+        jsonNumber(report.finalCameraFocus.x), jsonNumber(report.finalCameraFocus.y),
+        jsonNumber(report.finalPlayerPosition.x), jsonNumber(report.finalPlayerPosition.y), crate,
+        violations);
 }
 
 } // namespace haganav::core

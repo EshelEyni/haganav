@@ -242,17 +242,17 @@ Vec2 World::findWakeSpot(WakeKind kind) const {
 void World::wakeUp(WakeKind kind) {
     const bool atClinic = kind == WakeKind::Clinic;
     placePlayer(findWakeSpot(kind));
-    lastWakeVisit_ = WakeVisit{
-        .kind = kind,
-        .at = playerPosition_,
-        // The fine needs the wanted level, so this comes before clearWanted().
-        .fee = atClinic ? payClinic(wallet_) : payFine(wallet_, wanted_.level()),
-        .tick = tick_,
-        // Ask again, for the place where the player really is now. The player's
-        // own radius is enough here, without the extra room.
-        .clear = !touchesSolid(playerPosition_, kPlayerRadius) &&
-                 !touchesCar(playerPosition_, kPlayerRadius) &&
-                 !(pedestrians_ && pedestrians_->touches(playerPosition_, kPlayerRadius))};
+    lastWakeVisit_ =
+        WakeVisit{.kind = kind,
+                  .at = playerPosition_,
+                  // The fine needs the wanted level, so this comes before clearWanted().
+                  .fee = atClinic ? payClinic(wallet_) : payFine(wallet_, wanted_.level()),
+                  .tick = tick_,
+                  // Ask again, for the place where the player really is now. The player's
+                  // own radius is enough here, without the extra room.
+                  .clear = !touchesSolid(playerPosition_, kPlayerRadius) &&
+                           !touchesCar(playerPosition_, kPlayerRadius) &&
+                           !touchesPerson(playerPosition_, kPlayerRadius)};
     if (atClinic) {
         ++clinicVisits_;
         playerHealth_ = Health{};
@@ -353,14 +353,16 @@ bool World::lineIsFree(Vec2 from, Vec2 to) const {
         return true;
     }
     // The ray stops at the edge of the first thing. That is fine only if it
-    // is the person who stands at `to`.
-    const std::optional<std::size_t> person =
-        pedestrians_ ? pedestrians_->indexOf(hit->body) : std::nullopt;
-    if (!person) {
-        return false;
-    }
-    const Vec2 at = pedestrians_->position(*person);
-    return std::hypot(to.x - at.x, to.y - at.y) <= kPedestrianRadius;
+    // is the person who stands at `to`, a pedestrian or an officer.
+    const auto standsAtEnd = [to, body = hit->body](const auto& pool) {
+        const std::optional<std::size_t> person = pool ? pool->indexOf(body) : std::nullopt;
+        if (!person) {
+            return false;
+        }
+        const Vec2 at = pool->position(*person);
+        return std::hypot(to.x - at.x, to.y - at.y) <= kPedestrianRadius;
+    };
+    return standsAtEnd(pedestrians_) || standsAtEnd(officers_);
 }
 
 void World::checkGun(std::vector<std::string>& broken) const {

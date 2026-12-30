@@ -1,10 +1,15 @@
-// The part of World that writes down the player's crimes (#410), and what the
-// law does about them (#416). World's functions already fill world.cpp and
-// world_combat.cpp, so these got a file of their own.
+// The part of World that writes down the player's crimes (#410), what the law
+// does about them (#416), and the officers on foot (#419). World's functions
+// already fill world.cpp and world_combat.cpp, so these got a file of their own.
 
 #include "core/people/car_awareness.hpp"
+#include "core/people/pedestrian_size.hpp"
+#include "core/people/pedestrians.hpp"
+#include "core/police/around_cars.hpp"
 #include "core/police/crime.hpp"
 #include "core/police/crime_log.hpp"
+#include "core/police/officer.hpp"
+#include "core/police/officers.hpp"
 #include "core/police/orders.hpp"
 #include "core/police/sight.hpp"
 #include "core/police/wanted.hpp"
@@ -16,10 +21,40 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace haganav::core {
+
+Officers& World::officersInCity() {
+    if (!officers_) {
+        throw std::out_of_range("the test scene has no officers");
+    }
+    return *officers_;
+}
+
+void World::placeOfficer(std::size_t slot, Vec2 at) {
+    officersInCity().place(physics_, slot, at);
+}
+
+void World::setOfficerBodyOn(std::size_t slot, bool on) {
+    officersInCity().setBodyOn(physics_, slot, on);
+}
+
+void World::setOfficerControl(std::size_t slot, Vec2 velocity) {
+    officersInCity().setControl(physics_, slot, velocity);
+}
+
+void World::moveOfficers() {
+    if (!officers_ || !solids_) {
+        return; // the test scene has no officers, and no CollisionMap
+    }
+    officers_->beforeStep(physics_, orders_, trail_, *solids_, [this](Vec2 near) {
+        return cars_.standingNear(physics_, near, kCarsInWayReach);
+    });
+}
 
 void World::noteCrime(CrimeKind kind) {
     if (playerOut_) {
@@ -216,6 +251,9 @@ void World::clearWanted() {
     orders_ = {};
     searchSteps_ = 0;
     crimeLog_.endChase();
+    if (officers_) {
+        officers_->removeAll(physics_);
+    }
 }
 
 std::vector<Caller> World::callers() const {
@@ -234,6 +272,40 @@ std::vector<Caller> World::callers() const {
         }
     }
     return callers;
+}
+
+void World::checkOfficers(std::vector<std::string>& broken) const {
+    if (!officers_) {
+        return; // the test scene has no officers
+    }
+    const auto report = [&broken](std::size_t i, std::string_view rule) {
+        broken.push_back("officer " + std::to_string(i) + " " + std::string(rule));
+    };
+    std::vector<PersonOnStreet> onStreet;
+    for (std::size_t i = 0; i < officers_->count(); ++i) {
+        if (const std::optional<std::string_view> problem = officers_->bodyProblem(physics_, i)) {
+            report(i, *problem);
+        }
+        if (!officers_->active(i)) {
+            continue;
+        }
+        const Vec2 at = officers_->position(i);
+        if (!insideArea(at)) {
+            report(i, "is outside the area or not finite");
+            continue;
+        }
+        onStreet.push_back({.slot = i, .at = at, .hitByPlayer = officers_->hitByPlayer(i)});
+        // The same rules as for a pedestrian (see checkPedestrians()).
+        if (touchesSolid(at, kPedestrianRadius - kSolidOverlapTolerance)) {
+            report(i, "is inside a solid");
+        }
+        const Vec2 control = officers_->control(i);
+        // Written as "not within" on purpose: a NaN speed is reported.
+        if (!(std::hypot(control.x, control.y) <= kOfficerRunSpeed + kPedestrianSpeedTolerance)) {
+            report(i, "controls ask for more than a run");
+        }
+    }
+    checkCarsSinkInto("officer", onStreet, broken);
 }
 
 void World::checkCrimes(std::vector<std::string>& broken) const {

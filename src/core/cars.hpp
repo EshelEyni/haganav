@@ -278,6 +278,12 @@ public:
     // finite.
     [[nodiscard]] bool touchesBox(const TurnedBox& box) const;
 
+    // The box of every car that stands still (slower than kCarStopSpeed) with
+    // its center at most `reach` meters from `center`. Officers on foot run
+    // around them (see stepOfficer()).
+    [[nodiscard]] std::vector<TurnedBox> standingNear(const PhysicsWorld& physics, Vec2 center,
+                                                      float reach) const;
+
     // How deep a circle reaches into the cars, in meters: the most that any
     // car's box overlaps it. 0 if it touches no car. It takes any circle, so
     // it works for the player and for any other person.

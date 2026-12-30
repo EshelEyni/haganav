@@ -486,6 +486,25 @@ TEST_CASE("a car on the station's spot moves the player to a free spot next to i
     CHECK(moved < 3.0F);
 }
 
+TEST_CASE("an officer on the station's spot moves the player aside, and then goes") {
+    World world(twoStations());
+    const Vec2 spot = world.stationSpots()[1];
+    world.placePlayer({150.0F, 100.0F});
+    world.startWanted(3);
+    sitOutArrest(world);
+    // One on the spot, and one far away. A chase brought them both.
+    world.placeOfficer(0, spot);
+    world.placeOfficer(1, {150.0F, 100.0F});
+    REQUIRE(world.activeOfficerCount() == 2);
+    play(world, {}, 1);
+    CHECK(world.arrests() == 1);
+    const float moved = distanceBetween(world.playerPosition(), spot);
+    CHECK(moved > kPlayerRadius + kPedestrianRadius);
+    CHECK(moved < 3.0F);
+    CHECK_FALSE(world.touchesSolid(world.playerPosition(), kPlayerRadius));
+    CHECK(world.activeOfficerCount() == 0); // the chase is over
+}
+
 TEST_CASE("the player never wakes up behind the wall next to the clinic spot") {
     // A car stands on the spot, a little to the north. So the closest free
     // spot is to the south, but a closed yard is there.
