@@ -14,6 +14,7 @@ add_library(haganav_core STATIC
     core/cars.cpp
     core/collision_map.cpp
     core/color_grade.cpp
+    core/combat/armor.cpp
     core/combat/cash.cpp
     core/combat/cash_spot.cpp
     core/combat/clinic.cpp

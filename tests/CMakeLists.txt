@@ -1,5 +1,6 @@
 add_executable(haganav_tests
     test_main.cpp
+    test_armor.cpp
     test_art_image.cpp
     test_bidi.cpp
     test_building_shape.cpp

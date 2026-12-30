@@ -4,6 +4,7 @@
 #include "core/camera_rig.hpp"
 #include "core/cars.hpp"
 #include "core/collision_map.hpp"
+#include "core/combat/armor.hpp"
 #include "core/combat/cash.hpp"
 #include "core/combat/clinic.hpp"
 #include "core/combat/fallen.hpp"
@@ -177,7 +178,7 @@ public:
     // While the player drives, the camera looks a little ahead of the car
     // and rises as it speeds up (see "The driving camera" in camera_rig.hpp).
     // In free camera the move input pans the camera. The player gets no move
-    // and no drive input then, and E, B and the gun do nothing.
+    // and no drive input then, and E, B, V and the gun do nothing.
     // While the player lies down (see playerDown()), only the camera's
     // controls work.
     void update(const InputState& input);
@@ -451,7 +452,8 @@ public:
     // weapon_spots.hpp). They never change. The test scene has none.
     [[nodiscard]] std::span<const Vec2> weaponSpots() const { return weaponSpots_; }
     // True if the player is on foot, at most kBuyReach from a spot. Then the
-    // buy key buys one thing (see buyGunOrAmmo()).
+    // buy key buys one thing (see buyGunOrAmmo()), and the armor key buys
+    // armor (see buyArmor()).
     [[nodiscard]] bool atWeaponSpot() const;
     // The answer to the last press of the buy key at a spot, or std::nullopt
     // before the first one. A press anywhere else changes nothing. The HUD
@@ -474,9 +476,20 @@ public:
 
     // The player's health (see health.hpp). A car that hits the player on
     // foot faster than kKnockSpeed takes carHitDamage(), and a hard crash in a
-    // car takes crashDamage(). Nothing else hurts the player. After
-    // kHealWaitSteps with no harm it grows back slowly.
+    // car takes crashDamage(). Armor takes the damage first. Nothing else hurts
+    // the player. After kHealWaitSteps with no harm it grows back slowly.
     [[nodiscard]] const Health& playerHealth() const { return playerHealth_; }
+    // The player's armor (see armor.hpp). It never grows back. The player
+    // wakes up at a clinic without any.
+    [[nodiscard]] const Armor& armor() const { return armor_; }
+    // Replaces the armor. The game never does this. Tests use it.
+    void setArmor(const Armor& armor) { armor_ = armor; }
+    // The only way to hurt the player, whatever the cause is. The armor takes
+    // the damage first (see harmThroughArmor()). With no health left, the
+    // player starts to lie down. It does nothing to a player who already
+    // lies down. So a second cause in the same step cannot start those 3 s
+    // again.
+    void harmPlayer(float damage);
     // True while the player lies on the ground, because no health is left. It
     // lasts kPlayerDownSteps steps. At the start of the next step, the player
     // wakes up at a clinic (see lastClinicVisit()). On foot their body stays
@@ -499,8 +512,8 @@ public:
     [[nodiscard]] std::span<const Vec2> clinicSpots() const { return clinicSpots_; }
     // The last time the player woke up at a clinic, or std::nullopt before the
     // first one. The player is then on foot at the closest clinic, with full
-    // health. The gun and all ammo are gone, and the clinic took clinicFee()
-    // of the cash. A car the player sat in stays where it stopped.
+    // health. The gun, all ammo and the armor are gone, and the clinic took
+    // clinicFee() of the cash. A car the player sat in stays where it stopped.
     // The HUD can compare its tick with tick() to see how old it is.
     [[nodiscard]] const std::optional<ClinicVisit>& lastClinicVisit() const {
         return lastClinicVisit_;
@@ -594,7 +607,7 @@ private:
     // Adds the money's invariants to `broken` (see checkInvariants()).
     void checkCash(std::vector<std::string>& broken) const;
 
-    // Adds the invariants of the player's health to `broken` (see
+    // Adds the invariants of the player's health and armor to `broken` (see
     // checkInvariants()).
     void checkPlayerHealth(std::vector<std::string>& broken) const;
 
@@ -741,6 +754,8 @@ private:
     // The player on foot at a weapon spot pressed the buy key. It runs after
     // pickUpCash(), so cash from this step can pay.
     void buyAtSpot();
+    // The same for the armor key.
+    void buyArmorAtSpot();
 
     std::vector<Building> buildings_;
     PhysicsWorld physics_;
@@ -759,6 +774,7 @@ private:
     float playerControlSpeed_ = 0.0F;
     PushMemory pushMemory_;
     Health playerHealth_;
+    Armor armor_;
     std::optional<int> playerDownSteps_; // see playerDownSteps()
     int playerHitCooldown_ = 0;          // steps until a car can hurt the player on foot again
     Weapon weapon_;

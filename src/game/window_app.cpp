@@ -233,6 +233,7 @@ core::InputState readControls(const Camera3D& camera) {
     input.toggleFreeCamera = IsKeyPressed(KEY_F3);
     input.enterExit = IsKeyPressed(KEY_E);
     input.buy = IsKeyPressed(KEY_B);
+    input.buyArmor = IsKeyPressed(KEY_V);
     return input;
 }
 

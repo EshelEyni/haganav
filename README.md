@@ -20,8 +20,8 @@ You start with ₪200. At a weapon spot on the sidewalk you buy a submachine gun
 Three bullets kill a person, and people nearby run away. A car that hits a person faster than 10 m/s (36 km/h) kills them too.
 A slower car only pushes them or knocks them down, and they get up again unhurt.
 A dead person drops ₪10 to ₪40. The cash lies next to their feet for 60 s.
-Fast cars and hard crashes hurt you too. With no health left, you wake up at the closest clinic,
-without the gun and with 20% less cash.
+Fast cars and hard crashes hurt you too. At a weapon spot you can also buy body armor. It takes damage before your health does.
+With no health left, you wake up at the closest clinic, without the gun and with 20% less cash.
 
 Milestone 6 (weapons, health and cash) is in progress. There are no police yet. They come in milestone 7.
 See the [GitHub milestones](https://github.com/EshelEyni/haganav/milestones) for the plan.
@@ -87,6 +87,7 @@ On a Mac, the program options below are the same. Only the path changes: `build/
 | Left mouse button (on foot, with the gun) | Shoot at the mouse cursor. Hold it to keep firing |
 | `F` (on foot, with the gun) | Shoot the way the player faces, for example on a trackpad. Hold it to keep firing |
 | `B` (on foot, at a weapon spot) | Buy the gun with 60 shots for ₪100. With the gun, buy 60 more shots for ₪40. The gun holds 300 shots, and a pack must fit as a whole. So with more than 240 shots, `B` sells nothing |
+| `V` (on foot, at a weapon spot) | Buy body armor for ₪150. It always fills up to 100, for the full price. With full armor, `V` sells nothing |
 | Mouse wheel | Zoom in and out |
 | `F2` | Turn the color grade on or off |
 | `F3` | Turn the debug view on or off: the free camera, and the debug text (the frame rate, the tick count and a list of keys) |
@@ -94,7 +95,7 @@ On a Mac, the program options below are the same. Only the path changes: `build/
 
 The camera follows the player.
 In the debug view, `WASD` and the arrow keys pan the camera, and the player stands still.
-`E`, `B` and the gun do nothing there.
+`E`, `B`, `V` and the gun do nothing there.
 Press `F3` again, and the camera glides back to the player.
 
 Weapon spots are gold squares on the minimap, and clinics are white dots. One weapon spot is close to the start.

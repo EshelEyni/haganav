@@ -46,6 +46,9 @@ struct InputState {
     // True for one step when the buy key (B) is pressed. It is not E, because
     // a car may stand next to a weapon spot.
     bool buy = false;
+    // True for one step when the armor key (V) is pressed. It is not B, so
+    // nobody pays for armor when they want ammo.
+    bool buyArmor = false;
 };
 
 // How high above the ground the player aims, in meters: about chest height.
@@ -64,7 +67,8 @@ inline constexpr float kAimHeight = 1.0F;
 class InputBuffer {
 public:
     // Adds the controls of one drawn frame. The one-step fields (zoom,
-    // toggleFreeCamera, enterExit, buy) hold only what is new in this frame.
+    // toggleFreeCamera, enterExit, buy, buyArmor) hold only what is new in
+    // this frame.
     void addFrame(const InputState& frame);
 
     // The input for the next step.

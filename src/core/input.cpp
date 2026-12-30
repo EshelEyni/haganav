@@ -55,9 +55,10 @@ void InputBuffer::addFrame(const InputState& frame) {
     next.zoom += earlier.zoom;
     // F3 is a switch, so two quick presses cancel out.
     next.toggleFreeCamera = earlier.toggleFreeCamera != frame.toggleFreeCamera;
-    // E and B are requests. Two quick presses still ask for one thing.
+    // E, B and V are requests. Two quick presses still ask for one thing.
     next.enterExit = earlier.enterExit || frame.enterExit;
     next.buy = earlier.buy || frame.buy;
+    next.buyArmor = earlier.buyArmor || frame.buyArmor;
     // A quick click may be over before the next step, so remember it. It also
     // keeps its aim point, unless this frame has a newer one.
     next.fire = earlier.fire || frame.fire;
@@ -71,6 +72,7 @@ void InputBuffer::addFrame(const InputState& frame) {
     held_.toggleFreeCamera = false;
     held_.enterExit = false;
     held_.buy = false;
+    held_.buyArmor = false;
 }
 
 InputState InputBuffer::takeStep() {

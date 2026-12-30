@@ -1,5 +1,6 @@
 #include "core/car.hpp"
 #include "core/collision_map.hpp"
+#include "core/combat/armor.hpp"
 #include "core/combat/cash.hpp"
 #include "core/combat/clinic.hpp"
 #include "core/combat/health.hpp"
@@ -212,6 +213,7 @@ TEST_CASE("a player whose health ran out wakes up at the closest clinic") {
         world.placePlayer({side * 40.0F, 100.0F});
         world.setWallet(Wallet{.startCash = 126});
         world.giveWeapon(kAmmoPack);
+        world.setArmor(Armor{.points = 40.0F});
         passOut(world);
         CHECK(world.cash() == 126); // the clinic takes nothing before the move
         CHECK(world.weapon().hasGun);
@@ -227,6 +229,7 @@ TEST_CASE("a player whose health ran out wakes up at the closest clinic") {
         CHECK(world.cash() == 100); // 20% of 126 is 25.2, rounded up
         CHECK_FALSE(world.weapon().hasGun);
         CHECK(world.weapon().ammo == 0);
+        CHECK(world.armor().points == 0.0F);
         CHECK(world.clinicVisits() == visits + 1);
         REQUIRE(world.lastClinicVisit());
         CHECK(world.lastClinicVisit()->fee == 26);

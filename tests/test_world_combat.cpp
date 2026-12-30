@@ -1,5 +1,6 @@
 #include "core/art/mulberry32.hpp"
 #include "core/car.hpp"
+#include "core/combat/armor.hpp"
 #include "core/combat/cash.hpp"
 #include "core/combat/cash_spot.hpp"
 #include "core/combat/health.hpp"
@@ -1104,6 +1105,7 @@ TEST_CASE("the player buys nothing in a car or in free camera") {
     const Vec2 spot = world.weaponSpots()[0];
     InputState buy;
     buy.buy = true;
+    buy.buyArmor = true;
 
     world.placePlayer(spot);
     world.setFreeCamera(true);
@@ -1122,8 +1124,75 @@ TEST_CASE("the player buys nothing in a car or in free camera") {
     REQUIRE(distanceBetween(world.playerPosition(), spot) < kBuyReach);
     CHECK_FALSE(world.atWeaponSpot());
     CHECK_FALSE(world.weapon().hasGun);
+    CHECK(world.armor().points == 0.0F);
     CHECK(world.cash() == kStartCash);
     CHECK_FALSE(world.lastBuy());
+}
+
+TEST_CASE("V buys armor at a weapon spot, and B never does") {
+    World world(sampleMap());
+    REQUIRE_FALSE(world.weaponSpots().empty());
+    const Vec2 spot = world.weaponSpots()[0];
+    InputState armor;
+    armor.buyArmor = true;
+    InputState buy;
+    buy.buy = true;
+
+    world.placePlayer({spot.x + 1.01F, spot.y}); // 1 cm too far away
+    world.update(armor);
+    CHECK(world.armor().points == 0.0F);
+    CHECK(world.cash() == kStartCash);
+
+    world.placePlayer({spot.x + 0.99F, spot.y});
+    world.update(armor);
+    CHECK(world.armor().points == kMaxArmor);
+    CHECK_FALSE(world.weapon().hasGun);
+    CHECK(world.cash() == kStartCash - kArmorPrice);
+    CHECK_FALSE(world.lastBuy()); // that is the answer to B only
+
+    // Too little cash.
+    world.setArmor({.points = 30.0F});
+    world.update(armor);
+    CHECK(world.armor().points == 30.0F);
+    CHECK(world.cash() == kStartCash - kArmorPrice);
+
+    // B buys the gun and then ammo, and stops there.
+    world.setWallet(Wallet{.startCash = 1000});
+    for (int press = 0; press < 10; ++press) {
+        world.update(buy);
+    }
+    CHECK(world.weapon().ammo == kMaxAmmo);
+    CHECK(world.armor().points == 30.0F);
+    CHECK(world.cash() == 1000 - kGunPrice - (4 * kAmmoPrice));
+
+    // Armor that is not full costs the full price. Full armor is not sold.
+    const int before = world.cash();
+    world.update(armor);
+    CHECK(world.armor().points == kMaxArmor);
+    CHECK(world.cash() == before - kArmorPrice);
+    world.update(armor);
+    CHECK(world.cash() == before - kArmorPrice);
+    CHECK(world.checkInvariants().empty());
+}
+
+TEST_CASE("one press of V between two steps buys armor once") {
+    World world(sampleMap());
+    REQUIRE_FALSE(world.weaponSpots().empty());
+    world.placePlayer(world.weaponSpots()[0]);
+    world.setWallet(Wallet{.startCash = 1000});
+    InputBuffer buffer;
+    InputState press;
+    press.buyArmor = true;
+    buffer.addFrame(press);
+    buffer.addFrame(InputState{}); // the key is up again, and no step ran yet
+    world.update(buffer.takeStep());
+    CHECK(world.armor().points == kMaxArmor);
+    CHECK(world.cash() == 1000 - kArmorPrice);
+    // Room for more armor. So a press that came back would pay again.
+    world.setArmor({.points = 50.0F});
+    world.update(buffer.takeStep());
+    CHECK(world.armor().points == 50.0F);
+    CHECK(world.cash() == 1000 - kArmorPrice);
 }
 
 TEST_CASE("a player with no gun and no cash earns a new gun with a car") {

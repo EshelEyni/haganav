@@ -1,5 +1,6 @@
 #include "core/car.hpp"
 #include "core/cars.hpp"
+#include "core/combat/armor.hpp"
 #include "core/combat/cash.hpp"
 #include "core/combat/weapon.hpp"
 #include "core/headless.hpp"
@@ -131,11 +132,9 @@ TEST_CASE("the JSON summary has the key fields") {
     // Nor knockdowns.
     CHECK(json.find("\"knockdowns\":0,") != std::string::npos);
     // Nor shots: the script fires only in the last part of the cycle.
-    CHECK(
-        json.find(
-            "\"shots_fired\":0,\"people_hit\":0,\"kills\":0,\"kills_by_ai_cars\":0,"
-            "\"kills_by_player\":0,\"cash\":200,\"player_health\":100.000,\"clinic_visits\":0,") !=
-        std::string::npos);
+    CHECK(json.find("\"shots_fired\":0,\"people_hit\":0,\"kills\":0,\"kills_by_ai_cars\":0,"
+                    "\"kills_by_player\":0,\"cash\":200,\"player_health\":100.000,\"armor\":0.000,"
+                    "\"clinic_visits\":0,") != std::string::npos);
     CHECK(json.find("\"camera\":[") != std::string::npos);
     CHECK(json.find("\"player\":[") != std::string::npos);
     CHECK(json.find("\"crate\":[") != std::string::npos);
@@ -267,6 +266,15 @@ TEST_CASE("the report holds the player's health at the end") {
     CHECK(report.ok);
     CHECK(report.playerHealth == 40.0F);
     CHECK(toJson(report).find("\"player_health\":40.000,") != std::string::npos);
+}
+
+TEST_CASE("the report holds the player's armor at the end") {
+    World world;
+    world.setArmor(Armor{.points = 70.0F});
+    const HeadlessReport report = runHeadless(world, 10);
+    CHECK(report.ok);
+    CHECK(report.armor == 70.0F);
+    CHECK(toJson(report).find("\"armor\":70.000,") != std::string::npos);
 }
 
 TEST_CASE("a player who starts with 1 health visits the clinic, and the run is ok") {

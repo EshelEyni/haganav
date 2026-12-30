@@ -25,9 +25,10 @@ TEST_CASE("The controls hints name every key, on their own lines") {
         hints += '\n';
     }
     // Every key that window_app.cpp reads. A new control goes here too.
-    constexpr std::array<std::string_view, 12> kKeys{
-        "WASD",  "arrows",     "Shift run", "E get in", "Space handbrake", "Click", "F fire",
-        "B buy", "wheel zoom", "F2",        "F3",       "Esc quit"};
+    constexpr std::array<std::string_view, 13> kKeys{
+        "WASD",  "arrows", "Shift run", "E get in", "Space handbrake",
+        "Click", "F fire", "B buy",     "V armor",  "wheel zoom",
+        "F2",    "F3",     "Esc quit"};
     for (const std::string_view key : kKeys) {
         CAPTURE(key);
         CHECK(hints.find(key) != std::string::npos);

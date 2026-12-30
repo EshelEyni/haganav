@@ -1,10 +1,11 @@
 // The part of World that deals with the gun, the people it hits, the cash
 // they drop, the spots where the player spends it, the player's health and
-// the clinic. A class may spread its functions over several .cpp files. The
-// header still lists them all, and the linker puts them together. world.cpp
-// was long enough already.
+// armor, and the clinic. A class may spread its functions over several .cpp
+// files. The header still lists them all, and the linker puts them together.
+// world.cpp was long enough already.
 
 #include "core/collision_map.hpp"
+#include "core/combat/armor.hpp"
 #include "core/combat/cash.hpp"
 #include "core/combat/cash_spot.hpp"
 #include "core/combat/clinic.hpp"
@@ -173,6 +174,16 @@ void World::fireShot(Vec2 direction) {
     ++shotsFired_;
 }
 
+void World::harmPlayer(float damage) {
+    if (playerDown()) {
+        return;
+    }
+    harmThroughArmor(armor_, playerHealth_, damage);
+    if (isOut(playerHealth_)) {
+        playerDownSteps_ = 0;
+    }
+}
+
 void World::hurtPlayer(std::span<const CarView> cars, Vec2 velocityBefore) {
     if (playerHitCooldown_ > 0) {
         --playerHitCooldown_;
@@ -183,20 +194,18 @@ void World::hurtPlayer(std::span<const CarView> cars, Vec2 velocityBefore) {
     }
     // Heal first, so harm in this very step starts the wait at 0.
     heal(playerHealth_);
+    float damage = 0.0F;
     if (playerCar_) {
         const Vec2 after = cars_.velocity(physics_, *playerCar_);
-        harm(playerHealth_,
-             crashDamage(std::hypot(after.x - velocityBefore.x, after.y - velocityBefore.y)));
+        damage = crashDamage(std::hypot(after.x - velocityBefore.x, after.y - velocityBefore.y));
     } else if (playerHitCooldown_ == 0) {
         if (const std::optional<CarHit> hit =
                 hardestHit(cars, playerPosition_, velocityBefore, kPlayerRadius)) {
-            harm(playerHealth_, carHitDamage(hit->speed));
+            damage = carHitDamage(hit->speed);
             playerHitCooldown_ = kPlayerHitCooldownSteps;
         }
     }
-    if (isOut(playerHealth_)) {
-        playerDownSteps_ = 0;
-    }
+    harmPlayer(damage); // also with no damage: it notices when no health is left
 }
 
 Vec2 World::findWakeSpot() const {
@@ -227,6 +236,7 @@ void World::wakeAtClinic() {
     ++clinicVisits_;
     takeWeapon(weapon_);
     playerHealth_ = Health{};
+    armor_ = Armor{}; // harm uses it up before the health, so this is only to be sure
     playerDownSteps_.reset();
     if (freeCamera_) {
         return; // the camera stays where it is, and so do the people around it
@@ -290,6 +300,14 @@ void World::buyAtSpot() {
     }
 }
 
+void World::buyArmorAtSpot() {
+    if (atWeaponSpot()) {
+        // Nothing needs the answer yet. buyArmor() is [[nodiscard]], so (void)
+        // tells the compiler that we drop the answer on purpose.
+        (void)buyArmor(wallet_, armor_);
+    }
+}
+
 bool World::lineIsFree(Vec2 from, Vec2 to) const {
     if (!isFinite(from) || !isFinite(to)) {
         return false;
@@ -340,6 +358,10 @@ void World::checkPlayerHealth(std::vector<std::string>& broken) const {
     const bool inRange = playerHealth_.points >= 0.0F && playerHealth_.points <= kMaxHealth;
     if (!inRange) {
         broken.emplace_back("player health is out of range");
+    }
+    const bool armorOk = armor_.points >= 0.0F && armor_.points <= kMaxArmor;
+    if (!armorOk) {
+        broken.emplace_back("armor is out of range");
     }
     if (playerDownSteps_ && *playerDownSteps_ > kPlayerDownSteps) {
         broken.emplace_back("the player lies down too long");
