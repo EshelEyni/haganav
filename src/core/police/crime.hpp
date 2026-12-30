@@ -1,0 +1,141 @@
+#pragma once
+
+// The rules for crimes and for the phone calls that report them (#405): what
+// each crime is worth, who can make it known, and how long a call takes. This
+// is pure logic with no Box2D, no raylib and no random numbers. The world
+// finds out what the player did and who saw it. These rules say what follows.
+
+#include "core/fixed_timestep.hpp"
+#include "core/math.hpp"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <vector>
+
+namespace haganav::core {
+
+// --- What a crime is worth --------------------------------------------------------
+
+enum class CrimeKind : std::uint8_t {
+    Shooting,    // one shot from the player's gun
+    HitCar,      // the player drove into another car
+    HurtPerson,  // the first bullet in a person, or a knockdown by the player's car
+    KillPerson,  // a person died of it
+    StealCar,    // the player took a parked car
+    HurtOfficer, // like HurtPerson, but a police officer
+    KillOfficer, // keep this one last: kCrimeKindCount counts up to it
+};
+
+inline constexpr std::size_t kCrimeKindCount = static_cast<std::size_t>(CrimeKind::KillOfficer) + 1;
+
+// How the police get to know about a crime.
+enum class KnownBy : std::uint8_t {
+    PoliceOrCaller, // police see it, or a person who saw it calls them
+    PoliceOnly,     // only police who see it: people on the street do not care
+    Always,         // the police know at once, also when nobody saw it
+};
+
+struct CrimeRule {
+    int points = 0; // what it adds to the wanted level's points
+    KnownBy known = KnownBy::PoliceOrCaller;
+    // A crime of this kind counts again only this many steps after the last
+    // one that counted. 0: every single one counts.
+    int repeatSteps = 0;
+};
+
+[[nodiscard]] CrimeRule ruleOf(CrimeKind kind);
+
+// One crime of the player.
+struct Crime {
+    CrimeKind kind = CrimeKind::Shooting;
+    Vec2 at;                        // where the player was
+    std::optional<std::size_t> car; // the car the player sat in, if any
+    std::uint64_t tick = 0;         // the simulation step in which it happened
+};
+
+// --- Crimes that repeat -------------------------------------------------------------
+
+// The gun fires ten shots a second. If each one counted, a single burst would
+// bring all the police of the city. So a kind with a repeat time counts once,
+// and then not again until that time is over.
+class RepeatTimes {
+public:
+    // True if a crime of this kind in step `tick` counts. It changes nothing.
+    [[nodiscard]] bool counts(CrimeKind kind, std::uint64_t tick) const;
+
+    // Starts the repeat time. Call it only for a crime that somebody saw. After
+    // a shot that nobody saw, the next shot in front of people must count.
+    void note(CrimeKind kind, std::uint64_t tick);
+
+private:
+    // One entry for each kind: the last step that note() was told about.
+    std::array<std::optional<std::uint64_t>, kCrimeKindCount> last_;
+};
+
+// --- Who calls ----------------------------------------------------------------------
+
+inline constexpr std::size_t kMaxCallers = 3; // for one crime
+
+// A person who saw a crime. The id belongs to this one person. The index of
+// their slot would not do: a new person gets the slot once this one is gone.
+struct Witness {
+    std::uint32_t id = 0;
+    float distance = 0.0F; // meters to the player
+};
+
+// The ids of the kMaxCallers closest witnesses, closest first. With equal
+// distances, the first in the list wins. So the same list always gives the
+// same callers. With fewer witnesses, all of them call.
+[[nodiscard]] std::vector<std::uint32_t> closestWitnesses(std::span<const Witness> witnesses);
+
+// --- The calls ----------------------------------------------------------------------
+
+inline constexpr int kReportSteps = 4 * kSimHz; // from the crime until the police know
+inline constexpr std::size_t kMaxCalls = 32;    // that wait at the same time
+
+// People on the phone about one crime.
+struct Call {
+    Crime crime;
+    std::vector<std::uint32_t> callers; // the living ones, never empty
+    int stepsLeft = kReportSteps;
+};
+
+// All the calls that wait. A call lands when its time is over. If all its
+// callers die first, it is lost.
+class Calls {
+public:
+    // Starts a call. Only the first kMaxCallers ids call. Without any id
+    // there is no call. When kMaxCalls wait already, the new one is refused.
+    void add(const Crime& crime, std::span<const std::uint32_t> callers);
+
+    // Strikes this person from every call. A call with nobody left is lost.
+    // Call it before step(). Then a caller who dies in the very step in which
+    // the call would land still stops it.
+    void personDied(std::uint32_t id);
+
+    // Removes the waiting calls about this kind of crime, because the police
+    // saw one themselves. Nobody stopped these calls, so stopped() stays.
+    void drop(CrimeKind kind);
+
+    // Runs one simulation step. Returns the crimes whose call lands in it,
+    // oldest call first. A call lands in the kReportSteps-th step after add().
+    [[nodiscard]] std::vector<Crime> step();
+
+    // Oldest first. Any change to the calls makes this view invalid.
+    [[nodiscard]] std::span<const Call> all() const { return calls_; }
+
+    // How many calls were lost because all their callers died.
+    [[nodiscard]] int stopped() const { return stopped_; }
+    // How many calls add() refused because kMaxCalls waited already.
+    [[nodiscard]] int refused() const { return refused_; }
+
+private:
+    std::vector<Call> calls_;
+    int stopped_ = 0;
+    int refused_ = 0;
+};
+
+} // namespace haganav::core
