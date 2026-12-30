@@ -18,18 +18,33 @@
 #include "core/people/walk_network.hpp"
 #include "core/people/walker.hpp"
 
+#include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <vector>
 
 namespace haganav::core {
 
+// Who or what hurt a person. The crime rules of milestone 7 ask this, so the
+// player is never blamed for what others did.
+enum class HarmedBy : std::uint8_t {
+    Nobody,    // nothing yet
+    Player,    // the player's bullet, or the car the player drives
+    AiCar,     // an AI car, also one that somebody shoved
+    PoliceCar, // a police car. The game has none yet (#409).
+    LooseCar,  // a car that nobody drives, such as a parked car that was shoved
+};
+// How many values HarmedBy has. LooseCar must stay the last one.
+inline constexpr std::size_t kHarmedByCount = static_cast<std::size_t>(HarmedBy::LooseCar) + 1;
+
 // A car as the people see it: its box, and how it moves.
 struct CarView {
     TurnedBox box;
     Vec2 velocity;         // meters per second
     float turnRate = 0.0F; // radians per second, counter-clockwise
-    bool aiDriver = false; // an AI car. The people treat every car the same.
+    // Who drives it. The people treat every car the same, but a hit remembers it.
+    HarmedBy driver = HarmedBy::LooseCar;
 };
 
 // --- Crossing clear -----------------------------------------------------------
@@ -136,8 +151,8 @@ inline constexpr float kKnockTouchMargin = 0.05F; // meters
 
 // A hit fast enough to knock a person down.
 struct CarHit {
-    float speed = 0.0F;   // meters per second, see hitSpeed()
-    bool byAiCar = false; // the car that hit has an AI driver
+    float speed = 0.0F;             // meters per second, see hitSpeed()
+    HarmedBy by = HarmedBy::Nobody; // who drives the car that hit
 };
 
 // The fastest hit on the person by any car in `cars`, or nullopt if none is

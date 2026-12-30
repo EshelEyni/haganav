@@ -407,8 +407,13 @@ public:
     [[nodiscard]] std::uint64_t kills() const { return pedestrians_ ? pedestrians_->kills() : 0; }
     // How many of them an AI car killed. Such a death breaks no rule. An AI
     // car that somebody shoved into a person counts too.
-    [[nodiscard]] std::uint64_t killsByAiCars() const {
-        return pedestrians_ ? pedestrians_->killsByAiCars() : 0;
+    [[nodiscard]] std::uint64_t killsByAiCars() const { return killsBy(HarmedBy::AiCar); }
+    // How many of them the player killed, with a bullet or with the car they
+    // drive. A parked car that they shoved into a person does not count.
+    [[nodiscard]] std::uint64_t killsByPlayer() const { return killsBy(HarmedBy::Player); }
+    // How many of them died of this cause (see HarmedBy).
+    [[nodiscard]] std::uint64_t killsBy(HarmedBy cause) const {
+        return pedestrians_ ? pedestrians_->killsBy(cause) : 0;
     }
 
     // The player's money (see cash.hpp). The player starts with kStartCash.

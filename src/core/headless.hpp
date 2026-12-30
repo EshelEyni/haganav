@@ -55,6 +55,8 @@ struct HeadlessReport {
     // a death is allowed, so no check fails on it. But it should be rare. A
     // jump in this number is a sign that the traffic broke.
     std::uint64_t killsByAiCars = 0;
+    // How many of them the player killed (see World::killsByPlayer()).
+    std::uint64_t killsByPlayer = 0;
     // The player's cash at the end, in shekels (see World::cash()).
     int cash = 0;
     // The player's health at the end, 0 to 100 (see World::playerHealth()).

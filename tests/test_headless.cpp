@@ -130,9 +130,11 @@ TEST_CASE("the JSON summary has the key fields") {
     // Nor knockdowns.
     CHECK(json.find("\"knockdowns\":0,") != std::string::npos);
     // Nor shots: the script fires only in the last part of the cycle.
-    CHECK(json.find("\"shots_fired\":0,\"people_hit\":0,\"kills\":0,\"kills_by_ai_cars\":0,"
-                    "\"cash\":200,\"player_health\":100.000,\"clinic_visits\":0,") !=
-          std::string::npos);
+    CHECK(
+        json.find(
+            "\"shots_fired\":0,\"people_hit\":0,\"kills\":0,\"kills_by_ai_cars\":0,"
+            "\"kills_by_player\":0,\"cash\":200,\"player_health\":100.000,\"clinic_visits\":0,") !=
+        std::string::npos);
     CHECK(json.find("\"camera\":[") != std::string::npos);
     CHECK(json.find("\"player\":[") != std::string::npos);
     CHECK(json.find("\"crate\":[") != std::string::npos);
@@ -158,8 +160,9 @@ TEST_CASE("the report counts the people who were hit and killed") {
     report.peopleHit = 5;
     report.kills = 2;
     report.killsByAiCars = 1;
-    CHECK(toJson(report).find("\"people_hit\":5,\"kills\":2,\"kills_by_ai_cars\":1,") !=
-          std::string::npos);
+    report.killsByPlayer = 7;
+    CHECK(toJson(report).find("\"people_hit\":5,\"kills\":2,\"kills_by_ai_cars\":1,"
+                              "\"kills_by_player\":7,") != std::string::npos);
 
     World world(sampleMap());
     world.giveWeapon(kAmmoPack);
@@ -181,7 +184,32 @@ TEST_CASE("the report counts the people who were hit and killed") {
     CHECK(run.kills == 0);
     world.update(InputState{});
     CHECK(runHeadless(world, 0).kills == 1);
-    CHECK(runHeadless(world, 0).killsByAiCars == 0); // the player shot them
+    // The bullet only hurt them. setPedestrianHealth() took the rest, and it
+    // names no cause. So nobody gets the blame.
+    CHECK(runHeadless(world, 0).killsByAiCars == 0);
+    CHECK(runHeadless(world, 0).killsByPlayer == 0);
+}
+
+TEST_CASE("the report counts the people whom the player killed") {
+    World world(sampleMap());
+    world.giveWeapon(kAmmoPack);
+    world.update(InputState{});
+    std::size_t person = 0;
+    while (!world.pedestrianActive(person)) {
+        ++person;
+    }
+    // One bullet is enough for a person with so little health.
+    world.placePlayer({60.0F, 40.0F});
+    world.placePedestrian(person, {62.0F, 40.0F});
+    world.setPedestrianHealth(person, Health{.points = 1.0F});
+    InputState fire;
+    fire.fire = true;
+    world.update(fire);
+    const HeadlessReport run = runHeadless(world, 0);
+    CHECK(run.peopleHit == 1);
+    CHECK(run.kills == 1);
+    CHECK(run.killsByPlayer == 1);
+    CHECK(run.killsByAiCars == 0);
 }
 
 TEST_CASE("the report counts the people whom AI cars killed") {
@@ -206,6 +234,7 @@ TEST_CASE("the report counts the people whom AI cars killed") {
     const HeadlessReport run = runHeadless(world, 0);
     CHECK(run.kills == 1);
     CHECK(run.killsByAiCars == 1);
+    CHECK(run.killsByPlayer == 0);
     CHECK(run.knockdowns == 0);
 }
 

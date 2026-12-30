@@ -1533,6 +1533,7 @@ TEST_CASE("a car kills at 12 m/s, knocks down at 8 and pushes at 2, whoever driv
             const bool falls = !dies && speed > kKnockSpeed;
             CHECK(world.kills() == (dies ? 1 : 0));
             CHECK(world.killsByAiCars() == (dies && byAi ? 1 : 0));
+            CHECK(world.killsByPlayer() == (dies && !byAi ? 1 : 0));
             CHECK(world.knockdowns() == (falls ? 1 : 0));
             CHECK(world.pedestrianActive(scene.person) == !dies);
             // Each dead person falls and drops cash, whoever hit them.
@@ -1574,21 +1575,21 @@ TEST_CASE("a hit kills only above 10 m/s, and the dead stay until the end of the
         ++person;
     }
     // A car drives east into the person's west side.
-    const auto hitAt = [&](float speed, bool ai) {
+    const auto hitAt = [&](float speed, HarmedBy driver) {
         const Vec2 at = people.position(person);
         const CarView car{
             .box = {{at.x - kPedestrianRadius - kCarHalfSize.x, at.y}, kCarHalfSize, 0.0F},
             .velocity = {speed, 0.0F},
-            .aiDriver = ai};
+            .driver = driver};
         people.place(physics, person, at); // they stand still
         people.afterStep(physics, std::array{car}, kStep);
     };
-    hitAt(9.9F, true);
+    hitAt(9.9F, HarmedBy::AiCar);
     CHECK(people.knockdowns() == 1);
     CHECK(people.health(person).points == kMaxHealth);
 
     // A person who was just knocked down can still be killed.
-    hitAt(10.1F, true);
+    hitAt(10.1F, HarmedBy::AiCar);
     CHECK(isOut(people.health(person)));
     CHECK(people.knockdowns() == 1);
     // The traffic must still see them in this step.
@@ -1607,6 +1608,199 @@ TEST_CASE("a hit kills only above 10 m/s, and the dead stay until the end of the
     people.kill(physics, person);
     CHECK(people.kills() == 2);
     CHECK(people.killsByAiCars() == 1);
+}
+
+namespace {
+
+// A car that drives east at `speed` into the west side of a person at `at`.
+CarView carInto(Vec2 at, float speed, HarmedBy driver) {
+    return CarView{.box = {{at.x - kPedestrianRadius - kCarHalfSize.x, at.y}, kCarHalfSize, 0.0F},
+                   .velocity = {speed, 0.0F},
+                   .driver = driver};
+}
+
+} // namespace
+
+TEST_CASE("each death has one cause: the first thing that took all the health") {
+    const CityMap map = gridCity();
+    PhysicsWorld physics;
+    Pedestrians people(physics, gridNetwork(map), map.city.boundsMin);
+    stepAlone(people, physics, {0.0F, 0.0F});
+    REQUIRE(people.active(0));
+    const auto carKills = [&](HarmedBy driver) {
+        people.afterStep(physics, std::array{carInto(people.position(0), 12.0F, driver)}, kStep);
+        REQUIRE(isOut(people.health(0)));
+    };
+    // Checks the cause, removes the person, and checks that only that cause
+    // counted one more death.
+    const auto dieOf = [&](HarmedBy cause) {
+        CHECK(people.killedBy(0) == cause);
+        people.kill(physics, 0);
+        CHECK(people.killedBy(0) == HarmedBy::Nobody); // the slot is free
+        CHECK(people.kills() == 1);
+        for (std::size_t k = 0; k < kHarmedByCount; ++k) {
+            const auto other = static_cast<HarmedBy>(k);
+            CAPTURE(k);
+            CHECK(people.killsBy(other) == (other == cause ? 1 : 0));
+        }
+        CHECK(people.killsByPlayer() == (cause == HarmedBy::Player ? 1 : 0));
+        CHECK(people.killsByAiCars() == (cause == HarmedBy::AiCar ? 1 : 0));
+    };
+    CHECK(people.killedBy(0) == HarmedBy::Nobody);
+
+    SUBCASE("a car, whoever drives it") {
+        HarmedBy driver = HarmedBy::Nobody;
+        SUBCASE("the player") {
+            driver = HarmedBy::Player;
+        }
+        SUBCASE("an AI driver") {
+            driver = HarmedBy::AiCar;
+        }
+        SUBCASE("the police") {
+            driver = HarmedBy::PoliceCar;
+        }
+        SUBCASE("nobody: a shoved parked car") {
+            driver = HarmedBy::LooseCar;
+        }
+        carKills(driver);
+        dieOf(driver);
+    }
+    SUBCASE("the player's bullets: only the last one kills") {
+        people.harm(0, kBulletDamage, HarmedBy::Player);
+        people.harm(0, kBulletDamage, HarmedBy::Player);
+        CHECK(people.killedBy(0) == HarmedBy::Nobody); // hurt, but alive
+        people.harm(0, kBulletDamage, HarmedBy::Player);
+        dieOf(HarmedBy::Player);
+    }
+    SUBCASE("an AI car kills them, and a bullet hits them in the same step") {
+        carKills(HarmedBy::AiCar);
+        people.harm(0, kBulletDamage, HarmedBy::Player);
+        dieOf(HarmedBy::AiCar);
+    }
+    SUBCASE("two bullets hurt them, and then an AI car kills them") {
+        people.harm(0, kBulletDamage, HarmedBy::Player);
+        people.harm(0, kBulletDamage, HarmedBy::Player);
+        carKills(HarmedBy::AiCar);
+        dieOf(HarmedBy::AiCar);
+    }
+    SUBCASE("nothing: a test took them out") {
+        dieOf(HarmedBy::Nobody);
+    }
+}
+
+TEST_CASE("knockedByPlayer lists whom the player's car knocked down in the last step") {
+    const CityMap map = gridCity();
+    PhysicsWorld physics;
+    Pedestrians people(physics, gridNetwork(map), map.city.boundsMin);
+    stepAlone(people, physics, {0.0F, 0.0F});
+    // Three people in a row, 20 m apart, so each car hits one of them.
+    // Everyone else is far away.
+    for (std::size_t i = 0; i < people.count(); ++i) {
+        people.place(physics, i,
+                     i < 3 ? Vec2{20.0F * static_cast<float>(i), 0.0F} : Vec2{0.0F, 100.0F});
+    }
+    const std::array cars{carInto(people.position(0), 8.0F, HarmedBy::AiCar),
+                          carInto(people.position(1), 8.0F, HarmedBy::Player),
+                          carInto(people.position(2), 12.0F, HarmedBy::Player)};
+    const auto listed = [&people] {
+        const std::span<const std::size_t> list = people.knockedByPlayer();
+        return std::vector<std::size_t>(list.begin(), list.end());
+    };
+    CHECK(listed().empty());
+    people.afterStep(physics, cars, kStep);
+    // The AI car knocked down person 0, and person 2 died. Neither is listed.
+    CHECK(people.knockdowns() == 2);
+    CHECK(people.killedBy(2) == HarmedBy::Player);
+    CHECK(listed() == std::vector<std::size_t>{1});
+    // The same cars still push. That is no new knockdown.
+    people.afterStep(physics, cars, kStep);
+    CHECK(listed().empty());
+}
+
+TEST_CASE("every person gets an id of their own, also in a slot that is used again") {
+    const CityMap map = gridCity();
+    PhysicsWorld physics;
+    Pedestrians people(physics, gridNetwork(map), map.city.boundsMin);
+    for (std::size_t i = 0; i < people.count(); ++i) {
+        CHECK(people.id(i) == 0); // nobody is there yet
+    }
+    std::vector<std::uint32_t> seen;                      // the id of everyone so far
+    std::vector<std::uint32_t> before(people.count(), 0); // each slot's id one step ago
+    const auto stepAndLook = [&](Vec2 center) {
+        stepAlone(people, physics, center);
+        for (std::size_t i = 0; i < people.count(); ++i) {
+            const std::uint32_t id = people.id(i);
+            REQUIRE((id != 0) == people.active(i));
+            if (id != 0 && id != before[i]) { // someone new
+                REQUIRE(std::ranges::find(seen, id) == seen.end());
+                seen.push_back(id);
+            }
+            before[i] = id;
+        }
+    };
+    stepAndLook({0.0F, 0.0F});
+    REQUIRE(seen.size() == kMaxPedestrians);
+    // A person keeps their id while they live.
+    const std::uint32_t kept = people.id(1);
+    for (int n = 0; n < 5; ++n) {
+        const std::uint32_t old = people.id(0);
+        people.harm(0, kMaxHealth, HarmedBy::Player);
+        CHECK(people.id(0) == old); // the dead keep it until kill()
+        people.kill(physics, 0);
+        CHECK(people.id(0) == 0);
+        for (int step = 0; step < 60 && !people.active(0); ++step) {
+            stepAndLook({0.0F, 0.0F});
+        }
+        REQUIRE(people.active(0));
+        CHECK(people.id(0) > old);
+    }
+    CHECK(people.id(1) == kept);
+    // The view jumps away: everyone leaves, and new people come.
+    for (int step = 0; step < kSimHz; ++step) {
+        stepAndLook({300.0F, 0.0F});
+    }
+    CHECK(people.id(1) != kept);
+    CHECK(seen.size() >= 2 * kMaxPedestrians);
+    // The ids count up by one, with no gaps.
+    CHECK(std::ranges::max(seen) == seen.size());
+}
+
+TEST_CASE("the player is not to blame for a car that they shove into a person") {
+    const CityMap map = gridCity();
+    World world(map);
+    const PileUp scene = startPileUp(world, map);
+    std::size_t shoved = 0;
+    HarmedBy cause = HarmedBy::Nobody;
+    SUBCASE("a parked car") {
+        while (world.carIsTraffic(shoved) || shoved == scene.car) {
+            ++shoved;
+        }
+        cause = HarmedBy::LooseCar;
+    }
+    SUBCASE("an AI car") {
+        shoved = scene.ai;
+        cause = HarmedBy::AiCar;
+    }
+    // Off the street, in a row to the north: the player's car at top speed,
+    // the other car, which stands still, and the person. The gap before the
+    // person gives the shoved car a step to get going.
+    const Vec2 north{0.0F, 1.0F};
+    const Vec2 spot = world.carPosition(scene.car);
+    const float carLength = 2.0F * kCarHalfSize.x;
+    const Vec2 other{spot.x, spot.y + carLength + 0.1F};
+    aimCar(world, shoved, other, north, 0.0F);
+    aimCar(world, scene.car, spot, north, kCarTopSpeed);
+    world.placePedestrian(scene.person,
+                          {spot.x, other.y + kCarHalfSize.x + kPedestrianRadius + 0.4F});
+    for (int step = 0; step < kSimHz / 2 && world.kills() == 0; ++step) {
+        const std::vector<std::string> broken = stepPileUp(world, scene, InputState{});
+        CAPTURE(step);
+        CAPTURE(broken);
+        REQUIRE(broken.empty());
+    }
+    REQUIRE(world.kills() == 1);
+    CHECK(world.killsBy(cause) == 1);
+    CHECK(world.killsByPlayer() == 0);
 }
 
 TEST_CASE("the player's car throws a person into another car inside one step: no rule fails") {
@@ -1925,7 +2119,7 @@ TEST_CASE("people within 30 m of the shooter or 10 m of the hit hear a shot, and
         stepAlone(people, physics, shooter);
         REQUIRE(people.flees(0));
         people.hearShot(shooter, std::nullopt); // and one more, which the brain never hears
-        people.harm(0, kMaxHealth);
+        people.harm(0, kMaxHealth, HarmedBy::Player);
         people.kill(physics, 0);
         CHECK(people.kills() == 1);
         CHECK_FALSE(people.flees(0)); // the slot is free, so nobody runs

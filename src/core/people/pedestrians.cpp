@@ -155,7 +155,9 @@ void Pedestrians::beforeStep(PhysicsWorld& physics, SpawnView view, const Blocke
 }
 
 void Pedestrians::afterStep(const PhysicsWorld& physics, std::span<const CarView> cars, float dt) {
-    for (Slot& slot : slots_) {
+    knockedByPlayer_.clear();
+    for (std::size_t i = 0; i < slots_.size(); ++i) {
+        Slot& slot = slots_[i];
         if (!slot.active) {
             continue;
         }
@@ -188,8 +190,7 @@ void Pedestrians::afterStep(const PhysicsWorld& physics, std::span<const CarView
             // Take all their health, but leave them in the world. The traffic
             // has not looked at this step yet, and it must still see them. The
             // world calls kill() at the end of the step.
-            core::harm(slot.health, kMaxHealth);
-            slot.killedByAiCar = hit->byAiCar;
+            harmPerson(slot, kMaxHealth, hit->by);
         }
         // A person who lies down already stays down: the brain ignores a
         // new knock then, so it does not count either. But a very fast hit
@@ -200,6 +201,9 @@ void Pedestrians::afterStep(const PhysicsWorld& physics, std::span<const CarView
             slot.knocked = true;
             slot.knockStepsLeft = kKnockCooldownSteps;
             ++knockdowns_;
+            if (hit->by == HarmedBy::Player) {
+                knockedByPlayer_.push_back(i);
+            }
         }
         if (dt > 0.0F) {
             slot.motion = {(slot.position.x - slot.previousPosition.x) / dt,
@@ -240,10 +244,20 @@ bool Pedestrians::crossingClear(std::size_t link, const Lookout& lookout) const 
     return !carComing(lookout.cars, *strip) && !(lookout.carTouches && lookout.carTouches(*strip));
 }
 
-void Pedestrians::harm(std::size_t i, float damage) {
-    // core:: is needed here. Inside the class, plain `harm` means this very
-    // function.
-    core::harm(slots_.at(i).health, damage);
+void Pedestrians::harm(std::size_t i, float damage, HarmedBy by) {
+    harmPerson(slots_.at(i), damage, by);
+}
+
+void Pedestrians::harmPerson(Slot& slot, float damage, HarmedBy by) {
+    const bool lived = !isOut(slot.health);
+    // core:: is needed here. Inside the class, plain `harm` means the member
+    // function above.
+    core::harm(slot.health, damage);
+    // A car and a bullet can both hit a person in one step. The one that took
+    // the last health killed them. The other one only hit a dead person.
+    if (lived && isOut(slot.health)) {
+        slot.killedBy = by;
+    }
 }
 
 void Pedestrians::hearShot(Vec2 shooter, std::optional<Vec2> hit) {
@@ -263,14 +277,14 @@ void Pedestrians::kill(PhysicsWorld& physics, std::size_t i) {
     if (!slot.active) {
         return;
     }
-    if (slot.killedByAiCar) {
-        ++killsByAiCars_; // read it first: freeSlot() clears the slot
-    }
+    // Read the cause first: freeSlot() clears the slot.
+    ++killsBy_.at(static_cast<std::size_t>(slot.killedBy));
     ++kills_;
     freeSlot(physics, slot);
 }
 
 void Pedestrians::forgetPerson(Slot& slot) {
+    slot.id = 0;
     slot.control = {};
     slot.motion = {};
     slot.pushedStepsLeft = 0;
@@ -278,7 +292,7 @@ void Pedestrians::forgetPerson(Slot& slot) {
     slot.knockStepsLeft = 0;
     slot.playerHitStepsLeft = 0;
     slot.health = {}; // full health
-    slot.killedByAiCar = false;
+    slot.killedBy = HarmedBy::Nobody;
     slot.danger.reset();
     slot.walker.fleeTimer = 0.0F; // a free slot runs away from nothing
 }
@@ -356,6 +370,7 @@ void Pedestrians::spawn(PhysicsWorld& physics, float inner, float outer, const B
         slot.walk = WalkState{};
         slot.previousWalk = slot.walk;
         forgetPerson(slot);
+        slot.id = ++lastId_; // a plain counter, so it takes no random number
     }
 }
 
