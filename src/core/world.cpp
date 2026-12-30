@@ -189,8 +189,9 @@ World::World(const CityMap& map, const CityProps& props)
     // the solid test. That is safe: a World can never move (its PhysicsWorld
     // cannot), and traffic_ is destroyed before solids_.
     cars_.addTrafficPool(physics_, kMaxTrafficCars, areaMin_);
-    traffic_.emplace(map, parked, cars_.trafficCars(),
-                     [this](const TurnedBox& box) { return carTouchesSolid(box); });
+    Traffic& traffic =
+        traffic_.emplace(map, parked, cars_.trafficCars(),
+                         [this](const TurnedBox& box) { return carTouchesSolid(box); });
 
     // Cars park in the road, not on the sidewalk, but check the start spot
     // anyway. With no free sidewalk spot nearby, the player starts at the
@@ -213,6 +214,7 @@ World::World(const CityMap& map, const CityProps& props)
     // The police cars come last, for the same reason. They wait at the same
     // corner. The test scene has no police.
     cars_.addPolicePool(physics_, kMaxPoliceCars, areaMin_);
+    traffic.addPoliceSlots(cars_.policeCars());
 }
 
 void World::standPlayer(Vec2 at) {

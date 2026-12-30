@@ -176,14 +176,20 @@ inline constexpr float kTrafficTouchMargin = 0.01F; // meters
 // An AI car never gets this mark, even when the player's car touched it.
 // That touch already excuses it, and it passes on only the steps it has
 // left (#253).
+//
+// A police car that chases the player (TrafficSurroundings::chasers) follows
+// no lane and no traffic rule. So while it moves, its touch counts as the
+// player's car here, and so does its push on a car that nobody drives (#414).
+// A chaser that stands still excuses nothing. A patrol follows every traffic
+// rule, so it is judged like any other AI car.
 inline constexpr int kCrashExcuseSteps = 3 * kSimHz;
 
 // How long a car that nobody drives counts as the player's car after the
-// moving player's car touched it (see kCrashExcuseSteps). It is the same
-// time as for a person the player's car hits (kPlayerHitExcuseSteps in
-// pedestrians.hpp). Once the player's car lets go, the car's parking brake
-// (kCarParkingBrake) takes 5 m/s off its speed in this time. A longer time
-// would hide real faults.
+// moving player's car, or a moving chaser, touched it (see
+// kCrashExcuseSteps). It is the same time as for a person the player's car
+// hits (kPlayerHitExcuseSteps in pedestrians.hpp). Once the pushing car lets
+// go, the pushed car's parking brake (kCarParkingBrake) takes 5 m/s off its
+// speed in this time. A longer time would hide real faults.
 inline constexpr int kPlayerPushExcuseSteps = kSimHz / 2;
 
 // --- Detours (detour.hpp) ---------------------------------------------------------
@@ -449,6 +455,10 @@ struct TrafficSurroundings {
     std::optional<std::size_t> playerCar;
     // Every active pedestrian.
     std::vector<TrafficPerson> pedestrians;
+    // The police cars that a chase drives now, as indices in Cars. Such a car
+    // has no agent (see Traffic::release()). Without this list, the traffic
+    // would take it for a car that nobody drives.
+    std::vector<std::size_t> chasers;
 };
 
 class Traffic {
@@ -466,6 +476,15 @@ public:
     // reads must outlive the traffic.
     Traffic(const CityMap& map, std::span<const ParkedCar> parked,
             std::span<const std::size_t> pool, SolidTest touchesSolid = {});
+
+    // Adds a slot for each police car in `cars` (Cars::policeCars()). Call it
+    // once, after the police pool exists. The constructor cannot do it: the
+    // pool is made last (see Cars::addPolicePool()). `cars` must be in order,
+    // and come after every traffic car. A car that does not is skipped, so a
+    // second call changes nothing.
+    // The traffic never puts a car of its own into these slots. Only
+    // startPatrol() does.
+    void addPoliceSlots(std::span<const std::size_t> cars);
 
     // True if the city has a lane in spawnEdges(), so AI cars can appear
     // somewhere.
@@ -490,7 +509,8 @@ public:
     //   runs into a building or a wall.
     // A pool car that something else turned on has no agent: it gets no
     // driver, but it still leaves when it is far away. One that something
-    // else turned off loses its agent.
+    // else turned off loses its agent. A police car with no agent is not the
+    // traffic's business: it stays, near or far.
     void beforeStep(PhysicsWorld& physics, Cars& cars, SpawnView view,
                     const TrafficSurroundings& around, const SolidTest& touchesSolid,
                     std::vector<Cars::Driver>& drivers);
@@ -520,13 +540,30 @@ public:
     std::optional<std::size_t> startCar(PhysicsWorld& physics, Cars& cars, std::size_t edge,
                                         float station, std::uint32_t seed);
 
+    // The same for police car `car`: it joins the traffic as a patrol. A
+    // patrol is a normal AI car. It follows every rule, it leaves as AI cars
+    // do, and every check holds for it. It gives false, and changes nothing,
+    // if `car` has no police slot or is in the world already, or if the edge
+    // has no lane path to follow.
+    bool startPatrol(PhysicsWorld& physics, Cars& cars, std::size_t car, std::size_t edge,
+                     float station, std::uint32_t seed);
+
+    // Lets go of police car `car`, at any moment. It stays in the world, as
+    // it is, but the traffic does not drive it any more: it loses its agent,
+    // its detour, its turn at a junction, and its touches. Then somebody else
+    // drives it (see TrafficSurroundings::chasers), or nobody does. It does
+    // nothing for any other car. Call it between two steps. A crash of the
+    // last step still counts: the car was a patrol then.
+    void release(std::size_t car);
+
     // The junction zones (junctions.hpp).
     [[nodiscard]] const JunctionZones& zones() const { return zones_; }
 
     // Each pair of AI cars that crashed in the last step: their boxes touch
     // (kTrafficTouchMargin), neither is stranded, and no crash excuse covers
     // either of them or their touch (kCrashExcuseSteps). Each pair is (lower
-    // index, higher index), in order.
+    // index, higher index), in order. A patrol counts as an AI car. A
+    // released police car does not (see release()).
     [[nodiscard]] std::span<const std::pair<std::size_t, std::size_t>> crashes() const {
         return crashes_;
     }
@@ -598,6 +635,8 @@ private:
     // One slot of the pool.
     struct Slot {
         std::size_t car = 0; // the index in Cars
+        // True for a police car (addPoliceSlots()). It never changes.
+        bool police = false;
         // The AI driver, while the car is on the streets.
         std::optional<TrafficAgent> agent;
         // Steps of driving left until a touch is too long ago to excuse the
@@ -674,6 +713,13 @@ private:
     // at most one car.
     void spawn(PhysicsWorld& physics, Cars& cars, const TrafficSurroundings& around,
                const SolidTest& touchesSolid, float inner, std::size_t tries);
+    // The first free slot for a new traffic car, or nullptr if the pool is
+    // full. A police slot is never free here.
+    [[nodiscard]] Slot* freeSlot(const Cars& cars);
+    // Puts a car on `edge` into `slot`, for startCar() and startPatrol(). It
+    // gives false if the edge has no lane path to follow.
+    bool startIn(Slot& slot, PhysicsWorld& physics, Cars& cars, std::size_t edge, float station,
+                 std::uint32_t seed);
     // Each AI car's agent picks its input for this step.
     void drive(const PhysicsWorld& physics, const Cars& cars, const TrafficSurroundings& around,
                const SolidTest& touchesSolid, std::vector<Cars::Driver>& drivers);
@@ -730,14 +776,20 @@ private:
     };
     [[nodiscard]] GroupAhead groupAhead(const TrafficAgent& agent, std::span<const PathPoint> path,
                                         float along) const;
-    // A car that nobody drives, which the moving player's car touched in
-    // the last kPlayerPushExcuseSteps steps.
+    // True if a chase drives car `car` now (TrafficSurroundings::chasers).
+    [[nodiscard]] static bool isChaser(const TrafficSurroundings& around, std::size_t car);
+    // The chasers that moved in the last step. A car with an agent is never
+    // one of them: a patrol hands out no excuses (see kCrashExcuseSteps).
+    [[nodiscard]] std::vector<std::size_t> movingChasers(const Cars& cars,
+                                                         const TrafficSurroundings& around) const;
+    // A car that nobody drives, which the moving player's car or a moving
+    // chaser touched in the last kPlayerPushExcuseSteps steps.
     struct PushedCar {
         std::size_t car = 0; // the index in Cars
         int stepsLeft = 0;   // steps until the touch is too long ago
     };
-    // Marks each car that nobody drives and that the moving player's car
-    // touches now, and lets the older marks run out (see
+    // Marks each car that nobody drives and that the moving player's car or
+    // a moving chaser touches now, and lets the older marks run out (see
     // kPlayerPushExcuseSteps). Call it before noteCrashes(), which reads
     // the marks.
     void notePushes(const PhysicsWorld& physics, const Cars& cars,
@@ -769,9 +821,9 @@ private:
 
     // --- Detours (detour.hpp) ---
 
-    // True if car `car` stands still for good. It is not the player's car,
-    // and either nobody drives it and it stands still (abandoned()), or it
-    // is a stuck AI car (see kKnotWaitSteps).
+    // True if car `car` stands still for good. It is not the player's car or
+    // a chaser, and either nobody drives it and it stands still
+    // (abandoned()), or it is a stuck AI car (see kKnotWaitSteps).
     [[nodiscard]] bool stillCar(const PhysicsWorld& physics, const Cars& cars,
                                 const TrafficSurroundings& around, std::size_t car) const;
     // True if car `car` stands still, and nobody drives it: a parked car, a
@@ -910,7 +962,7 @@ private:
 
     // True if `p` is closer than kTrafficNodeClearance to a graph node.
     [[nodiscard]] bool nearNode(Vec2 p) const;
-    // True if a moving car (an AI car or the player's) is closer than
+    // True if a moving car (an AI car, a police car or the player's) is closer than
     // kTrafficSpawnCarGap to `p`, or a person is too close (see above).
     [[nodiscard]] bool crowded(const Cars& cars, const TrafficSurroundings& around, Vec2 p) const;
 
@@ -927,7 +979,9 @@ private:
     // The cars near one corridor. It is kept between calls, so the search
     // does not allocate a new list for every car in every step.
     std::vector<std::size_t> nearbyCars_;
-    std::vector<Slot> slots_; // in car order, as Cars::trafficCars()
+    // In car order: first Cars::trafficCars(), then the police cars (see
+    // addPoliceSlots()). slotOf() needs this order.
+    std::vector<Slot> slots_;
     // One for each slot. seeJunctions() fills it anew in each step, and
     // judgeJunctions() and drive() read it.
     std::vector<CarStep> carSteps_;
