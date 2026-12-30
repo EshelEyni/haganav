@@ -60,6 +60,7 @@ add_library(haganav_core STATIC
     core/player_figure.cpp
     core/police/chase_way.cpp
     core/police/crime.cpp
+    core/police/officer.cpp
     core/police/sight.cpp
     core/police/street_net.cpp
     core/police/trail.cpp

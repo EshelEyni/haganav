@@ -34,6 +34,7 @@ add_executable(haganav_tests
     test_label_font.cpp
     test_lanes.cpp
     test_minimap.cpp
+    test_officer.cpp
     test_options.cpp
     test_parked_cars.cpp
     test_patch_mesh.cpp
