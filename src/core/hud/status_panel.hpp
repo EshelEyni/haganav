@@ -1,8 +1,8 @@
 #pragma once
 
-// What the HUD says about the player (#352): the cash, the health, the armor,
-// the ammo, and what a weapon spot sells. The game layer (src/game/hud.cpp)
-// only draws what these functions work out.
+// What the HUD says about the player (#352): the cash, the chase lights, the
+// health, the armor, the ammo, and what a weapon spot sells. The game layer
+// (src/game/hud.cpp) only draws what these functions work out.
 //
 // Every place and size here is in "design pixels": pixels on a window that is
 // kHudDesignHeight tall. The game layer scales them to the real window.
@@ -10,9 +10,13 @@
 #include "core/combat/armor.hpp"
 #include "core/combat/cash.hpp"
 #include "core/combat/weapon.hpp"
+#include "core/fixed_timestep.hpp"
+#include "core/police/orders.hpp"
+#include "core/police/wanted.hpp"
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <string>
@@ -37,6 +41,18 @@ inline constexpr std::size_t kHealthSegments = 12; // the armor bar has as many
 // full armor and full health are the same number of points.
 [[nodiscard]] std::size_t litHealthSegments(float points);
 
+// The five chase lights (#420). As many are lit as the wanted level.
+inline constexpr auto kChaseLights = static_cast<std::size_t>(kMaxLevel);
+// In a search, the lit lights dim and brighten once in this many steps.
+inline constexpr int kChasePulseSteps = kSimHz;
+// They never get darker than this. So a screenshot always shows the level.
+inline constexpr float kChaseDimmest = 0.5F;
+
+// How bright the lit chase lights are in the step `tick`, from kChaseDimmest
+// to 1. In a chase they are always at 1. So the player can tell a chase from a
+// search.
+[[nodiscard]] float chaseBrightness(ChasePhase phase, std::uint64_t tick);
+
 // The line at a weapon spot, in visual order, ready to draw. It says what the
 // buy key buys now and what that costs. If the player cannot buy it, the line
 // says why.
@@ -46,6 +62,7 @@ inline constexpr std::size_t kHealthSegments = 12; // the armor bar has as many
 [[nodiscard]] std::string armorSpotLine(const Wallet& wallet, const Armor& armor);
 
 // The labels in the status panel, in logical order (see bidi.hpp).
+inline constexpr std::string_view kChaseLabel = "מרדף";
 inline constexpr std::string_view kHealthLabel = "חיים";
 inline constexpr std::string_view kArmorLabel = "שריון";
 inline constexpr std::string_view kAmmoLabel = "תחמושת";
@@ -59,7 +76,9 @@ struct SpotLines {
 
 // Everything the HUD shows about the player, for one drawn frame.
 struct PlayerStatus {
-    std::string cash; // "₪ 12,480"
+    std::string cash;             // "₪ 12,480"
+    int wantedLevel = 0;          // 0 to kMaxLevel. The chase row shows only above 0.
+    float chaseBrightness = 1.0F; // of the lit chase lights, see chaseBrightness()
     std::size_t litSegments = 0;
     std::optional<std::size_t> armorSegments; // only with armor above 0
     std::optional<std::string> ammo;          // the shots left, only with a gun
@@ -70,6 +89,18 @@ struct PlayerStatus {
 };
 
 [[nodiscard]] PlayerStatus playerStatus(const World& world);
+
+enum class LightColor : std::uint8_t { Blue, Red };
+
+// One of the chase lights.
+struct ChaseLight {
+    LightColor color = LightColor::Blue;
+    float brightness = 0.0F; // 0 is not lit, 1 is fully bright
+};
+
+// The chase lights from left to right. Blue and red take turns, and the first
+// one is blue. They light up from the left.
+[[nodiscard]] std::array<ChaseLight, kChaseLights> chaseLights(const PlayerStatus& status);
 
 // --- Where to show it -------------------------------------------------------------
 
@@ -98,12 +129,17 @@ struct BarRow {
     std::array<HudBox, kHealthSegments> segments;
 };
 
+// A label with the chase lights under it. Each box fits around a light's round
+// socket. The glow of a lit light reaches a little farther.
+struct ChaseRow {
+    HudBox label;
+    std::array<HudBox, kChaseLights> lights;
+};
+
 // The status panel at the bottom left. A row that is not shown has no box.
 struct StatusPanelLayout {
     HudBox panel;
-    // Room for the label and, under it, the five lights. Nothing draws them
-    // yet (#420).
-    std::optional<HudBox> chase;
+    std::optional<ChaseRow> chase;
     BarRow health;
     std::optional<BarRow> armor;
     // The label starts at the left edge, and the count ends at the right edge.

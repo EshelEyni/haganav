@@ -45,6 +45,12 @@ constexpr Color kWeaponSpot{0xe3, 0xb9, 0x4a, 255};
 constexpr Color kClinic{255, 255, 255, 255};
 constexpr Color kLabelText{0xe8, 0xe8, 0xee, 255};
 constexpr Color kCash{0xe3, 0xb9, 0x4a, 255};
+constexpr Color kLightSocket{18, 20, 30, 191}; // rgba(18, 20, 30, 0.75)
+constexpr Color kLightOff{0x3a, 0x3d, 0x4a, 255};
+constexpr Color kBlueLight{0x79, 0xa6, 0xff, 255};
+constexpr Color kBlueGlow{0x3b, 0x7b, 0xff, 255};
+constexpr Color kRedLight{0xff, 0x6b, 0x6b, 255};
+constexpr Color kRedGlow{0xff, 0x3b, 0x3b, 255};
 constexpr Color kHealthTop{0x8f, 0xc4, 0x6a, 255};
 constexpr Color kHealthBottom{0x4a, 0x8a, 0x3c, 255};
 constexpr Color kArmorTop{0x8f, 0xb4, 0xd6, 255};
@@ -99,6 +105,14 @@ constexpr float kCashLetterGap = 3.0F; // so the outlines do not run into the ne
 // are in core/hud/status_panel.hpp.
 constexpr float kLabelFontSize = 13.0F;
 constexpr float kSegmentRadius = 3.0F;
+
+// A chase light, as in the mockup: a half-round dome on a flat foot, in a dark
+// round socket. The box of the socket comes from core/hud/status_panel.hpp.
+constexpr float kDomeRadius = 7.0F;
+constexpr float kDomeDrop = 2.0F; // the flat side of the dome is this far under the middle
+constexpr float kFootWidth = 18.0F;
+constexpr float kFootHeight = 4.0F;
+constexpr float kGlowRadius = 18.0F; // wider than the socket
 
 // The notice of the clinic screen.
 constexpr float kNoticeTitleSize = 24.0F;
@@ -388,10 +402,32 @@ void drawSegments(const core::BarRow& row, std::size_t lit, Color top, Color bot
     }
 }
 
+// One chase light in its box. A dim light is a mix of the lit and the unlit
+// color, and its glow lets more of the socket through.
+void drawChaseLight(const core::HudBox& box, const core::ChaseLight& light, float scale) {
+    const Rectangle socket = toRectangle(box, scale);
+    const Vector2 middle{socket.x + (socket.width / 2.0F), socket.y + (socket.height / 2.0F)};
+    const bool blue = light.color == core::LightColor::Blue;
+    DrawCircleV(middle, socket.width / 2.0F, kLightSocket);
+    if (light.brightness > 0.0F) {
+        const Color glow = blue ? kBlueGlow : kRedGlow;
+        DrawCircleGradient(middle, kGlowRadius * scale, Fade(glow, light.brightness),
+                           Fade(glow, 0.0F));
+    }
+    const Color color = ColorLerp(kLightOff, blue ? kBlueLight : kRedLight, light.brightness);
+    const float flat = middle.y + (kDomeDrop * scale);
+    // raylib's angles grow clockwise on screen. So 180 to 360 is the upper half.
+    DrawCircleSector(Vector2{middle.x, flat}, kDomeRadius * scale, 180.0F, 360.0F, kCornerSegments,
+                     color);
+    DrawRectangleV(Vector2{middle.x - (kFootWidth * scale / 2.0F), flat},
+                   Vector2{kFootWidth * scale, kFootHeight * scale}, color);
+}
+
 } // namespace
 
 Hud::Hud(const core::CityMap& map, std::span<const core::Vec2> weaponSpots, HudFonts fonts)
     : font_(fonts.text), cashFont_(fonts.cash), streets_(map),
+      chaseLabel_(core::toVisualOrder(core::kChaseLabel)),
       healthLabel_(core::toVisualOrder(core::kHealthLabel)),
       armorLabel_(core::toVisualOrder(core::kArmorLabel)),
       ammoLabel_(core::toVisualOrder(core::kAmmoLabel)),
@@ -471,6 +507,12 @@ void Hud::drawCash(const std::string& cash, float scale) const {
 void Hud::drawStatusPanel(const core::PlayerStatus& status, const core::StatusPanelLayout& layout,
                           float scale) const {
     drawPanel(toRectangle(layout.panel, scale), scale);
+    if (layout.chase) {
+        const std::array<core::ChaseLight, core::kChaseLights> lights = core::chaseLights(status);
+        for (std::size_t i = 0; i < lights.size(); ++i) {
+            drawChaseLight(layout.chase->lights.at(i), lights.at(i), scale);
+        }
+    }
     drawSegments(layout.health, status.litSegments, kHealthTop, kHealthBottom, scale);
     if (status.armorSegments && layout.armor) {
         drawSegments(*layout.armor, *status.armorSegments, kArmorTop, kArmorBottom, scale);
@@ -483,6 +525,9 @@ void Hud::drawStatusPanel(const core::PlayerStatus& status, const core::StatusPa
     const auto drawLabel = [&](const std::string& text, const core::HudBox& box) {
         drawBoldText(font, text, Vector2{box.x * scale, box.y * scale}, size, kLabelText);
     };
+    if (layout.chase) {
+        drawLabel(chaseLabel_, layout.chase->label); // over the glow of the lights
+    }
     drawLabel(healthLabel_, layout.health.label);
     if (layout.armor) {
         drawLabel(armorLabel_, layout.armor->label);
