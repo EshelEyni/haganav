@@ -134,7 +134,7 @@ TEST_CASE("the JSON summary has the key fields") {
     // Nor shots: the script fires only in the last part of the cycle.
     CHECK(json.find("\"shots_fired\":0,\"people_hit\":0,\"kills\":0,\"kills_by_ai_cars\":0,"
                     "\"kills_by_player\":0,\"cash\":200,\"player_health\":100.000,\"armor\":0.000,"
-                    "\"clinic_visits\":0,") != std::string::npos);
+                    "\"clinic_visits\":0,\"crimes\":0,") != std::string::npos);
     CHECK(json.find("\"camera\":[") != std::string::npos);
     CHECK(json.find("\"player\":[") != std::string::npos);
     CHECK(json.find("\"crate\":[") != std::string::npos);
@@ -153,6 +153,9 @@ TEST_CASE("the report counts the shots that the player fired") {
     const HeadlessReport report = runHeadless(world, 10);
     CHECK(report.shotsFired == 1);
     CHECK(toJson(report).find("\"shots_fired\":1,") != std::string::npos);
+    // Each shot is a crime of the player.
+    CHECK(report.crimes == 1);
+    CHECK(toJson(report).find("\"crimes\":1,") != std::string::npos);
 }
 
 TEST_CASE("the report counts the people who were hit and killed") {

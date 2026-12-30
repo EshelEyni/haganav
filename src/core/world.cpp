@@ -370,6 +370,8 @@ void World::update(const InputState& input) {
     // once, even at speed.
     cameraBaseDistance_ = applyZoom(cameraBaseDistance_, input.zoom);
 
+    // From here on, the player can do things that are a crime.
+    crimes_.clear();
     // In free camera the keys move the camera, so the player gets no move,
     // no drive input and no E. A player who lies down gets none of them either.
     if (input.enterExit && playerHasControl()) {
@@ -493,6 +495,10 @@ void World::stepMovers(Vec2 walk, bool run, DriveInput drive) {
     } else {
         walkPlayer(pushBefore);
     }
+    // Before hurtPlayer(). A player whom the crash itself knocks out still
+    // did it.
+    noteKnockdowns();
+    noteCarBlow(velocityBefore);
     hurtPlayer(carViews, velocityBefore);
 }
 
@@ -707,6 +713,7 @@ void World::getIn() {
     playerCar_ = car;
     playerWalk_ = WalkState{}; // sitting: the neutral pose
     previousPlayerWalk_ = playerWalk_;
+    noteStolenCar(*car);
 }
 
 void World::getOut(std::size_t car) {
@@ -1068,6 +1075,7 @@ std::vector<std::string> World::checkInvariants() const {
     }
     checkCash(broken);
     checkPlayerHealth(broken);
+    checkCrimes(broken);
     // Test scene: every building plus four walls plus the crate.
     // City: one static body holds every solid shape, and one body for each
     // pedestrian slot.

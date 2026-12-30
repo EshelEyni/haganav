@@ -85,6 +85,7 @@ add_executable(haganav_tests
     test_weapon_spots.cpp
     test_world.cpp
     test_world_combat.cpp
+    test_world_police.cpp
 )
 target_link_libraries(haganav_tests PRIVATE haganav_core doctest::doctest)
 haganav_set_warnings(haganav_tests)
