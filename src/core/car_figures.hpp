@@ -7,6 +7,7 @@
 // This is pure logic with no raylib. The raylib layer only sends the
 // triangles to the GPU.
 
+#include "core/art/car_mesh.hpp"
 #include "core/map/city_mesh.hpp"
 #include "core/math.hpp"
 #include "core/world.hpp"
@@ -33,7 +34,7 @@ inline constexpr float kFarCarViewHeight = 300.0F;
 // How much of a car to build.
 enum class CarDetail : std::uint8_t {
     Full, // every part (buildCarMesh)
-    Far,  // two blocks, for a far view (buildFarCarMesh). No stripe.
+    Far,  // two blocks, for a far view (buildFarCarMesh)
 };
 
 // One car as it is drawn: its body and its sun shadow, in render space.
@@ -43,10 +44,10 @@ struct CarFigure {
 };
 
 // Builds one car standing at `position`, turned to `heading` (radians: 0 is
-// east, pi/2 is north), in the body color that `look` picks. With
-// `playerAccent`, it gets the stripe of the car the player drives. A Far car
-// has no stripe, so the player's car is always built Full.
-[[nodiscard]] CarFigure buildCarFigure(Vec2 position, float heading, std::uint32_t look,
+// east, pi/2 is north), in `colors`. With `playerAccent`, it gets the stripe
+// of the car the player drives. A Far car never shows that stripe, so the
+// player's car is always built Full.
+[[nodiscard]] CarFigure buildCarFigure(Vec2 position, float heading, const CarColors& colors,
                                        bool playerAccent, CarDetail detail = CarDetail::Full);
 
 // A box on the ground that holds a car standing at `position`, at any
@@ -61,6 +62,10 @@ struct CarFigure {
 [[nodiscard]] std::vector<std::size_t> carsInView(const World& world, float alpha, GroundBox view,
                                                   std::size_t maxCars = kMaxDrawnCars);
 
+// The colors of car `car`. A police car always has the same ones. Any other
+// car takes them from its look.
+[[nodiscard]] CarColors carColorsOf(const World& world, std::size_t car);
+
 // All the cars of one frame, ready to draw.
 struct CarFigures {
     MeshData parked;       // every car's body but the player's car
@@ -70,7 +75,7 @@ struct CarFigures {
 };
 
 // Builds the car figures, frame after frame. In a view taller than
-// kFarCarViewHeight, parked cars are built Far.
+// kFarCarViewHeight, every car but the player's is built Far.
 //
 // A parked car stands still, so its figure is the same in every frame. But
 // building one takes about 25 small memory allocations. So the builder keeps

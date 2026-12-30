@@ -43,6 +43,14 @@ constexpr Rgba kTire{0x28, 0x28, 0x2c, 255};
 constexpr Rgba kHeadlight{0xff, 0xf6, 0xc8, 255};
 constexpr Rgba kTailLight{0xd2, 0x30, 0x30, 255};
 constexpr Rgba kAccent{0xc8, 0x64, 0x1c, 255};
+constexpr Rgba kPoliceWhite{0xf2, 0xf4, 0xf7, 255};
+constexpr Rgba kPoliceBlue{0x1f, 0x4f, 0xd1, 255};
+constexpr Rgba kDarkBlueLamp{0x12, 0x2b, 0x66, 255};
+constexpr Rgba kDarkRedLamp{0x66, 0x18, 0x18, 255};
+
+// The full car before M7 had 218 triangles, and the far one had 20.
+constexpr std::size_t kNormalTriangles = 218;
+constexpr std::size_t kNormalFarTriangles = 20;
 
 const Rgba kOffWhite = kArtDirectionBodies[1];
 
@@ -208,6 +216,11 @@ TEST_CASE("the car colors are the ones in the art direction") {
     CHECK(kPlayerCarStripe == kAccent);
     // The stripe is the player accent, the same orange as the shirt.
     CHECK(kPlayerCarStripe == kPlayerColors.shirt);
+    CHECK(kPoliceCarColors.body == kPoliceWhite);
+    CHECK(kPoliceCarColors.stripe == kPoliceBlue);
+    CHECK(kPoliceCarColors.lightBar);
+    CHECK(kLightBarLeftDark == kDarkBlueLamp);
+    CHECK(kLightBarRightDark == kDarkRedLamp);
 }
 
 TEST_CASE("carColors gives every body color, the same one for the same look") {
@@ -447,4 +460,141 @@ TEST_CASE("the same inputs give the same car") {
     const MeshData b = buildCarMesh(kLifeSize, 0.7F, carColors(2), true);
     CHECK(samePositions(a, b));
     CHECK(a.colors == b.colors);
+}
+
+TEST_CASE("a normal car has no more triangles than before the police came") {
+    for (const bool accent : {false, true}) {
+        CHECK(buildCarMesh(kLifeSize, 0.4F, carColors(4), accent).triangleCount() ==
+              kNormalTriangles);
+    }
+    CHECK(buildFarCarMesh(kLifeSize, 0.4F, carColors(4)).triangleCount() == kNormalFarTriangles);
+}
+
+TEST_CASE("a police car is a normal car with a blue stripe and a light bar") {
+    for (const float heading : {0.0F, 1.2F, kPi, 5.0F}) {
+        CAPTURE(heading);
+        const MeshData car = buildCarMesh(kLifeSize, heading, kPoliceCarColors, false);
+        const MeshData normal =
+            buildCarMesh(kLifeSize, heading, CarColors{.body = kPoliceWhite}, false);
+        CHECK(car.triangleCount() == kNormalTriangles + 24); // two boxes of 12
+        CHECK(car.triangleCount() <= kMaxCarTriangles);
+        CHECK(car.positions.size() == car.colors.size());
+        CHECK(car.positions.size() == car.uvs.size());
+
+        // Without the light bar, it has the very same triangles.
+        const std::size_t bar = normal.positions.size(); // the first corner of the bar
+        MeshData withoutBar = car;
+        withoutBar.positions.resize(bar);
+        CHECK(samePositions(withoutBar, normal));
+
+        // Only the stripe has other colors. It is flat, so it is full blue.
+        bool onHood = false;
+        bool onRoof = false;
+        bool onTrunk = false;
+        for (std::size_t i = 0; i < bar; ++i) {
+            if (car.colors[i] == normal.colors[i]) {
+                continue;
+            }
+            const Vec3 p = car.positions[i];
+            CHECK(car.colors[i] == kPoliceBlue);
+            CHECK(std::abs(p.z) <= 0.3F + 1e-4F); // 0.6 m wide, in the middle
+            const bool roof = std::abs(p.y - kCarBodyHeight) < 1e-4F;
+            const bool hoodHeight = std::abs(p.y - 0.9F) < 1e-4F;
+            CHECK((roof || hoodHeight));
+            onRoof = onRoof || roof;
+            onHood = onHood || (hoodHeight && p.x > 2.0F);
+            onTrunk = onTrunk || (hoodHeight && p.x < -2.0F);
+        }
+        CHECK(onHood);
+        CHECK(onRoof);
+        CHECK(onTrunk);
+
+        // Every face that can be seen from outside faces outward.
+        CHECK(signedVolume(car) > signedVolume(normal));
+        for (const auto [axis, from] : {std::pair{1, 1.0F}, std::pair{0, 1.0F}, std::pair{0, -1.0F},
+                                        std::pair{2, 1.0F}, std::pair{2, -1.0F}}) {
+            const View view = lookAt(car, axis, from);
+            CHECK(view.rays > 100);
+            CHECK(view.backSeen == 0);
+        }
+    }
+}
+
+TEST_CASE("the light bar is two dark lamps on the roof") {
+    for (const Vec2 halfSize : {kLifeSize, Vec2{2.5F, 1.0F}, Vec2{1.8F, 0.8F}}) {
+        const MeshData car = buildCarMesh(halfSize, 0.0F, kPoliceCarColors, false);
+        // The lengths are for a car of life size. They stretch with it.
+        const float alongScale = halfSize.x / kLifeSize.x;
+        const float acrossScale = halfSize.y / kLifeSize.y;
+        MeshData blue;
+        MeshData red;
+        for (std::size_t i = kNormalTriangles * 3; i < car.positions.size(); ++i) {
+            const bool isBlue = isShadeOf(car.colors[i], kDarkBlueLamp);
+            CHECK((isBlue || isShadeOf(car.colors[i], kDarkRedLamp)));
+            (isBlue ? blue : red).positions.push_back(car.positions[i]);
+        }
+        CHECK(blue.positions.size() == 36);
+        CHECK(red.positions.size() == 36);
+        // Blue is on the driver's left. The car faces east, so that is north,
+        // which is minus render z.
+        const Box3 left = boundsOf(blue);
+        const Box3 right = boundsOf(red);
+        CHECK(left.max.z == doctest::Approx(0.0F));
+        CHECK(left.min.z == doctest::Approx(-0.6F * acrossScale));
+        CHECK(right.min.z == doctest::Approx(0.0F));
+        CHECK(right.max.z == doctest::Approx(0.6F * acrossScale));
+        for (const Box3& lamp : {left, right}) {
+            CHECK(lamp.max.x - lamp.min.x == doctest::Approx(0.44F * alongScale));
+            CHECK(lamp.min.y == doctest::Approx(kCarBodyHeight)); // it stands on the roof
+            CHECK(lamp.max.y == doctest::Approx(kCarBodyHeight + 0.12F));
+            // Inside the roof, which is 1.28 m wide and runs from 1 m behind
+            // the middle to 0.15 m ahead of it. So also inside the car's box.
+            CHECK(lamp.min.x >= -1.0F * alongScale);
+            CHECK(lamp.max.x <= 0.15F * alongScale);
+            CHECK(lamp.min.z >= -0.64F * acrossScale);
+            CHECK(lamp.max.z <= 0.64F * acrossScale);
+        }
+    }
+}
+
+TEST_CASE("a police car never shows the player's stripe") {
+    const MeshData asked = buildCarMesh(kLifeSize, 0.5F, kPoliceCarColors, true);
+    const MeshData plain = buildCarMesh(kLifeSize, 0.5F, kPoliceCarColors, false);
+    CHECK(samePositions(asked, plain));
+    CHECK(asked.colors == plain.colors);
+    CHECK(std::none_of(asked.colors.begin(), asked.colors.end(),
+                       [](Rgba c) { return isShadeOf(c, kAccent); }));
+}
+
+TEST_CASE("a far police car is still white and blue") {
+    for (const float heading : {0.0F, 1.2F, kPi, 5.0F}) {
+        CAPTURE(heading);
+        const MeshData far = buildFarCarMesh(kLifeSize, heading, kPoliceCarColors);
+        // Each of its two tops is three faces, not one: 4 triangles more.
+        CHECK(far.triangleCount() == kNormalFarTriangles + 8);
+        const Box3 box = boundsOf(far);
+        CHECK(box.max.y == doctest::Approx(kCarBodyHeight)); // no light bar
+        bool white = false;
+        bool window = false;
+        std::vector<float> stripeHeights;
+        for (std::size_t i = 0; i < far.positions.size(); ++i) {
+            const Vec3 p = far.positions[i];
+            if (far.colors[i] == kPoliceBlue) {
+                CHECK(std::abs(p.z) <= 0.3F + 1e-4F);
+                stripeHeights.push_back(p.y);
+                continue;
+            }
+            CHECK((isShadeOf(far.colors[i], kPoliceWhite) || isShadeOf(far.colors[i], kWindow)));
+            white = white || far.colors[i] == kPoliceWhite;
+            window = window || isShadeOf(far.colors[i], kWindow);
+        }
+        CHECK(white);
+        CHECK(window);
+        // The stripe is on the body and on the roof: 2 triangles each.
+        CHECK(stripeHeights.size() == 12);
+        CHECK(std::ranges::count(stripeHeights, kCarBodyHeight) == 6);
+        const View fromAbove = lookAt(far, 1, 1.0F);
+        CHECK(fromAbove.rays > 100);
+        CHECK(fromAbove.backSeen == 0);
+    }
 }

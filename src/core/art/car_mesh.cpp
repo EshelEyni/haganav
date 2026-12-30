@@ -45,8 +45,18 @@ constexpr float kRoofHalfWidth = 0.64F;
 // reflection of the sky.
 constexpr float kReflectionHeight = 1.22F;
 
-// The player's stripe is 0.6 m wide, a third of the car's width.
+// A stripe is 0.6 m wide, a third of the car's width. The player's car and
+// a police car use the same one.
 constexpr float kStripeHalfWidth = 0.3F;
+
+// The light bar of a police car: two lamps side by side, in the middle of
+// the roof.
+constexpr float kLampBoxLength = 0.44F; // along the car
+constexpr float kLampBoxWidth = 0.6F;   // across it, for one lamp
+constexpr float kLampBoxHeight = 0.12F;
+constexpr float kLightBarMiddle = (kRoofFront + kRoofBack) / 2.0F;
+static_assert(kLampBoxWidth <= kRoofHalfWidth && kLampBoxLength <= kRoofFront - kRoofBack,
+              "the light bar must fit on the roof");
 
 // Each wheel is a six-sided tire. Its outer side is 2 cm past the half
 // width of 0.9 m, so the wheels show a little beside the body from above.
@@ -144,7 +154,7 @@ Ring cut(const Ring& ring, Vec2 direction, float offset) {
 }
 
 // An outline cut into three lanes along the car. The middle lane is as wide
-// as the player's stripe, so the stripe can take its own color there.
+// as a stripe, so the stripe can take its own color there.
 struct Lanes {
     Ring left;
     Ring middle;
@@ -266,8 +276,24 @@ private:
     MeshData mesh_;
 };
 
+// The color of the middle lane on each top of a car. Without a stripe, the
+// lane simply takes the body color. So the triangles stay the same, and only
+// the colors change.
+struct StripeColors {
+    Rgba front; // the hood and the roof
+    Rgba trunk;
+};
+
+// A flat top with a stripe along its middle.
+void addStripedTop(CarPainter& paint, const Ring& ring, float up, Rgba body, Rgba stripe) {
+    const Lanes lanes = lanesOf(ring);
+    paint.cap(lanes.left, up, true, body);
+    paint.cap(lanes.middle, up, true, stripe);
+    paint.cap(lanes.right, up, true, body);
+}
+
 // The lower body, from the underside up to the hood and the trunk.
-void addBody(CarPainter& paint, Rgba body, Rgba stripe) {
+void addBody(CarPainter& paint, Rgba body, StripeColors stripe) {
     const Ring underside = chamferedBox(2.12F, 0.8F, 0.42F, 0.26F);
     const Ring side = chamferedBox(kBodyHalfLength, kBodyHalfWidth, 0.42F, 0.26F);
     const Ring top = chamferedBox(2.08F, 0.78F, 0.38F, 0.22F);
@@ -278,13 +304,14 @@ void addBody(CarPainter& paint, Rgba body, Rgba stripe) {
     paint.cap(underside, kSillHeight, false, body);
 
     // The top is the hood, the floor of the cabin (hidden under it) and the
-    // trunk. It is cut into lanes, so the middle of the hood, in front of
-    // the windshield, can take the stripe.
+    // trunk. It is cut into lanes, so the middle can take a stripe. The hood,
+    // in front of the windshield, has its own color: the player's stripe
+    // does not cover the trunk, but the stripe of a police car does.
     const Lanes lanes = lanesOf(top);
     paint.cap(lanes.left, kHoodHeight, true, body);
     paint.cap(lanes.right, kHoodHeight, true, body);
-    paint.cap(cut(lanes.middle, {1.0F, 0.0F}, kCabinFront), kHoodHeight, true, stripe);
-    paint.cap(cut(lanes.middle, {-1.0F, 0.0F}, -kCabinFront), kHoodHeight, true, body);
+    paint.cap(cut(lanes.middle, {1.0F, 0.0F}, kCabinFront), kHoodHeight, true, stripe.front);
+    paint.cap(cut(lanes.middle, {-1.0F, 0.0F}, -kCabinFront), kHoodHeight, true, stripe.trunk);
 }
 
 // The cabin: dark windows all around, under a roof.
@@ -304,10 +331,18 @@ void addCabin(CarPainter& paint, Rgba body, Rgba stripe) {
                 std::array{kCarWindow, kCarWindowReflection, kCarWindow, kCarWindowReflection});
     paint.cap(base, kHoodHeight, false, body);
 
-    const Lanes lanes = lanesOf(roof);
-    paint.cap(lanes.left, kCarBodyHeight, true, body);
-    paint.cap(lanes.middle, kCarBodyHeight, true, stripe);
-    paint.cap(lanes.right, kCarBodyHeight, true, body);
+    addStripedTop(paint, roof, kCarBodyHeight, body, stripe);
+}
+
+// The light bar of a police car, on the roof. Its two lamps are dark.
+void addLightBar(CarPainter& paint) {
+    constexpr float kBack = kLightBarMiddle - (kLampBoxLength / 2.0F);
+    constexpr float kFront = kLightBarMiddle + (kLampBoxLength / 2.0F);
+    constexpr float kTop = kCarBodyHeight + kLampBoxHeight;
+    paint.column(rectangle(kBack, kFront, 0.0F, kLampBoxWidth), kCarBodyHeight, kTop,
+                 kLightBarLeftDark);
+    paint.column(rectangle(kBack, kFront, -kLampBoxWidth, 0.0F), kCarBodyHeight, kTop,
+                 kLightBarRightDark);
 }
 
 // One wheel, centered `axle` meters forward of the middle. `side` is +1
@@ -372,16 +407,22 @@ MeshData buildCarMesh(Vec2 halfSize, float heading, const CarColors& colors, boo
         return {};
     }
     CarPainter paint(halfSize, heading);
-    // Without the accent, the stripe lanes simply take the body color. So
-    // the triangles stay the same, and only the colors change.
-    const Rgba stripe = playerAccent ? kPlayerCarStripe : colors.body;
+    // The car's own stripe comes first. So a police car never shows the
+    // player's orange one, whatever the caller asks for.
+    const StripeColors stripe{
+        .front = colors.stripe.value_or(playerAccent ? kPlayerCarStripe : colors.body),
+        .trunk = colors.stripe.value_or(colors.body),
+    };
     addBody(paint, colors.body, stripe);
-    addCabin(paint, colors.body, stripe);
+    addCabin(paint, colors.body, stripe.front);
     for (const float side : {1.0F, -1.0F}) {
         addWheel(paint, kAxleForward, side);
         addWheel(paint, -kAxleForward, side);
     }
     addLamps(paint);
+    if (colors.lightBar) {
+        addLightBar(paint);
+    }
     return paint.take();
 }
 
@@ -390,17 +431,26 @@ MeshData buildFarCarMesh(Vec2 halfSize, float heading, const CarColors& colors) 
         return {};
     }
     CarPainter paint(halfSize, heading);
+    // Most far cars have no stripe. Then each top stays one plain face, so
+    // hundreds of them cost no extra triangles.
+    const auto addTop = [&](const Ring& ring, float up) {
+        if (colors.stripe) {
+            addStripedTop(paint, ring, up, colors.body, *colors.stripe);
+        } else {
+            paint.cap(ring, up, true, colors.body);
+        }
+    };
     // The body: one plain block from the ground to the hood.
     const Ring body =
         rectangle(-kDesignHalfSize.x, kDesignHalfSize.x, -kDesignHalfSize.y, kDesignHalfSize.y);
     paint.walls(body, 0.0F, body, kHoodHeight, std::array{colors.body});
-    paint.cap(body, kHoodHeight, true, colors.body);
+    addTop(body, kHoodHeight);
     // The cabin has the same leaning windows as the full car. So from above
     // it still shows a dark ring of glass around the roof.
     const Ring base = rectangle(kCabinBack, kCabinFront, -kCabinHalfWidth, kCabinHalfWidth);
     const Ring roof = rectangle(kRoofBack, kRoofFront, -kRoofHalfWidth, kRoofHalfWidth);
     paint.walls(base, kHoodHeight, roof, kCarBodyHeight, std::array{kCarWindow});
-    paint.cap(roof, kCarBodyHeight, true, colors.body);
+    addTop(roof, kCarBodyHeight);
     return paint.take();
 }
 
